@@ -164,6 +164,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<ISyntaxEditor, FakeSyntax>();
         s.AddSingleton<ISessionStore>(new MemorySessionStore());
         s.AddSingleton<IProjectMemory, NullProjectMemory>();
+        s.AddSingleton<ISettingsProvider, StaticSettingsProvider>();
         s.AddApplication();
         s.AddAgentTools();
         configure?.Invoke(s);
@@ -185,3 +186,10 @@ internal sealed class ToolHost : IDisposable
 }
 
 internal sealed class NullProjectMemory : IProjectMemory { public Task<string?> LoadAsync(CancellationToken ct) => Task.FromResult<string?>(null); }
+
+internal sealed class StaticSettingsProvider : ISettingsProvider
+{
+    public Task<Ass.Application.Models.AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(new Ass.Application.Models.AssSettings());
+    public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) => Task.CompletedTask;
+    public Task SaveSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
+}

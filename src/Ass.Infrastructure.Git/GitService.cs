@@ -33,6 +33,7 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
             var init = await git.RunAsync(ct, "init");
             if (!init.Ok) return Result<GitInitResult>.Fail("git.init_failed", init.Error);
         }
+        await AssStateExclude.EnsureAsync(git, ct);
         if (await git.HasHeadAsync(ct)) return new GitInitResult(already, null, []); // already has history: nothing to baseline
 
         var secrets = await DetectSecretsAsync(ct);
@@ -152,6 +153,7 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
             }
 
         using var _ = await gate.EnterAsync(ct);
+        await AssStateExclude.EnsureAsync(git, ct);
         var add = rels.Count == 0
             ? await git.RunAsync(ct, "add", "-A", "--", ".")
             : await git.RunAsync([.. new[] { "add", "-A", "--" }, .. rels], ct);

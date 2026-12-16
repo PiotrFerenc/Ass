@@ -26,7 +26,14 @@ public sealed class TestEnv : IDisposable
 internal sealed class FakeRoot(string path) : IWorkspaceRoot
 {
     public string RootPath => path;
-    public Result<string> Resolve(string p) => p;
+    public Result<string> Resolve(string p)
+    {
+        var full = Path.GetFullPath(Path.Combine(path, p));
+        var real = new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? full;
+        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar;
+        return (Path.GetFullPath(real) + Path.DirectorySeparatorChar).StartsWith(rootFull, StringComparison.Ordinal) || Path.GetFullPath(real) == Path.GetFullPath(path)
+            ? real : Result<string>.Fail("path.outside_root", "outside");
+    }
     public string ToRelative(string p) => p;
 }
 
@@ -355,6 +362,20 @@ public class MemoryAndTrustTests
         Directory.CreateDirectory(Path.Combine(e.Project, ".ass"));
         File.WriteAllText(Path.Combine(e.Project, ".ass", "MEMORY.md"), "mem");
         Assert.Equal("mem", await m.LoadAsync(default));
+    }
+
+    [Fact]
+    public async Task Memory_symlinked_outside_the_workspace_is_ignored()
+    {
+        using var e = new TestEnv();
+        var secret = Path.Combine(Path.GetTempPath(), "ass-secret-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(secret, "TOP-SECRET");
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(e.Project, "CLAUDE.md"), secret);
+            Assert.Null(await new ProjectMemory(new FakeRoot(e.Project)).LoadAsync(default));
+        }
+        finally { File.Delete(secret); }
     }
 
     [Fact]

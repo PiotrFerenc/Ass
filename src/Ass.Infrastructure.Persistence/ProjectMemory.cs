@@ -13,7 +13,12 @@ internal sealed class ProjectMemory(IWorkspaceRoot root) : IProjectMemory
         string[] candidates = [Path.Combine(".ass", "MEMORY.md"), "ASS.md", "CLAUDE.md"];
         foreach (var rel in candidates)
         {
-            var path = Path.Combine(root.RootPath, rel);
+            // Resolve canonicalises symlinks and fails outside the workspace (SEC-1): a CLAUDE.md that is a link
+            // to ~/.ssh/id_rsa must never end up in the system prompt.
+            if (!File.Exists(Path.Combine(root.RootPath, rel))) continue;
+            var resolved = root.Resolve(rel);
+            if (resolved.IsFailure) continue;
+            var path = resolved.Value;
             if (!File.Exists(path)) continue;
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var buf = new byte[MaxBytes + 1];

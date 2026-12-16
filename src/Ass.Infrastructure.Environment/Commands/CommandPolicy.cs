@@ -33,11 +33,13 @@ internal sealed class CommandPolicy : ICommandPolicy
     private static readonly Regex ForkBomb = new(@":\s*\(\s*\)\s*\{", RegexOptions.Compiled);
     private static readonly Regex DiskWrite = new(@"(>|of=)\s*/dev/(sd|hd|nvme|vd|disk)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private readonly bool _useBuiltIn;
     private readonly string[] _allowed;
     private readonly string[] _denied;
 
     public CommandPolicy(AssSettings settings, bool useBuiltInAllowList = true)
     {
+        _useBuiltIn = useBuiltInAllowList;
         _allowed = [.. (useBuiltInAllowList ? DefaultAllowed : []), .. settings.AllowedCommands.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize)];
         _denied = [.. settings.DeniedCommands.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize)];
     }
@@ -166,7 +168,55 @@ internal sealed class CommandPolicy : ICommandPolicy
         if (first.IndexOfAny(['$', '*', '?', '[', '{', '~', '=', '\\', '/']) >= 0) return false;
         if (seg.Tokens.Any(t => t.Contains("$SUBST"))) return false;
         var text = seg.Text;
+        // Built-in entries only match a command prefix, so their arguments are checked for paths outside the
+        // workspace and for flags that write files or run other programs (SEC-1/SEC-2).
+        foreach (var p in DefaultAllowed) if (_useBuiltIn && Matches(p, text, ignoreCase: false)) return !HasRiskyArguments(seg);
         foreach (var p in _allowed) if (Matches(p, text, ignoreCase: false)) return true;
+        return false;
+    }
+
+    // git: read files outside the repo, write files, run external programs, redirect the repository.
+    private static readonly HashSet<string> RiskyGitFlags = new(StringComparer.OrdinalIgnoreCase)
+        { "no-index", "output", "o", "ext-diff", "textconv", "open-files-in-pager", "exec-path", "git-dir", "work-tree", "upload-pack" };
+
+    // dotnet/MSBuild: arbitrary properties and targets, loggers and diagnostics that write files, custom settings/adapters.
+    private static readonly HashSet<string> RiskyDotnetFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "p", "property", "t", "target", "l", "logger", "fl", "filelogger", "flp", "fileloggerparameters", "bl", "binarylogger",
+        "s", "settings", "test-adapter-path", "diag", "d", "results-directory", "pp", "preprocess", "getproperty", "getitem", "gettargetresult",
+    };
+
+    private static bool HasRiskyArguments(CommandSegment seg)
+    {
+        var risky = BaseName(seg.Tokens[0]).Equals("git", StringComparison.OrdinalIgnoreCase) ? RiskyGitFlags
+            : BaseName(seg.Tokens[0]).Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? RiskyDotnetFlags : [];
+        for (var idx = 1; idx < seg.Tokens.Count; idx++)
+        {
+            var t = seg.Tokens[idx];
+            if (t.Length == 0) continue;
+            if (t[0] is '/' or '~' or '\\') return true;                       // absolute path, home, or a /flag
+            if (t.Contains('$') || t.Contains('`')) return true;                // expansion we cannot see
+            if (t.Length > 1 && char.IsLetter(t[0]) && t[1] == ':' ) return true; // Windows drive path
+            if (t.Split('/', '\\').Contains("..")) return true;                 // leaves the workspace
+            var eq = t.IndexOfAny([':', '=']);
+            if (eq > 0 && eq + 1 < t.Length && (t[eq + 1] is '/' or '\\' or '~')) return true; // --flag=/abs/path
+            if (t[0] == '-')
+            {
+                var name = t.TrimStart('-');
+                var end = name.IndexOfAny([':', '=']);
+                if (end >= 0) name = name[..end];
+                if (name is "l" or "logger" && BaseName(seg.Tokens[0]).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                {
+                    // the console logger writes nothing to disk; any other logger may take a file path or load a DLL
+                    var value = end >= 0 ? t[(t.IndexOfAny([':', '=']) + 1)..] : idx + 1 < seg.Tokens.Count ? seg.Tokens[idx + 1] : "";
+                    if (!value.StartsWith("console", StringComparison.OrdinalIgnoreCase)) return true;
+                    continue;
+                }
+                if (risky.Contains(name)) return true;
+                // single-dash short options with an attached value (-O<pager>, -ofile, -pFoo=bar)
+                if (!t.StartsWith("--") && name.Length > 1 && risky.Contains(name[..1])) return true;
+            }
+        }
         return false;
     }
 

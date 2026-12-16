@@ -64,7 +64,7 @@ internal sealed partial class CheckpointService(GitCli git, GitGate gate) : IChe
         var current = await SnapshotTreeAsync(ct);
         if (current.IsFailure) return Result<RestoreReport>.Fail(current.Error!);
 
-        var diff = await git.RunAsync(ct, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", current.Value, snapTree);
+        var diff = await git.RunAsync(ct, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--relative", current.Value, snapTree);
         if (!diff.Ok) return Result<RestoreReport>.Fail("checkpoint.diff_failed", diff.Error);
 
         var deletes = new List<string>();
@@ -164,6 +164,7 @@ internal sealed partial class CheckpointService(GitCli git, GitGate gate) : IChe
     /// <summary>Tree of the current working tree (tracked + untracked, minus ignored) via a temporary index.</summary>
     private async Task<Result<string>> SnapshotTreeAsync(CancellationToken ct)
     {
+        await AssStateExclude.EnsureAsync(git, ct);
         var gitDir = await git.AbsoluteGitDirAsync(ct);
         if (gitDir is null) return Result<string>.Fail("checkpoint.not_repository", "Not a git repository.");
         var tmp = Path.Combine(gitDir, $"ass-index-{Guid.NewGuid():N}");

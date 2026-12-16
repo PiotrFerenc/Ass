@@ -57,6 +57,10 @@ internal static class ShellCommandParser
                 }
                 i++; continue;
             }
+            // $'...' (ANSI-C quoting) and $"..." (locale quoting) are quoted differently by bash than by this parser,
+            // and an unquoted '#' starts a comment: the parser cannot tell what would really run, so never auto-allow.
+            if (c == '$' && i + 1 < command.Length && command[i + 1] is '\'' or '"') result.HasUnsafeConstruct = true;
+            if (c == '#' && !hasToken) result.HasUnsafeConstruct = true;
             if (c == '\'')
             {
                 var end = command.IndexOf('\'', i + 1);

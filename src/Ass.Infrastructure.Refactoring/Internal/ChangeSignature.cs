@@ -19,6 +19,8 @@ internal static class ChangeSignature
         if (resolved.IsFailure) return Result<Solution>.Fail(resolved.Error!);
         if (resolved.Value is not IMethodSymbol method || method.MethodKind != MethodKind.Ordinary)
             return Result<Solution>.Fail("refactoring.unsupported", "Symbol is not an ordinary method.");
+        if (method.IsExtensionMethod)
+            return Result<Solution>.Fail("refactoring.unsupported", "Extension methods are not supported: instance-style calls omit the 'this' argument, so call sites cannot be rewritten safely.");
 
         var parsed = SyntaxFactory.ParseMemberDeclaration(newSignature.TrimEnd().TrimEnd(';') + " { }") as MethodDeclarationSyntax;
         if (parsed is null || parsed.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
@@ -55,13 +57,14 @@ internal static class ChangeSignature
         var declRoot = await declSyntax[0].GetSyntaxAsync(ct) as MethodDeclarationSyntax;
         if (declRoot is null) return Result<Solution>.Fail("refactoring.unsupported", "Declaration is not a method declaration.");
         var current = solution;
+        var problems = new List<string>();
         var treeRoot = await declDoc.GetSyntaxRootAsync(ct);
         if (treeRoot is null) return Result<Solution>.Fail("refactoring.unsupported", "No syntax tree.");
         var newDecl = declRoot.WithReturnType(parsed.ReturnType.WithTriviaFrom(declRoot.ReturnType))
             .WithParameterList(parsed.ParameterList.WithTriviaFrom(declRoot.ParameterList));
         var rewrittenRoot = treeRoot;
         // Call sites inside the declaring document: apply on the modified root by matching text spans of the original.
-        rewrittenRoot = RewriteCallSites(rewrittenRoot, treeRoot, spansByDoc.GetValueOrDefault(declDoc.Id), declRoot, newDecl, oldNames, newNames);
+        rewrittenRoot = RewriteCallSites(rewrittenRoot, treeRoot, spansByDoc.GetValueOrDefault(declDoc.Id), declRoot, newDecl, oldNames, newNames, problems, declDoc.FilePath);
         current = current.WithDocumentSyntaxRoot(declDoc.Id, rewrittenRoot);
 
         foreach (var (docId, spans) in spansByDoc)
@@ -70,26 +73,38 @@ internal static class ChangeSignature
             var doc = solution.GetDocument(docId)!;
             var root = await doc.GetSyntaxRootAsync(ct);
             if (root is null) continue;
-            current = current.WithDocumentSyntaxRoot(docId, RewriteCallSites(root, root, spans, null, null, oldNames, newNames));
+            current = current.WithDocumentSyntaxRoot(docId, RewriteCallSites(root, root, spans, null, null, oldNames, newNames, problems, doc.FilePath));
         }
+        if (problems.Count > 0)
+            return Result<Solution>.Fail("refactoring.unsupported",
+                $"{problems.Count} reference(s) cannot be rewritten safely (method group, delegate, or unusual argument list), e.g. {string.Join("; ", problems.Take(3))}. Nothing was changed.");
         return current;
     }
 
     private static SyntaxNode RewriteCallSites(SyntaxNode newRoot, SyntaxNode originalRoot, List<Microsoft.CodeAnalysis.Text.TextSpan>? spans,
-        MethodDeclarationSyntax? oldDecl, MethodDeclarationSyntax? newDecl, List<string> oldNames, List<string> newNames)
+        MethodDeclarationSyntax? oldDecl, MethodDeclarationSyntax? newDecl, List<string> oldNames, List<string> newNames, List<string> problems, string? filePath)
     {
-        if (spans is null || spans.Count == 0) return newRoot;
+        if (spans is null || spans.Count == 0) return oldDecl is null ? newRoot : originalRoot.ReplaceNode(oldDecl, newDecl!);
         var invocations = new Dictionary<SyntaxNode, SyntaxNode>();
         foreach (var span in spans)
         {
             var node = originalRoot.FindNode(span, getInnermostNodeForTie: true);
             var inv = node.AncestorsAndSelf().OfType<InvocationExpressionSyntax>()
                 .FirstOrDefault(i => i.Expression.Span.End >= span.End && i.Expression.Span.Contains(span));
-            if (inv is null) continue;
+            if (inv is null)
+            {
+                // cref in doc comments and nameof(...) do not depend on the parameter list; anything else (method group,
+                // delegate creation) would be left pointing at a signature that no longer matches.
+                var harmless = node.AncestorsAndSelf().Any(n => n is CrefSyntax or XmlCrefAttributeSyntax)
+                    || node.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().Any(i => i.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" });
+                if (!harmless) problems.Add($"{Path.GetFileName(filePath)}:{node.GetLocation().GetLineSpan().StartLinePosition.Line + 1}");
+                continue;
+            }
             var rewritten = Rewrite(inv.ArgumentList, oldNames, newNames);
-            if (rewritten is not null) invocations[inv] = inv.WithArgumentList(rewritten);
+            if (rewritten is null) { problems.Add($"{Path.GetFileName(filePath)}:{inv.GetLocation().GetLineSpan().StartLinePosition.Line + 1}"); continue; }
+            invocations[inv] = inv.WithArgumentList(rewritten);
         }
-        if (invocations.Count == 0) return newRoot;
+        if (invocations.Count == 0) return oldDecl is null ? newRoot : originalRoot.ReplaceNode(oldDecl, newDecl!);
         if (oldDecl is null) return originalRoot.ReplaceNodes(invocations.Keys, (o, _) => invocations[o]);
         // Declaring document: invocations (e.g. recursion) are tracked via the original tree.
         var tracked = originalRoot.TrackNodes(invocations.Keys.Append(oldDecl));

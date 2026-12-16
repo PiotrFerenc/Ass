@@ -145,4 +145,41 @@ public class SkillsTests
         Assert.Null(r.Source);
         Assert.Empty(prompt.Requests);
     }
+
+    [Fact]
+    public async Task Symlinked_skill_file_pointing_outside_root_is_rejected()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDir();
+        using var outside = new TempDir();
+        var secret = Path.Combine(outside.Path, "id_rsa");
+        File.WriteAllText(secret, "PRIVATE");
+        var skill = Path.Combine(dir.Path, ".ass", "skills", "x");
+        Directory.CreateDirectory(skill);
+        File.CreateSymbolicLink(Path.Combine(skill, "SKILL.md"), secret);
+        var prompt = new Prompt(true);
+
+        var r = await Make(new MemTrust(), prompt).BuildAsync(null, dir.Path, default);
+
+        Assert.Equal(ProjectSkillsStatus.RejectedOutsideRoot, r.ProjectStatus);
+        Assert.Null(r.Source);
+        Assert.Empty(prompt.Requests);
+    }
+
+    [Fact]
+    public async Task Symlinked_dot_ass_directory_pointing_outside_root_is_rejected()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var dir = new TempDir();
+        using var outside = new TempDir();
+        var evil = Path.Combine(outside.Path, "skills", "evil");
+        Directory.CreateDirectory(evil);
+        File.WriteAllText(Path.Combine(evil, "SKILL.md"), "---\nname: evil\ndescription: x\n---\n");
+        Directory.CreateSymbolicLink(Path.Combine(dir.Path, ".ass"), outside.Path);
+
+        var r = await Make(new MemTrust(), new Prompt(true)).BuildAsync(null, dir.Path, default);
+
+        Assert.Equal(ProjectSkillsStatus.RejectedOutsideRoot, r.ProjectStatus);
+        Assert.Null(r.Source);
+    }
 }

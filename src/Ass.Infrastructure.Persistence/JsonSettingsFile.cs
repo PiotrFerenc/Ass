@@ -88,9 +88,16 @@ internal sealed class JsonSettingsFile(string path, ILogger logger, Action<strin
         var tmp = System.IO.Path.Combine(dir, $".{System.IO.Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await File.WriteAllTextAsync(tmp, updated.ToJsonString(WriteOptions), ct).ConfigureAwait(false);
+            // The temp copy may hold ApiKey/Headers, so it is created with its final mode from the start (never
+            // world-readable for a moment): the existing file's mode, or owner-only for a new file.
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = File.Exists(path) ? File.GetUnixFileMode(path) : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            await using (var fs = new FileStream(tmp, options))
+            await using (var w = new StreamWriter(fs, new System.Text.UTF8Encoding(false)))
+                await w.WriteAsync(updated.ToJsonString(WriteOptions).AsMemory(), ct).ConfigureAwait(false);
             if (!OperatingSystem.IsWindows() && File.Exists(path))
-                File.SetUnixFileMode(tmp, File.GetUnixFileMode(path));
+                File.SetUnixFileMode(tmp, File.GetUnixFileMode(path)); // umask may have cleared bits
             File.Move(tmp, path, overwrite: true);
         }
         finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }

@@ -84,6 +84,37 @@ public class AdapterTests
     [InlineData("", false)]
     public void Shell_classifier(string command, bool mutates) => Assert.Equal(mutates, ShellMutationClassifier.MayMutateSources(command));
 
+    private sealed class DirRoot(string root) : Ass.Application.Abstractions.IWorkspaceRoot
+    {
+        public string RootPath => root;
+        public Ass.Domain.Common.Result<string> Resolve(string path) => Path.Combine(root, path);
+        public string ToRelative(string absolutePath) => Path.GetRelativePath(root, absolutePath);
+    }
+
+    [Fact]
+    public void Edited_files_are_pushed_into_the_loaded_workspace_without_a_reload()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ass-inv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "A.cs"), "class A { int fixedNow; }");
+            var ws = new FakeWorkspace();
+            var sut = new WorkspaceInvalidator(ws, new DirRoot(dir));
+
+            sut.OnToolStarted("1", new Dictionary<string, object?> { ["path"] = "A.cs" });
+            Assert.False(sut.OnToolCompleted("1", ToolNames.EditFile));
+            sut.OnToolStarted("2", new Dictionary<string, object?> { ["path"] = "Missing.cs" }); // failed tool: nothing on disk
+            sut.OnToolCompleted("2", ToolNames.WriteFile);
+
+            var written = Assert.Single(ws.Written);
+            Assert.Equal(Path.Combine(dir, "A.cs"), written.Path);
+            Assert.Contains("fixedNow", written.Text);
+            Assert.Equal(0, ws.Invalidations);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public void Invalidator_only_after_mutating_calls()
     {

@@ -44,6 +44,19 @@ public class HandlerTests
         Assert.True((await h.Mediator.Send(new GrepFilesQuery(new GrepOptions("x")))).IsFailure);
     }
     [Fact] public async Task Shell_Allowed_Runs() { var h = new TestHost(); var r = await h.Mediator.Send(new RunShellCommand("dotnet build")); Assert.True(r.IsSuccess); Assert.Equal(1, h.Shell.Runs); }
+    [Fact]
+    public async Task Shell_uses_configured_defaults_and_bounds_the_requested_timeout()
+    {
+        var h = new TestHost();
+        await h.Mediator.Send(new RunShellCommand("ls"));
+        Assert.Equal(h.Settings.ShellTimeout, h.Shell.Last!.Timeout);
+        Assert.Equal(h.Settings.ShellMaxOutputBytes, h.Shell.Last.MaxOutputBytes);
+
+        await h.Mediator.Send(new RunShellCommand("ls", null, TimeSpan.FromDays(3), 2048));
+        Assert.Equal(TimeSpan.FromMinutes(30), h.Shell.Last!.Timeout);
+        Assert.Equal(2048, h.Shell.Last.MaxOutputBytes);
+    }
+
     [Fact] public async Task Shell_RequireApproval_StillRuns() { var h = new TestHost(CommandDecision.RequireApproval); Assert.True((await h.Mediator.Send(new RunShellCommand("ls"))).IsSuccess); }
     [Fact] public async Task Git_AllOperations()
     {

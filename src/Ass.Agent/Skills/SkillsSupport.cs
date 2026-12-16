@@ -93,15 +93,23 @@ internal sealed class SkillsSourceProvider(
             .Select(f => Path.GetFileName(Path.GetDirectoryName(f)!)!)
             .Order(StringComparer.Ordinal).ToList();
 
+    /// <summary>
+    /// FR-H2c: every part of the skills tree (the .ass directory, the skills directory, each subdirectory and each file)
+    /// must resolve inside the workspace. A link that leaves it makes the whole set unusable.
+    /// </summary>
     private static bool IsInsideRoot(string dir, string root)
     {
         var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
-        foreach (var d in new[] { dir }.Concat(Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories)))
+        bool Inside(FileSystemInfo entry)
         {
-            var target = new DirectoryInfo(d).ResolveLinkTarget(returnFinalTarget: true);
-            var real = target?.FullName ?? d;
-            if (!(Path.GetFullPath(real) + Path.DirectorySeparatorChar).StartsWith(rootFull, StringComparison.Ordinal)) return false;
+            var real = entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? entry.FullName;
+            return (Path.TrimEndingDirectorySeparator(Path.GetFullPath(real)) + Path.DirectorySeparatorChar).StartsWith(rootFull, StringComparison.Ordinal);
         }
+        var parent = new DirectoryInfo(dir).Parent; // .ass
+        if (parent is not null && !Inside(parent)) return false;
+        if (!Inside(new DirectoryInfo(dir))) return false;
+        foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+            if (!Inside(entry)) return false;
         return true;
     }
 }

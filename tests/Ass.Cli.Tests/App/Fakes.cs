@@ -48,7 +48,8 @@ internal sealed class FakeWorkspace : IWorkspaceService
     public Task<IWorkspaceLease> AcquireAsync(WorkspaceScope scope, CancellationToken ct) => throw new NotSupportedException();
     public void Prefetch(WorkspaceScope scope) => Prefetches++;
     public void Invalidate() => Invalidations++;
-    public void NotifyFileWritten(string absolutePath, string newText) { }
+    public List<(string Path, string Text)> Written { get; } = [];
+    public void NotifyFileWritten(string absolutePath, string newText) => Written.Add((absolutePath, newText));
     public void BeginTurn() => BeginTurns++;
 }
 

@@ -21,6 +21,8 @@ internal sealed class TestHost
     public ServiceProvider Provider { get; }
     public IMediator Mediator => Provider.GetRequiredService<IMediator>();
 
+    public AssSettings Settings { get; } = new();
+
     public TestHost(CommandDecision decision = CommandDecision.Allow, string? memory = "mem")
     {
         var s = new ServiceCollection();
@@ -37,6 +39,7 @@ internal sealed class TestHost
         s.AddSingleton<ISyntaxEditor>(Syntax);
         s.AddSingleton<IProjectMemory>(new FakeMemory(memory));
         s.AddSingleton<ISessionStore>(new FakeSessions());
+        s.AddSingleton<ISettingsProvider>(new FakeSettings(Settings));
         s.AddApplication();
         Provider = s.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }

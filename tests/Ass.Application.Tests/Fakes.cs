@@ -28,8 +28,9 @@ internal sealed class FakePolicy(CommandDecision decision = CommandDecision.Allo
 internal sealed class FakeShell : IShellRunner
 {
     public int Runs { get; private set; }
+    public ShellRequest? Last { get; private set; }
     public Task<Result<ShellResult>> RunAsync(ShellRequest r, CancellationToken ct)
-    { Runs++; return Task.FromResult(Result<ShellResult>.Ok(new ShellResult(0, "out", false, false, TimeSpan.Zero))); }
+    { Runs++; Last = r; return Task.FromResult(Result<ShellResult>.Ok(new ShellResult(0, "out", false, false, TimeSpan.Zero))); }
 }
 
 internal sealed class FakeGit : IGitService
@@ -109,4 +110,11 @@ internal sealed class FakeSessions : ISessionStore
     public Task SaveAsync(SessionMeta m, string s, CancellationToken ct) => Task.CompletedTask;
     public Task<(SessionMeta Meta, string Serialized)?> LoadAsync(string id, CancellationToken ct) => Task.FromResult<(SessionMeta, string)?>(null);
     public Task<IReadOnlyList<SessionMeta>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SessionMeta>>([new SessionMeta("s1", DateTimeOffset.UnixEpoch, "p", "m", "h", null)]);
+}
+
+internal sealed class FakeSettings(AssSettings settings) : ISettingsProvider
+{
+    public Task<AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(settings);
+    public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) => Task.CompletedTask;
+    public Task SaveSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
 }

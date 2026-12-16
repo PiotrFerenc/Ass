@@ -115,3 +115,43 @@ public class CommandPolicyTests
     [Fact]
     public void Empty_command_is_denied() => Assert.Equal(CommandDecision.Deny, Policy().Evaluate("  ").Decision);
 }
+
+public class CommandPolicyHardeningTests
+{
+    private static CommandPolicy Policy() => new(new AssSettings());
+
+    [Theory]
+    [InlineData("ls $'\\'' ; touch /tmp/pwned #'")]
+    [InlineData("ls $\"x\"")]
+    [InlineData("ls #comment")]
+    [InlineData("git diff --no-index /dev/null ~/.ssh/id_rsa")]
+    [InlineData("git diff --no-index a b")]
+    [InlineData("git log --output=/home/u/.bashrc")]
+    [InlineData("git log --output out.txt")]
+    [InlineData("git show --ext-diff")]
+    [InlineData("git diff -O/tmp/pager")]
+    [InlineData("dotnet build -p:PostBuildEvent=\"x\"")]
+    [InlineData("dotnet build /p:Foo=1")]
+    [InlineData("dotnet build -t:Pack")]
+    [InlineData("dotnet build -bl:/tmp/x.binlog")]
+    [InlineData("dotnet test --settings x.runsettings")]
+    [InlineData("dotnet test --logger \"trx;LogFileName=/tmp/x\"")]
+    [InlineData("dotnet build ../other/Other.csproj")]
+    [InlineData("dotnet build /etc/x.csproj")]
+    [InlineData("ls /etc")]
+    [InlineData("ls ~")]
+    [InlineData("ls $HOME")]
+    [InlineData("git diff --output=C:\\x")]
+    public void Risky_arguments_of_allowed_commands_require_approval(string cmd) =>
+        Assert.Equal(CommandDecision.RequireApproval, Policy().Evaluate(cmd).Decision);
+
+    [Theory]
+    [InlineData("git log main..HEAD --oneline")]
+    [InlineData("git diff HEAD~1")]
+    [InlineData("git diff HEAD^ -- src/File.cs")]
+    [InlineData("dotnet build -c Release --no-restore -v:q")]
+    [InlineData("dotnet test --filter Name~Foo --logger \"console;verbosity=detailed\"")]
+    [InlineData("ls -l -s -t src")]
+    public void Ordinary_arguments_stay_allowed(string cmd) =>
+        Assert.Equal(CommandDecision.Allow, Policy().Evaluate(cmd).Decision);
+}

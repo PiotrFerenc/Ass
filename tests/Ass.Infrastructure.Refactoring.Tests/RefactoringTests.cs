@@ -117,6 +117,37 @@ public class RefactoringTests : IDisposable
     }
 
     [Fact]
+    public async Task ChangeSignature_DeclarationAndCallSitesInDifferentFiles_BothAreRewritten()
+    {
+        _f.Write("A.cs", "public class C\n{\n    public int F(int a, string b) => a;\n}\n");
+        _f.Write("B.cs", "class U\n{\n    int M() => new C().F(1, \"x\");\n}\n");
+        var p = await _f.Refactoring.PreviewChangeSignatureAsync(new SymbolRef("A.cs", 3, 16, null), "public int F(string b, int a)", default);
+        Assert.True(p.IsSuccess, p.Error?.ToString());
+        Assert.Equal(2, p.Value.Diffs.Count);
+        await _f.Refactoring.ApplyAsync(p.Value.PreviewId, default);
+        Assert.Contains("F(string b, int a)", _f.Read("A.cs"));
+        Assert.Contains("F(\"x\", 1)", _f.Read("B.cs"));
+    }
+
+    [Fact]
+    public async Task ChangeSignature_MethodGroupUse_FailsInsteadOfBreakingTheBuild()
+    {
+        _f.Write("A.cs", "public class C\n{\n    public int F(int a, string b) => a;\n}\n");
+        _f.Write("B.cs", "using System;\nclass U\n{\n    Func<int, string, int> f = new C().F;\n}\n");
+        var p = await _f.Refactoring.PreviewChangeSignatureAsync(new SymbolRef("A.cs", 3, 16, null), "public int F(string b, int a)", default);
+        Assert.Equal("refactoring.unsupported", p.Error?.Code);
+        Assert.Contains("B.cs", p.Error!.Message);
+    }
+
+    [Fact]
+    public async Task ChangeSignature_ExtensionMethod_IsRejected()
+    {
+        _f.Write("A.cs", "public static class E\n{\n    public static int F(this string s, int a) => a;\n}\n");
+        var p = await _f.Refactoring.PreviewChangeSignatureAsync(new SymbolRef("A.cs", 3, 23, null), "public static int F(this string s, int a, int z = 0)", default);
+        Assert.Equal("refactoring.unsupported", p.Error?.Code);
+    }
+
+    [Fact]
     public async Task ChangeSignature_NewParamNeedsDefault()
     {
         _f.Write("A.cs", "class C\n{\n    public int F(int a) => a;\n}\n");
