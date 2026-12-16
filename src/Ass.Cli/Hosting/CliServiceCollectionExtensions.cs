@@ -44,6 +44,7 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton(ansi);
         services.AddSingleton(sp => Theme.For(sp.GetRequiredService<IAnsiConsole>()));
         services.AddSingleton<ConsoleGate>();
+        services.AddSingleton(sp => StatusBar.Create(sp.GetRequiredService<IAnsiConsole>(), sp.GetRequiredService<Theme>()));
         services.AddSingleton<IApprovalPresenter, ApprovalPrompt>();
         services.AddSingleton<IApprovalHandler, ApprovalHandlerAdapter>();
         services.AddSingleton<Agent.Skills.ISkillTrustPrompt, SkillTrustPromptAdapter>();

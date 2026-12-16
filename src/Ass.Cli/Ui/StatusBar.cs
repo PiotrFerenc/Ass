@@ -1,0 +1,93 @@
+using System.Text;
+using Spectre.Console;
+
+namespace Ass.Cli.Ui;
+
+/// <summary>
+/// nvim-style statusline pinned to the last terminal row: a coloured mode chip (PLAN / EXECUTE), the model on the left,
+/// the workspace and a hint on the right. Output scrolls in the rows above it (DECSTBM scroll region), so the normal
+/// linear renderer keeps working. Inactive (every method is a no-op) when output is redirected or the terminal has no ANSI.
+/// </summary>
+public sealed class StatusBar
+{
+    private const string Esc = "\u001b";
+    private readonly TextWriter _out;
+    private readonly Theme _theme;
+    private readonly Func<int> _height;
+    private readonly Func<int> _width;
+    private readonly bool _active;
+    private bool _enabled;
+
+    public StatusBar(TextWriter output, Theme theme, bool active, Func<int> height, Func<int> width)
+    {
+        _out = output;
+        _theme = theme;
+        _active = active;
+        _height = height;
+        _width = width;
+    }
+
+    public static StatusBar Create(IAnsiConsole console, Theme theme)
+    {
+        var caps = console.Profile.Capabilities;
+        var active = !Console.IsOutputRedirected && caps.Ansi && caps.Interactive;
+        return new StatusBar(Console.Out, theme, active, () => Console.WindowHeight, () => console.Profile.Width);
+    }
+
+    public bool IsEnabled => _enabled;
+
+    /// <summary>Reserves the last row. Call once, at the start of an empty line (before the banner).</summary>
+    public void Enable()
+    {
+        if (!_active || _enabled || _height() < 8) return;
+        var h = _height();
+        // make sure the cursor line is above the reserved row, then restrict scrolling to rows 1..h-1
+        _out.Write("\n");
+        _out.Write($"{Esc}7{Esc}[1;{h - 1}r{Esc}8{Esc}[{h - 1};1H");
+        _out.Flush();
+        _enabled = true;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Disable();
+    }
+
+    /// <summary>Redraws the bar without moving the cursor. Re-applies the scroll region so a resize is picked up.</summary>
+    public void Render(string model, AgentMode mode, string workspace)
+    {
+        if (!_enabled) return;
+        var h = _height();
+        var width = Math.Max(20, _width());
+        var sb = new StringBuilder();
+        sb.Append($"{Esc}7{Esc}[1;{h - 1}r{Esc}[{h};1H{Esc}[2K");
+
+        var chip = mode == AgentMode.Plan ? " PLAN " : " EXECUTE ";
+        var left = $" {model} ";
+        var right = $" {Path.GetFileName(workspace.TrimEnd('/', '\\'))}  ·  /help ";
+        var gap = Math.Max(1, width - chip.Length - left.Length - right.Length);
+        if (_theme.UseColor)
+        {
+            var chipBg = mode == AgentMode.Plan ? _theme.Warning.Foreground : _theme.Success.Foreground;
+            var barBg = _theme.Light ? new Color(0xE4, 0xE4, 0xDE) : new Color(0x2A, 0x2A, 0x31);
+            var chipFg = _theme.Light ? new Color(0xFF, 0xFF, 0xFF) : new Color(0x16, 0x16, 0x1A);
+            sb.Append($"{Esc}[1;38;2;{chipFg.R};{chipFg.G};{chipFg.B};48;2;{chipBg.R};{chipBg.G};{chipBg.B}m{chip}");
+            sb.Append($"{Esc}[22;39;48;2;{barBg.R};{barBg.G};{barBg.B}m");
+            var dim = _theme.Dim.Foreground;
+            sb.Append($"{Esc}[38;2;{dim.R};{dim.G};{dim.B}m{left}{new string(' ', gap)}{right}{Esc}[0m");
+        }
+        else
+        {
+            sb.Append($"{Esc}[7;1m{chip}{Esc}[22m{left}{new string(' ', gap)}{right}{Esc}[0m");
+        }
+        sb.Append($"{Esc}8");
+        _out.Write(sb.ToString());
+        _out.Flush();
+    }
+
+    /// <summary>Gives the whole screen back and clears the bar row.</summary>
+    public void Disable()
+    {
+        if (!_enabled) return;
+        _enabled = false;
+        var h = _height();
+        _out.Write($"{Esc}7{Esc}[r{Esc}[{h};1H{Esc}[2K{Esc}8");
+        _out.Flush();
+    }
+}

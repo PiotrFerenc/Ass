@@ -18,12 +18,14 @@ public sealed class ChatLoop(
     AgentEventRenderer events,
     TurnCancellation cancellation,
     ConsoleGate gate,
-    string workspaceRoot)
+    string workspaceRoot,
+    StatusBar? statusBar = null)
 {
     /// <summary>One dim line above the input: "── model · mode ────". Replaces the old [MODE] > prompt prefix.</summary>
     private void WriteRule()
     {
-        var label = $" {session.Model} · {session.Mode.ToString().ToLowerInvariant()} ";
+        // with the pinned status bar the model and mode are shown there; the rule stays a plain separator
+        var label = statusBar is { IsEnabled: true } ? " " : $" {session.Model} · {session.Mode.ToString().ToLowerInvariant()} ";
         var width = Math.Clamp(console.Profile.Width - 2, 20, 100);
         var tail = Math.Max(2, width - label.Length - 2);
         console.WriteLine();
@@ -33,13 +35,14 @@ public sealed class ChatLoop(
 
     public async Task RunAsync(CancellationToken ct)
     {
+        using (gate.Enter()) statusBar?.Enable();
         using (gate.Enter()) Banner.Render(console, theme, session.Model, session.Mode, workspaceRoot);
         try
         {
             while (!ct.IsCancellationRequested && !cancellation.ExitToken.IsCancellationRequested)
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellation.ExitToken);
-                using (gate.Enter()) WriteRule();
+                using (gate.Enter()) { WriteRule(); statusBar?.Render(session.Model, session.Mode, workspaceRoot); }
                 var line = await input.ReadAsync(theme.Prompt, linked.Token).ConfigureAwait(false);
                 if (line is null) break;                       // EOF (Ctrl+D) or exit requested
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -60,6 +63,7 @@ public sealed class ChatLoop(
         finally
         {
             input.SaveHistory();
+            statusBar?.Disable();
         }
     }
 
