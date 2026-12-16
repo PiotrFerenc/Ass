@@ -12,7 +12,8 @@ internal sealed class FakeSettings(AssSettings settings) : ISettingsProvider
     public AssSettings Current { get; set; } = settings;
     public List<(string Key, object? Value, bool User)> Saved { get; } = [];
     public Task<AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(Current);
-    public Task SaveProjectSettingAsync(string key, object? value, CancellationToken ct) { Saved.Add((key, value, false)); return Task.CompletedTask; }
+    public List<string> DeclinedRoots { get; } = [];
+    public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) { DeclinedRoots.Add(rootPath); return Task.CompletedTask; }
     public Task SaveUserSettingAsync(string key, object? value, CancellationToken ct) { Saved.Add((key, value, true)); return Task.CompletedTask; }
 }
 
@@ -51,10 +52,9 @@ internal sealed class FakeWorkspace : IWorkspaceService
     public void BeginTurn() => BeginTurns++;
 }
 
-internal sealed class FakeProvider(string name, bool requiresKey) : IChatClientProvider
+internal sealed class FakeProvider(string name) : IChatClientProvider
 {
     public string Name => name;
-    public bool RequiresApiKey => requiresKey;
     public Result<IChatClient> Create(AssSettings settings) => Result<IChatClient>.Ok(new EchoChatClient("hi"));
 }
 

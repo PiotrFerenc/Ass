@@ -115,7 +115,7 @@ public sealed class SessionHost(
         if (!string.Equals(effective.Model, model, StringComparison.Ordinal))
         {
             await settings.SaveUserSettingAsync("Model", previous, ct).ConfigureAwait(false);
-            return new ModelChangeResult(false, "The model is pinned by the project settings (.ass/settings.json); change it there.");
+            return new ModelChangeResult(false, "The model is pinned by an environment variable (ASS_Ass__Model); change or unset it.");
         }
         var runtime = await factory.CreateAsync(ct).ConfigureAwait(false);
         if (runtime.IsFailure)

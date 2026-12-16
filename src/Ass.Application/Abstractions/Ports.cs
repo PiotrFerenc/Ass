@@ -85,8 +85,9 @@ public interface ISyntaxEditor
 public interface ISettingsProvider
 {
     Task<AssSettings> LoadAsync(CancellationToken ct);
-    /// <summary>Persists a project-level flag, e.g. OfferGitInit=false. Never writes secrets to project file.</summary>
-    Task SaveProjectSettingAsync(string key, object? value, CancellationToken ct);
+    /// <summary>Remembers (in the user override file) that the user declined `git init` for this root; OfferGitInit is then false for it.</summary>
+    Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct);
+    /// <summary>Writes a key of the "Ass" section to the user override file (appsettings.user.json), preserving other keys.</summary>
     Task SaveUserSettingAsync(string key, object? value, CancellationToken ct);
 }
 

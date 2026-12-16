@@ -17,9 +17,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddAgent(this IServiceCollection services, string? userSkillsDirectory = null)
     {
         services.TryAddSingleton<ILoggerFactory, NullLoggerFactory>();
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IChatClientProvider, AnthropicChatClientProvider>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IChatClientProvider, OpenAiChatClientProvider>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IChatClientProvider, OllamaChatClientProvider>());
         services.TryAddSingleton<IChatClientFactory, ChatClientFactory>();
         services.TryAddSingleton<ISkillSetHasher, Sha256SkillSetHasher>();
         services.TryAddSingleton<ISkillTrustPrompt, DecliningSkillTrustPrompt>();

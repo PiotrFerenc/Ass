@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json.Nodes;
 using Ass.Application.Abstractions;
 
 namespace Ass.Infrastructure.Persistence;
@@ -31,24 +30,8 @@ public static class SkillSetHasher
 
 internal sealed class SkillTrustStore(SettingsProvider settings) : ISkillTrustStore
 {
-    private const string Key = "TrustedSkillSets";
+    /// <summary>Stored only in the user override file (appsettings.user.json), section Ass:TrustedSkillSets.</summary>
+    public Task<bool> IsTrustedAsync(string key, CancellationToken ct) => settings.IsTrustedAsync(key, ct);
 
-    public async Task<bool> IsTrustedAsync(string key, CancellationToken ct)
-    {
-        var o = await settings.UserFile.ReadAsync(ct).ConfigureAwait(false);
-        return o is not null && Find(o) is JsonArray arr && arr.Any(n => n?.GetValue<string>() == key);
-    }
-
-    public Task TrustAsync(string key, CancellationToken ct) =>
-        settings.UserFile.UpdateAsync(o =>
-        {
-            var name = o.Select(kv => kv.Key).FirstOrDefault(k => string.Equals(k, Key, StringComparison.OrdinalIgnoreCase)) ?? Key;
-            var arr = o[name] as JsonArray ?? new JsonArray();
-            if (!arr.Any(n => n?.GetValue<string>() == key)) arr.Add(key);
-            o[name] = arr;
-            return o;
-        }, ct);
-
-    private static JsonNode? Find(JsonObject o) =>
-        o.FirstOrDefault(kv => string.Equals(kv.Key, Key, StringComparison.OrdinalIgnoreCase)).Value;
+    public Task TrustAsync(string key, CancellationToken ct) => settings.AddTrustedSkillSetAsync(key, ct);
 }

@@ -9,7 +9,7 @@ namespace Ass.Cli.Tests.App;
 
 public class StartupTests
 {
-    private static readonly AssSettings Ready = new() { Provider = "anthropic", Model = "m", ApiKey = "sk-test-secret-123456" };
+    private static readonly AssSettings Ready = new() { Model = "m", ApiKey = "sk-test-secret-123456" };
 
     private static (StartupCoordinator sut, TestConsole console, FakeGit git, FakeSettings settings, FakeWorkspace ws, SecretRegistry secrets) Make(AssSettings s, bool interactive)
     {
@@ -18,8 +18,8 @@ public class StartupTests
         var settings = new FakeSettings(s);
         var ws = new FakeWorkspace();
         var secrets = new SecretRegistry();
-        var providers = new[] { new FakeProvider("anthropic", true), new FakeProvider("ollama", false) };
-        var paths = new AppPaths("/work/proj", "/cfg/ass", "/data/ass");
+        var providers = new[] { new FakeProvider("openai") };
+        var paths = new AppPaths("/work/proj", "/cfg/ass", "/data/ass", "/opt/ass");
         return (new StartupCoordinator(console, T.Theme(console), settings, git, ws, providers, paths, secrets), console, git, settings, ws, secrets);
     }
 
@@ -29,17 +29,22 @@ public class StartupTests
         var (sut, console, git, _, ws, _) = Make(new AssSettings(), interactive: true);
         var r = await sut.RunAsync(default);
         Assert.Equal(2, r.ExitCode);
-        Assert.Contains("/cfg/ass/settings.json", console.Output);
-        Assert.Contains("ANTHROPIC_API_KEY", console.Output);
-        Assert.Contains("Never put the API key in the project", console.Output);
+        Assert.Contains("/opt/ass/appsettings.json", console.Output);
+        Assert.Contains("/cfg/ass/appsettings.user.json", console.Output);
+        Assert.Contains("OPENAI_API_KEY", console.Output);
+        Assert.Contains("ASS_Ass__Headers__", console.Output);
+        Assert.DoesNotContain("anthropic", console.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ASS_Ass__Model", console.Output);
+        Assert.DoesNotContain(".ass/settings.json", console.Output);
         Assert.Equal(0, ws.Prefetches);
         Assert.Equal(0, git.InitCalls);
     }
 
     [Theory]
-    [InlineData("anthropic", "m", null, "API key")]
-    [InlineData("anthropic", null, "k", "model")]
+    [InlineData(null, null, null, "model")]
+    [InlineData("openai", null, "k", "model")]
     [InlineData("nope", "m", "k", "known provider")]
+    [InlineData("anthropic", "m", "k", "known provider")]
     public async Task Missing_pieces_are_reported(string? provider, string? model, string? key, string expected)
     {
         var (sut, console, _, _, _, _) = Make(new AssSettings { Provider = provider, Model = model, ApiKey = key }, false);
@@ -49,11 +54,20 @@ public class StartupTests
     }
 
     [Fact]
-    public async Task Provider_without_key_requirement_is_fine()
+    public async Task Only_model_is_required_provider_endpoint_and_key_are_optional()
     {
-        var (sut, _, git, _, _, _) = Make(new AssSettings { Provider = "ollama", Model = "m" }, false);
+        var (sut, _, git, _, _, _) = Make(new AssSettings { Model = "m" }, false);
         git.IsRepo = true;
         Assert.Equal(0, (await sut.RunAsync(default)).ExitCode);
+    }
+
+    [Fact]
+    public async Task Header_values_are_registered_as_secrets()
+    {
+        var (sut, _, git, _, _, secrets) = Make(new AssSettings { Model = "m", Headers = { ["X-Tenant"] = "tenant-secret-42" } }, false);
+        git.IsRepo = true;
+        await sut.RunAsync(default);
+        Assert.Equal("a ***", secrets.Scrub("a tenant-secret-42"));
     }
 
     [Fact]
@@ -93,8 +107,8 @@ public class StartupTests
         var r = await sut.RunAsync(default);
         Assert.Equal(0, git.InitCalls);
         Assert.False(r.CheckpointsAvailable);
-        var saved = Assert.Single(settings.Saved);
-        Assert.Equal(("OfferGitInit", (object?)false, false), (saved.Key, saved.Value, saved.User));
+        Assert.Equal(["/work/proj"], settings.DeclinedRoots);
+        Assert.Empty(settings.Saved);
         Assert.Contains("/undo will not work", console.Output);
         Assert.Equal(1, ws.Prefetches);
     }
@@ -118,6 +132,7 @@ public class StartupTests
         await sut.RunAsync(default);
         Assert.Equal(0, git.InitCalls);
         Assert.Empty(settings.Saved);
+        Assert.Empty(settings.DeclinedRoots);
         Assert.Contains("/undo will not work", console.Output);
     }
 

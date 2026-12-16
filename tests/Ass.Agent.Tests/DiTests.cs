@@ -10,7 +10,7 @@ public class DiTests
     private sealed class Settings(AssSettings s) : ISettingsProvider
     {
         public Task<AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(s);
-        public Task SaveProjectSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
+        public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) => Task.CompletedTask;
         public Task SaveUserSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
     }
     private sealed class Memory : IProjectMemory { public Task<string?> LoadAsync(CancellationToken ct) => Task.FromResult<string?>("Prefer records."); }
@@ -41,7 +41,7 @@ public class DiTests
     public async Task AddAgent_builds_runner_end_to_end_from_settings()
     {
         using var dir = new TempDir();
-        using var sp = Build(dir.Path, new AssSettings { Provider = "ollama", Model = "llama3" });
+        using var sp = Build(dir.Path, new AssSettings { Model = "m" });
         var rt = await sp.GetRequiredService<IAgentRunnerFactory>().CreateAsync(default);
         Assert.True(rt.IsSuccess, rt.Error?.ToString());
         var session = await rt.Value.Runner.NewSessionAsync(default);
@@ -50,11 +50,11 @@ public class DiTests
     }
 
     [Fact]
-    public async Task Missing_api_key_surfaces_as_result_error()
+    public async Task Unknown_provider_surfaces_as_result_error()
     {
         using var dir = new TempDir();
         using var sp = Build(dir.Path, new AssSettings { Provider = "anthropic", Model = "x" });
         var rt = await sp.GetRequiredService<IAgentRunnerFactory>().CreateAsync(default);
-        Assert.Equal("provider.api_key_missing", rt.Error!.Code);
+        Assert.Equal("provider.unknown", rt.Error!.Code);
     }
 }

@@ -1,12 +1,14 @@
 namespace Ass.Application.Models;
 
-/// <summary>Merged settings (user profile overridden by project .ass/settings.json). Secrets only ever come from user-level settings or env.</summary>
+/// <summary>Merged settings, section "Ass": appsettings.json beside the program &lt; user override file &lt; environment variables.</summary>
 public sealed record AssSettings
 {
-    public string? Provider { get; init; }                    // e.g. "anthropic", "openai", "azure-openai", "ollama"
+    public const string DefaultProvider = "openai";
+    public string? Provider { get; init; }                    // optional; only "openai" (OpenAI-compatible endpoint) exists
     public string? Model { get; init; }
-    public string? ApiKey { get; init; }                      // user-level only
-    public string? Endpoint { get; init; }
+    public string? ApiKey { get; init; }                      // optional (credentials may come from Headers); never logged
+    public string? Endpoint { get; init; }                    // base URL of the OpenAI-compatible API, default https://api.openai.com/v1
+    public Dictionary<string, string> Headers { get; init; } = new(StringComparer.OrdinalIgnoreCase); // extra HTTP headers for every request; VALUES ARE SECRETS
     public int MaxContextWindowTokens { get; init; } = 200_000;
     public int MaxOutputTokens { get; init; } = 16_000;
     public int MaximumIterationsPerRequest { get; init; } = 50;
@@ -14,7 +16,10 @@ public sealed record AssSettings
     public IReadOnlyList<string> DeniedCommands { get; init; } = [];    // always rejected
     public TimeSpan ShellTimeout { get; init; } = TimeSpan.FromMinutes(2);
     public int ShellMaxOutputBytes { get; init; } = 64 * 1024;
-    public bool OfferGitInit { get; init; } = true;           // false after the user declines (remembered in project settings)
-    public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // user-level only: "<dir>#<hash>"
+    public bool OfferGitInit { get; init; } = true;           // computed: false when the current root is in Ass:GitInitDeclinedRoots
+    public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // computed from the user override file only: "<dir>#<hash>"
+
+    /// <summary>Normalised provider name (lower-case); "openai" when not configured.</summary>
+    public string EffectiveProvider => string.IsNullOrWhiteSpace(Provider) ? DefaultProvider : Provider.Trim().ToLowerInvariant();
 }
 public sealed record SessionMeta(string Id, DateTimeOffset UpdatedAt, string Provider, string Model, string ConfigHash, string? Title);

@@ -1,14 +1,18 @@
 namespace Ass.Cli.Hosting;
 
 /// <summary>Resolved file-system locations used by the application.</summary>
-public sealed record AppPaths(string WorkspaceRoot, string UserConfigDirectory, string UserDataDirectory)
+public sealed record AppPaths(string WorkspaceRoot, string UserConfigDirectory, string UserDataDirectory, string? ProgramDirectory = null)
 {
-    public string UserSettingsFile => Path.Combine(UserConfigDirectory, "settings.json");
-    public string ProjectSettingsFile => Path.Combine(WorkspaceRoot, ".ass", "settings.json");
+    /// <summary>Directory of the program (AppContext.BaseDirectory unless overridden).</summary>
+    public string ResolvedProgramDirectory => string.IsNullOrWhiteSpace(ProgramDirectory) ? AppContext.BaseDirectory : ProgramDirectory;
+    /// <summary>appsettings.json beside the program (read-only source).</summary>
+    public string AppSettingsFile => Path.Combine(ResolvedProgramDirectory, "appsettings.json");
+    /// <summary>Writable user override file (appsettings.user.json); receives /model and other runtime writes.</summary>
+    public string UserSettingsFile => Path.Combine(UserConfigDirectory, "appsettings.user.json");
     public string LogDirectory => Path.Combine(UserDataDirectory, "logs");
     public string HistoryFile => Path.Combine(UserDataDirectory, "history.txt");
 
-    /// <summary>The config directory mirrors the one chosen by the persistence layer (settings.json lives there).</summary>
+    /// <summary>The config directory mirrors the one chosen by the persistence layer (appsettings.user.json lives there).</summary>
     public static AppPaths Resolve(string workspaceRoot, Func<string, string?>? env = null)
     {
         env ??= Environment.GetEnvironmentVariable;

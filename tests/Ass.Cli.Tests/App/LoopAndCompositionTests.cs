@@ -103,8 +103,8 @@ public class LoopAndCompositionTests
     private static ServiceProvider BuildProvider(string root, string cfg)
     {
         Directory.CreateDirectory(cfg);
-        File.WriteAllText(Path.Combine(cfg, "settings.json"), """{"provider":"ollama","model":"m1"}""");
-        var paths = new AppPaths(root, cfg, Path.Combine(root, "data"));
+        File.WriteAllText(Path.Combine(cfg, "appsettings.user.json"), """{"Ass":{"Provider":"openai","Model":"m1"}}""");
+        var paths = new AppPaths(root, cfg, Path.Combine(root, "data"), Path.Combine(root, "prog"));
         var console = T.Console();
         var services = new ServiceCollection();
         services.AddLogging();
@@ -179,7 +179,7 @@ public class LoopAndCompositionTests
             Assert.True(r.Accepted, r.Warning);
             Assert.Equal("m2", host.Model);
             Assert.NotEqual(first, host.CurrentSessionId);
-            Assert.Contains("m2", File.ReadAllText(Path.Combine(root, "cfg", "settings.json")));
+            Assert.Contains("m2", File.ReadAllText(Path.Combine(root, "cfg", "appsettings.user.json")));
 
             await foreach (var _ in host.RunTurnAsync("hi", default)) { }
             var oldSession = host.CurrentSessionId!;

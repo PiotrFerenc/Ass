@@ -30,7 +30,11 @@ public static class CliServiceCollectionExtensions
 
         // Infrastructure (ports).
         services.AddEnvironmentInfrastructure(o => o.RootPath = paths.WorkspaceRoot);
-        services.AddPersistenceInfrastructure(o => o.UserConfigDirectory = paths.UserConfigDirectory);
+        services.AddPersistenceInfrastructure(o =>
+        {
+            o.UserConfigDirectory = paths.UserConfigDirectory;
+            o.AppSettingsDirectory = paths.ResolvedProgramDirectory;
+        });
         services.AddGitInfrastructure(paths.WorkspaceRoot);
         services.AddRoslynInfrastructure();
         services.AddRefactoringInfrastructure();

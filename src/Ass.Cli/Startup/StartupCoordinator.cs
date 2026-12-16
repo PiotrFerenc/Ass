@@ -28,6 +28,7 @@ public sealed class StartupCoordinator(
     {
         var s = await settings.LoadAsync(ct).ConfigureAwait(false);
         secrets.Register(s.ApiKey);
+        foreach (var value in s.Headers.Values) secrets.Register(value); // header values are secrets (SEC-5)
 
         var problems = FirstRunGuidance.Check(s, providers);
         if (problems.Count > 0)
@@ -62,7 +63,7 @@ public sealed class StartupCoordinator(
         var create = await console.ConfirmAsync("Create a git repository for checkpoints/undo?", defaultValue: true, ct).ConfigureAwait(false);
         if (!create)
         {
-            await settings.SaveProjectSettingAsync(nameof(AssSettings.OfferGitInit), false, ct).ConfigureAwait(false);
+            await settings.RememberGitInitDeclinedAsync(paths.WorkspaceRoot, ct).ConfigureAwait(false);
             NoUndoWarning();
             return false;
         }

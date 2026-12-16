@@ -13,9 +13,8 @@ public interface IChatClientFactory
 /// <summary>One LLM provider. Register additional implementations in DI to add providers.</summary>
 public interface IChatClientProvider
 {
-    /// <summary>Lower-case provider name used in settings (e.g. "anthropic").</summary>
+    /// <summary>Lower-case provider name used in settings (e.g. "openai").</summary>
     string Name { get; }
-    bool RequiresApiKey { get; }
     Result<IChatClient> Create(AssSettings settings);
 }
 
@@ -34,22 +33,21 @@ internal sealed class ChatClientFactory : IChatClientFactory
 
     public Result<IChatClient> Create(AssSettings settings)
     {
-        if (string.IsNullOrWhiteSpace(settings.Provider))
-            return Result<IChatClient>.Fail("provider.missing", $"No provider configured. Known providers: {string.Join(", ", _providers.Keys.Order())}.");
-        if (!_providers.TryGetValue(settings.Provider.Trim(), out var provider))
-            return Result<IChatClient>.Fail("provider.unknown", $"Unknown provider '{settings.Provider}'. Known providers: {string.Join(", ", _providers.Keys.Order())}.");
+        var name = settings.EffectiveProvider;
+        if (!_providers.TryGetValue(name, out var provider))
+            return Result<IChatClient>.Fail("provider.unknown", $"Unknown provider '{Printable(settings.Provider)}'. Known providers: {string.Join(", ", _providers.Keys.Order())}.");
         if (string.IsNullOrWhiteSpace(settings.Model))
             return Result<IChatClient>.Fail("provider.model_missing", "No model configured.");
-        if (provider.RequiresApiKey && string.IsNullOrWhiteSpace(settings.ApiKey))
-            return Result<IChatClient>.Fail("provider.api_key_missing", $"Provider '{provider.Name}' requires an API key (user-level settings or environment).");
         try
         {
             return provider.Create(settings);
         }
         catch (Exception ex) when (ex is ArgumentException or UriFormatException or InvalidOperationException)
         {
-            // Message may be provider-specific; the key is never part of our own messages.
+            // Exception messages are never forwarded: they could echo endpoint or header content.
             return Result<IChatClient>.Fail("provider.invalid_config", $"Cannot create client for '{provider.Name}': {ex.GetType().Name}.");
         }
     }
+
+    private static string Printable(string? s) => new((s ?? "").Take(40).Select(c => char.IsControl(c) ? '?' : c).ToArray());
 }

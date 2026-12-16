@@ -242,4 +242,16 @@ public class AdapterTests
         Assert.Contains("***", rendered[0]);
         Assert.Null(cap.Events[2].Exception);
     }
+
+    [Fact]
+    public void Redacting_sink_scrubs_header_values_inside_dictionaries_and_messages()
+    {
+        var secrets = new SecretRegistry();
+        secrets.Register("tenant-secret-42");
+        var cap = new Capture();
+        var log = new Serilog.LoggerConfiguration().WriteTo.Sink(new RedactingSink(cap, secrets)).CreateLogger();
+        log.Information("Headers {Headers} and text tenant-secret-42", new Dictionary<string, string> { ["X-Tenant"] = "tenant-secret-42" });
+        var rendered = cap.Events[0].RenderMessage();
+        Assert.DoesNotContain("tenant-secret-42", rendered);
+    }
 }

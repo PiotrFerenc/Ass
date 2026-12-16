@@ -73,7 +73,7 @@ internal sealed class HarnessAgentFactory(
     internal static string ComputeConfigHash(AssSettings settings, IEnumerable<AITool> tools)
     {
         var names = string.Join(",", tools.Select(t => t.Name).Order(StringComparer.Ordinal));
-        var raw = $"{settings.Provider?.ToLowerInvariant()}|{settings.Model}|{settings.MaxContextWindowTokens}|{names}|prompt:{SystemPromptBuilder.Version}";
+        var raw = $"{settings.EffectiveProvider}|{settings.Model}|{settings.MaxContextWindowTokens}|{names}|prompt:{SystemPromptBuilder.Version}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)))[..16].ToLowerInvariant();
     }
 }

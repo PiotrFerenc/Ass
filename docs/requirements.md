@@ -7,7 +7,7 @@ Status: wersja robocza po analizie (2026-12-16). Punkty oznaczone **[DO WERYFIKA
 Interaktywny asystent programisty w stylu Claude Code, działający w terminalu na lokalnym solution C#/.NET.
 
 - Zakres językowy: wyłącznie C# / .NET (`.sln`, `.slnx`, `.csproj`). Inne języki poza zakresem.
-- Dostawca LLM wymienny przez `IChatClient` (Microsoft.Extensions.AI).
+- Dostawca LLM za abstrakcją `IChatClient` (Microsoft.Extensions.AI); dostarczany jest jeden: endpoint zgodny z OpenAI (patrz sekcja 10, 2026-12-16).
 - Rdzeń agenta: Microsoft Agent Framework (MAF) i `chatClient.AsHarnessAgent()`.
 
 ## 2. Stos technologiczny
@@ -39,7 +39,7 @@ Decyzje dla projektu:
 - **FR-H1.** Włączone: todo, tryby plan/execute (domyślnie plan), pamięć plikowa, kompaktowanie (obowiązkowo ustawić `MaxContextWindowTokens` i `MaxOutputTokens` zależnie od modelu), OpenTelemetry.
 - **FR-H2.** Wyłączone w MVP: web search (`DisableWebSearch`), background agents, loop evaluators. Agent Skills **włączone**, w tym skille z katalogu projektu (decyzja). Skille z repo to wejście niezaufane, więc:
   - **FR-H2a.** Źródło skilli ustawiamy jawnie przez `AgentSkillsSource` (katalog użytkownika plus katalog projektu). Nie polegamy na domyślnym odkrywaniu z bieżącego katalogu roboczego.
-  - **FR-H2b.** Skille z projektu wymagają jednorazowej zgody użytkownika dla danego katalogu/zestawu (trust prompt z listą nazw skilli). Decyzja jest zapamiętywana w ustawieniach użytkownika (nie projektu), a zmiana zawartości skilla (hash) unieważnia zaufanie.
+  - **FR-H2b.** Skille z projektu wymagają jednorazowej zgody użytkownika dla danego katalogu/zestawu (trust prompt z listą nazw skilli). Decyzja jest zapamiętywana w pliku nadpisań użytkownika `appsettings.user.json` (klucz `Ass:TrustedSkillSets`; ignorowany w `appsettings.json` obok programu i nigdy nie czytany z projektu), a zmiana zawartości skilla (hash) unieważnia zaufanie.
   - **FR-H2c.** Ładowanie plików skilli podlega SEC-1 (tylko w katalogu solution), a narzędzia i polecenia, które skill uruchamia, podlegają zatwierdzaniu z FR-A1 oraz listom z SEC-2. Skill nie może rozszerzyć własnych uprawnień.
 - **FR-H3.** Własne narzędzia plikowe i shellowe są rejestrowane przez `ChatOptions.Tools`. Czy harness ma wbudowany shell i dostęp do plików dla C#, jest **[DO WERYFIKACJI]**. Dokumentacja opisuje shell tylko jako osobny pakiet, a `FileAccessStore` jako opt-in.
 
@@ -115,13 +115,13 @@ Zasady:
 - **SEC-1.** Odczyt i zapis ograniczone do katalogu solution. Obsługa ścieżek względnych (`..`) i symlinków, kanonizacja ścieżek przed sprawdzeniem.
 - **SEC-2.** Allow/deny lista poleceń shell, konfigurowalna.
 - **SEC-3.** Timeout, limit rozmiaru outputu i anulowanie (Ctrl+C) dla procesów.
-- **SEC-4 (decyzja).** Git jako warunek działania. Przed turą agent tworzy checkpoint w gicie (commit na ukrytym refie lub stash), a `/undo` cofa do niego. Gdy katalog solution nie jest repozytorium git, agent **przy starcie pyta użytkownika, czy utworzyć repo** (`git init`). Po zgodzie inicjalizuje repo (zgoda jak dla każdej operacji zapisującej, FR-A1) i tworzy początkowy commit bazowy, aby `/undo` miało punkt odniesienia. Po odmowie agent działa bez checkpointów i `/undo` (komenda zwraca jasny komunikat), a w TUI widoczne jest ostrzeżenie. Odmowę zapamiętujemy w ustawieniach projektu, żeby nie pytać przy każdym starcie (flaga w pliku z CFG-1). Szczegóły początkowego commitu (np. co z plikami spoza `.gitignore`, w tym potencjalnymi sekretami) do ustalenia przy implementacji. Własne snapshoty plików poza zakresem.
-- **SEC-5.** Klucze API nigdy w pliku projektu w repo. Dozwolone w pliku ustawień użytkownika w profilu, opcjonalnie ze zmiennych środowiskowych. Nie trafiają do logów ani telemetrii.
+- **SEC-4 (decyzja).** Git jako warunek działania. Przed turą agent tworzy checkpoint w gicie (commit na ukrytym refie lub stash), a `/undo` cofa do niego. Gdy katalog solution nie jest repozytorium git, agent **przy starcie pyta użytkownika, czy utworzyć repo** (`git init`). Po zgodzie inicjalizuje repo (zgoda jak dla każdej operacji zapisującej, FR-A1) i tworzy początkowy commit bazowy, aby `/undo` miało punkt odniesienia. Po odmowie agent działa bez checkpointów i `/undo` (komenda zwraca jasny komunikat), a w TUI widoczne jest ostrzeżenie. Odmowę zapamiętujemy per katalog w pliku nadpisań użytkownika (`Ass:GitInitDeclinedRoots`, kanoniczne ścieżki; `OfferGitInit` jest wyliczane), żeby nie pytać przy każdym starcie (CFG-1). Szczegóły początkowego commitu (np. co z plikami spoza `.gitignore`, w tym potencjalnymi sekretami) do ustalenia przy implementacji. Własne snapshoty plików poza zakresem.
+- **SEC-5.** Klucze API oraz **wartości nagłówków `Ass:Headers`** (traktowane jak sekrety, rejestrowane w redakcji logów, nigdy w komunikatach błędów) nigdy w repozytorium (projekt nie jest już źródłem konfiguracji). Dozwolone w `appsettings.json` obok programu (poza repo), w pliku nadpisań użytkownika `appsettings.user.json` oraz ze zmiennych środowiskowych. Nie trafiają do logów ani telemetrii; program nigdy nie zapisuje klucza do `appsettings.json` obok programu. `TrustedSkillSets` tylko z pliku użytkownika.
 
 ## 5a. Konfiguracja
 
-- **CFG-1 (decyzja).** Ustawienia w plikach JSON na dwóch poziomach: projektowy (np. `.ass/settings.json`: polityki, allow/deny poleceń, pamięć projektu) i użytkownika (katalog profilu: model, dostawca, klucze). Projektowy nadpisuje globalny.
-- **CFG-2 (decyzja).** Katalog konfiguracji projektu: `.ass/` (np. `.ass/settings.json`). Nazwa produktu jest roboczą nazwą projektu i zmiana wymaga tylko zmiany stałej. Plik projektowy nie może zawierać kluczy i walidator ma to odrzucać.
+- **CFG-1 (decyzja, zmieniona 2026-12-16).** Konfiguracja to standardowy `appsettings.json` **obok programu** (`AppContext.BaseDirectory`), czytany przez `Microsoft.Extensions.Configuration` (sekcja `Ass` bindowana do `AssSettings`). Źródła od najniższego priorytetu: (1) `appsettings.json` obok programu (brak pliku = domyślne + wskazówki pierwszego uruchomienia), (2) zapisywalny plik nadpisań użytkownika `<katalog konfiguracji użytkownika>/ass/appsettings.user.json` (XDG_CONFIG_HOME / APPDATA / ~/Library/Application Support), (3) zmienne środowiskowe z prefiksem `ASS_` i `__` jako separatorem sekcji (np. `ASS_Ass__Model`) oraz skróty klucza `OPENAI_API_KEY`, `ASS_API_KEY`. Nagłówki HTTP: `Ass:Headers` (np. `ASS_Ass__Headers__X-Tenant`). Zapisy w czasie działania (`/model`, odmowa `git init`, zaufane zestawy skilli) idą wyłącznie do `appsettings.user.json` (katalog programu bywa tylko do odczytu, np. dotnet tool): zapis atomowy, pozostałe klucze zachowane, 0600 na Unix. **Polityki projektowe zniesione:** plik `.ass/settings.json` nie jest już źródłem konfiguracji, a listy allow/deny poleceń są globalne.
+- **CFG-2 (decyzja, zmieniona 2026-12-16).** Katalog `.ass/` w projekcie zostaje wyłącznie na sesje, pamięć i skille projektu, bez ustawień. Nazwa produktu jest roboczą nazwą projektu i zmiana wymaga tylko zmiany stałej. Klucze API nie mogą trafić do repozytorium, a `appsettings.json` obok programu nie jest w żadnym repo.
 - **CFG-3 (decyzja).** `/model` zostaje w MVP. Zmiana modelu w trakcie sesji musi przejść kontrolę zgodności z FR-S2: jeśli nowy model/dostawca czyni zapisany stan sesji niezgodnym, agent ostrzega i proponuje nową sesję zamiast cichego kontynuowania. Flagi CLI nie weszły do MVP.
 
 ## 6. Wymagania niefunkcjonalne
@@ -169,14 +169,16 @@ Do zrobienia na początku implementacji:
 
 ## 10. Status implementacji (2026-12-16)
 
-Zaimplementowane przez agentów, build całej solution i 414 testów przechodzi (Application 30, Persistence 23, Agent 59, Environment 128, Cli 90, Git 18, Refactoring 27, Roslyn 39). Brak testów z prawdziwym LLM i brak benchmarku na dużym solution.
+Zaimplementowane przez agentów, build całej solution i 414 testów przechodzi (Application 30, Persistence 27, Agent 59, Environment 128, Cli 90, Git 18, Refactoring 27, Roslyn 39). Brak testów z prawdziwym LLM i brak benchmarku na dużym solution.
 
 Odstępstwa od specyfikacji:
 - **Infrastructure rozbite na pięć projektów** (`Roslyn`, `Refactoring`, `Environment`, `Git`, `Persistence`) dla równoległej pracy. Do scalenia, jeśli wolimy jeden projekt.
 - **FR-H1 kompaktowanie wyłączone domyślnie** (`AgentFeatureOptions.EnableCompaction=false`): w harnessie 1.29.0 przy włączonym kompaktowaniu i `TodoProvider` model traci historię po przebiegu z jednym wywołaniem modelu i niezmienioną listą todo (obserwacja agenta, przyczyna nieustalona).
 - **`run_shell`**: zatwierdzanie per wywołanie realizuje `IApprovalAutoResolver` w `AgentRunner` (polityka Allow/Deny), bo `ApprovalRequiredAIFunction` jest statyczne.
 - **`/mode`** działa przez notkę do modelu, bo runner nie ma API zmiany trybu.
-- **Zapis ustawień** przepisuje JSON i gubi komentarze. **Logi** w katalogu danych użytkownika, nie w `.ass/`.
+- **Zmiana konfiguracji (decyzja użytkownika, 2026-12-16):** `appsettings.json` obok programu + `appsettings.user.json` + zmienne środowiskowe (CFG-1). Polityki projektowe (`.ass/settings.json`) usunięte, listy allow/deny globalne; `ISettingsProvider.SaveProjectSettingAsync` zastąpiono `RememberGitInitDeclinedAsync`. Stary płaski `settings.json` użytkownika nie jest już czytany.
+- **Jeden dostawca (decyzja użytkownika, 2026-12-16):** usunięto dostawców anthropic, openrouter i ollama (oraz pakiety Anthropic i OllamaSharp). Zostaje jeden dostawca `openai` (endpoint zgodny z OpenAI, Chat Completions) z konfigurowalnym `Ass:Endpoint` (domyślnie `https://api.openai.com/v1`) i `Ass:Headers` (nagłówki HTTP dodawane do każdego żądania; `Authorization` nadpisuje domyślny bearer). `Ass:Provider` jest opcjonalne (domyślnie `openai`), `Ass:ApiKey` opcjonalny (dane uwierzytelniające mogą być w nagłówkach); wymagany jest tylko `Ass:Model`. Skróty klucza: `ASS_API_KEY`, `OPENAI_API_KEY`. Hash zgodności sesji nadal zależy od dostawcy i modelu, nie od endpointu ani nagłówków.
+- **Zapis ustawień** (do `appsettings.user.json`) przepisuje JSON i gubi komentarze. **Logi** w katalogu danych użytkownika, nie w `.ass/`.
 - `Restore`: częściowa porażka to sukces z niepustym `RestoreReport.Errors`.
 
 Do zrobienia: benchmark AR-3h na dużym solution, test z prawdziwym LLM, testy na Windows i macOS, decyzja o kompaktowaniu, scalenie lub zostawienie podziału Infrastructure, usunięcie katalogu `spike/`.

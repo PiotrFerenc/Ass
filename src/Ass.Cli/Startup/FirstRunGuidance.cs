@@ -6,21 +6,14 @@ using Spectre.Console;
 
 namespace Ass.Cli.Startup;
 
-/// <summary>Friendly first-run help when provider/model/API key are not configured. Never asks for the key interactively.</summary>
+/// <summary>Friendly first-run help when the model is not configured. Endpoint, headers and key are optional. Never asks for secrets interactively.</summary>
 public static class FirstRunGuidance
 {
     public static IReadOnlyList<string> Check(AssSettings s, IEnumerable<IChatClientProvider> providers)
     {
         var problems = new List<string>();
-        var list = providers.ToList();
-        if (string.IsNullOrWhiteSpace(s.Provider)) problems.Add("provider");
-        else if (list.FirstOrDefault(p => string.Equals(p.Name, s.Provider.Trim(), StringComparison.OrdinalIgnoreCase)) is { } p)
-        {
-            if (string.IsNullOrWhiteSpace(s.Model)) problems.Add("model");
-            if (p.RequiresApiKey && string.IsNullOrWhiteSpace(s.ApiKey)) problems.Add("apiKey");
-        }
-        else problems.Add("provider-unknown");
-        if (problems.Contains("provider") && string.IsNullOrWhiteSpace(s.Model)) problems.Add("model");
+        if (!providers.Any(p => string.Equals(p.Name, s.EffectiveProvider, StringComparison.OrdinalIgnoreCase))) problems.Add("provider-unknown");
+        if (string.IsNullOrWhiteSpace(s.Model)) problems.Add("model");
         return problems;
     }
 
@@ -31,29 +24,27 @@ public static class FirstRunGuidance
         W("Ass is not configured yet.", theme.Warning);
         W($"Missing: {string.Join(", ", problems.Select(Describe))}", theme.Plain);
         W("");
-        W("1. Create the user settings file (outside any repository):", theme.Accent);
+        W("1. Edit the configuration file beside the program (standard appsettings.json, section \"Ass\"):", theme.Accent);
+        W($"     {paths.AppSettingsFile}");
+        W("   with content like (OpenAI-compatible endpoint, e.g. a company LLM gateway):");
+        W("     { \"Ass\": { \"Model\": \"<model id>\", \"Endpoint\": \"https://llm.internal.example/v1\",");
+        W("                \"Headers\": { \"X-Tenant\": \"<value>\" }, \"ApiKey\": \"<key, optional>\" } }");
+        W($"   Provider: {names} (optional, the default). Endpoint defaults to https://api.openai.com/v1.", theme.Dim);
+        W("   If that directory is read-only (dotnet tool) use the user override file instead:");
         W($"     {paths.UserSettingsFile}");
-        W("   with content like:");
-        W("     {");
-        W("       \"provider\": \"anthropic\",");
-        W("       \"model\": \"<model id>\",");
-        W("       \"apiKey\": \"<your key>\"");
-        W("     }");
-        W($"   Available providers: {names}.", theme.Dim);
+        W("   (same format; it overrides appsettings.json and receives /model changes).");
         W("");
-        W("2. Or keep the key out of files and set an environment variable:", theme.Accent);
-        W("     ANTHROPIC_API_KEY, OPENAI_API_KEY, AZURE_OPENAI_API_KEY or ASS_API_KEY");
+        W("2. Or use environment variables (they override both files):", theme.Accent);
+        W("     ASS_Ass__Model, ASS_Ass__Endpoint, ASS_Ass__Headers__<Header-Name>   (prefix ASS_, \"__\" separates sections)");
+        W("     API key (optional): OPENAI_API_KEY, ASS_API_KEY or ASS_Ass__ApiKey");
         W("");
-        W("Never put the API key in the project (.ass/settings.json): it is ignored there and could end up in git.", theme.Warning);
-        W($"Project-level settings (model, command allow/deny lists) go to: {paths.ProjectSettingsFile}", theme.Dim);
+        W("Never commit a file containing the API key or header values; they are never logged.", theme.Warning);
     }
 
     private static string Describe(string p) => p switch
     {
-        "provider" => "provider",
-        "provider-unknown" => "known provider",
+        "provider-unknown" => "known provider (only \"openai\" is available)",
         "model" => "model",
-        "apiKey" => "API key",
         _ => p,
     };
 }

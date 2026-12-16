@@ -20,24 +20,57 @@ There are no command-line flags in the MVP, only the optional positional path.
 
 ## Configuration
 
-Settings are JSON files at two levels; the project file overrides the user file.
+Configuration is the standard .NET `appsettings.json`, section `Ass`, read through `Microsoft.Extensions.Configuration`.
+Sources, lowest to highest priority:
 
-| Level | Location |
-|---|---|
-| User | Linux `~/.config/ass/settings.json` (or `$XDG_CONFIG_HOME/ass`), macOS `~/Library/Application Support/ass/settings.json`, Windows `%APPDATA%\ass\settings.json` |
-| Project | `<solution dir>/.ass/settings.json` |
+| # | Source | Location |
+|---|---|---|
+| 1 | `appsettings.json` **next to the program** (`AppContext.BaseDirectory`; read-only for Ass; a sample ships with the build) | e.g. `~/.dotnet/tools/.store/ass.cli/<ver>/.../tools/net10.0/any/appsettings.json` (the first-run message prints the real path) |
+| 2 | User override file `appsettings.user.json` (writable) | Linux `~/.config/ass/` (or `$XDG_CONFIG_HOME/ass/`), macOS `~/Library/Application Support/ass/`, Windows `%APPDATA%\ass\` |
+| 3 | Environment variables | prefix `ASS_`, `__` is the section separator: `ASS_Ass__Model`, `ASS_Ass__Endpoint`, `ASS_Ass__ApiKey`, `ASS_Ass__Headers__X-Tenant`, `ASS_Ass__MaxOutputTokens`, ... (arrays: `ASS_Ass__AllowedCommands__0`) |
+| 3b | API key shortcuts (override everything above) | `OPENAI_API_KEY` or `ASS_API_KEY` |
 
-Keys: `provider` (`anthropic`, `openai`, `ollama`), `model`, `apiKey` (user level only), `endpoint`, `maxContextWindowTokens`,
-`maxOutputTokens`, `maximumIterationsPerRequest`, `allowedCommands` / `deniedCommands` (shell allow/deny lists),
-`shellTimeout`, `shellMaxOutputBytes`, `offerGitInit`.
+A missing file is fine (defaults + first-run guidance); a corrupt file is ignored with a logged warning. The project-level
+`.ass/settings.json` is **no longer a configuration source**: allow/deny lists are global. Arrays follow standard .NET merging
+(by index), so to replace a list from a lower source supply at least as many entries.
+
+Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
+`MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
+(`hh:mm:ss`), `ShellMaxOutputBytes`.
+
+Runtime writes never touch the program directory (it is often read-only, e.g. a dotnet tool). They go to `appsettings.user.json`
+(atomic write, other keys preserved, mode 0600 on Unix): the `/model` choice, the remembered "do not offer `git init`" decision
+(`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`.
+`TrustedSkillSets` is honoured **only** in the user override file (ignored with a warning in `appsettings.json`).
+An API key in `appsettings.json` is allowed (it is not in any repository) and is never logged; Ass never writes a key there.
+
+Ass talks to one LLM through an **OpenAI-compatible endpoint** (Chat Completions); other providers are not supported.
+`Endpoint` must be an absolute http(s) URL (plain `http` works but logs a warning). `ApiKey` is optional: credentials may come
+only from `Headers`. Every header in `Headers` is sent with every request and replaces a header of the same name, so a configured
+`Authorization` header overrides the default `Bearer <ApiKey>`. Header names must be valid HTTP tokens, values must not contain
+control characters (CR/LF), `Host`/`Content-Length`/`Transfer-Encoding`/`Connection`/`Content-Type` are reserved, at most 32 headers
+and 4096 characters per value. Header values are treated as secrets (redacted from logs, never printed in errors).
+`Headers` is read from `appsettings.json`, `appsettings.user.json` and environment variables only.
+
+Examples (`appsettings.json` or `appsettings.user.json`):
 
 ```json
-{ "provider": "anthropic", "model": "<model id>", "apiKey": "<your key>" }
+{ "Ass": { "Model": "<model id>", "ApiKey": "<your key>" } }
+```
+Public OpenAI (default endpoint). Company gateway with a tenant header and a gateway token instead of an API key:
+
+```json
+{ "Ass": { "Model": "<model id>", "Endpoint": "https://llm.internal.example/v1",
+           "Headers": { "X-Tenant": "my-team", "Authorization": "Bearer <gateway token>" } } }
+```
+The same through environment variables (the secret stays out of files; header names with dashes work as variable names on
+Linux/macOS/Windows, but not in some shells, so set them with `env` or from your process manager):
+
+```sh
+env 'ASS_Ass__Endpoint=https://llm.internal.example/v1' 'ASS_Ass__Headers__Authorization=Bearer <gateway token>' ass
 ```
 
-The API key can also come from the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` or `ASS_API_KEY`.
-Keys in the project file are ignored. On first run without a valid configuration Ass prints these instructions and exits with
-code 2.
+On first run without a valid configuration Ass prints the resolved paths and the variable names, then exits with code 2.
 
 Other locations: logs `<user data dir>/logs` (Linux `~/.local/share/ass`), input history `<user data dir>/history.txt`, sessions
 and file memory under `<solution dir>/.ass/`, skills in `~/.ass/skills` (user) and `<solution dir>/.ass/skills` (project, asks

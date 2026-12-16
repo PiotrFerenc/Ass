@@ -30,7 +30,7 @@ internal sealed class AgentRunnerFactory(
         var client = clients.Create(s);
         if (client.IsFailure) return Result<AgentRuntime>.Fail(client.Error!);
         var bundle = await harness.CreateAsync(client.Value, s, tools, ct).ConfigureAwait(false);
-        var runner = new AgentRunner(bundle.Agent, s.Provider!.ToLowerInvariant(), s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver);
+        var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver);
         return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus));
     }
 }
