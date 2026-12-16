@@ -11,7 +11,7 @@ public class DiTests
     {
         public Task<AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(s);
         public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) => Task.CompletedTask;
-        public Task SaveUserSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
+        public Task SaveSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
     }
     private sealed class Memory : IProjectMemory { public Task<string?> LoadAsync(CancellationToken ct) => Task.FromResult<string?>("Prefer records."); }
     private sealed class Trust : ISkillTrustStore

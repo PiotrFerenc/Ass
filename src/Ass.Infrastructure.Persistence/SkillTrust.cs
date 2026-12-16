@@ -30,7 +30,7 @@ public static class SkillSetHasher
 
 internal sealed class SkillTrustStore(SettingsProvider settings) : ISkillTrustStore
 {
-    /// <summary>Stored only in the user override file (appsettings.user.json), section Ass:TrustedSkillSets.</summary>
+    /// <summary>Stored in appsettings.json beside the program (outside any repository), section Ass:TrustedSkillSets. Never read from the project's .ass/.</summary>
     public Task<bool> IsTrustedAsync(string key, CancellationToken ct) => settings.IsTrustedAsync(key, ct);
 
     public Task TrustAsync(string key, CancellationToken ct) => settings.AddTrustedSkillSetAsync(key, ct);

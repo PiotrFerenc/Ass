@@ -110,17 +110,17 @@ public sealed class SessionHost(
         }
 
         var previous = Model;
-        await settings.SaveUserSettingAsync("Model", model, ct).ConfigureAwait(false);
+        await settings.SaveSettingAsync("Model", model, ct).ConfigureAwait(false);
         var effective = await settings.LoadAsync(ct).ConfigureAwait(false);
         if (!string.Equals(effective.Model, model, StringComparison.Ordinal))
         {
-            await settings.SaveUserSettingAsync("Model", previous, ct).ConfigureAwait(false);
+            await settings.SaveSettingAsync("Model", previous, ct).ConfigureAwait(false);
             return new ModelChangeResult(false, "The model is pinned by an environment variable (ASS_Ass__Model); change or unset it.");
         }
         var runtime = await factory.CreateAsync(ct).ConfigureAwait(false);
         if (runtime.IsFailure)
         {
-            await settings.SaveUserSettingAsync("Model", previous, ct).ConfigureAwait(false);
+            await settings.SaveSettingAsync("Model", previous, ct).ConfigureAwait(false);
             return new ModelChangeResult(false, $"Cannot use model '{model}': {runtime.Error!.Message}");
         }
         _runner = runtime.Value.Runner;

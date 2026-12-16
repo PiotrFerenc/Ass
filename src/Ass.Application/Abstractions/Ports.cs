@@ -85,10 +85,10 @@ public interface ISyntaxEditor
 public interface ISettingsProvider
 {
     Task<AssSettings> LoadAsync(CancellationToken ct);
-    /// <summary>Remembers (in the user override file) that the user declined `git init` for this root; OfferGitInit is then false for it.</summary>
+    /// <summary>Remembers (in appsettings.json beside the program) that the user declined `git init` for this root; OfferGitInit is then false for it.</summary>
     Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct);
-    /// <summary>Writes a key of the "Ass" section to the user override file (appsettings.user.json), preserving other keys.</summary>
-    Task SaveUserSettingAsync(string key, object? value, CancellationToken ct);
+    /// <summary>Writes a key of the "Ass" section to appsettings.json (atomically, preserving other keys). Refuses ApiKey/Headers. If the file is read-only the change is kept in memory for this process.</summary>
+    Task SaveSettingAsync(string key, object? value, CancellationToken ct);
 }
 
 public interface ISessionStore

@@ -1,6 +1,6 @@
 namespace Ass.Application.Models;
 
-/// <summary>Merged settings, section "Ass": appsettings.json beside the program &lt; user override file &lt; environment variables.</summary>
+/// <summary>Merged settings, section "Ass": appsettings.json beside the program &lt; environment variables.</summary>
 public sealed record AssSettings
 {
     public const string DefaultProvider = "openai";
@@ -17,7 +17,7 @@ public sealed record AssSettings
     public TimeSpan ShellTimeout { get; init; } = TimeSpan.FromMinutes(2);
     public int ShellMaxOutputBytes { get; init; } = 64 * 1024;
     public bool OfferGitInit { get; init; } = true;           // computed: false when the current root is in Ass:GitInitDeclinedRoots
-    public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // computed from the user override file only: "<dir>#<hash>"
+    public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // from appsettings.json (or env) only, never from the project: "<dir>#<hash>"
 
     /// <summary>Normalised provider name (lower-case); "openai" when not configured.</summary>
     public string EffectiveProvider => string.IsNullOrWhiteSpace(Provider) ? DefaultProvider : Provider.Trim().ToLowerInvariant();

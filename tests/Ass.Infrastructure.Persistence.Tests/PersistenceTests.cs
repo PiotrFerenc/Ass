@@ -9,18 +9,16 @@ namespace Ass.Infrastructure.Persistence.Tests;
 public sealed class TestEnv : IDisposable
 {
     public string Root { get; } = Path.Combine(Path.GetTempPath(), "ass-persist-" + Guid.NewGuid().ToString("N"));
-    public string UserDir => Path.Combine(Root, "user");
     public string Project => Path.Combine(Root, "proj");
     public Dictionary<string, string?> Env { get; } = new();
     public ListLogger Log { get; } = new();
-    public TestEnv() { Directory.CreateDirectory(UserDir); Directory.CreateDirectory(Project); }
+    public TestEnv() { Directory.CreateDirectory(Project); }
     public string ProgramDir => Path.Combine(Root, "prog");
-    public string UserFile => Path.Combine(UserDir, "appsettings.user.json");
     public string ProgramFile => Path.Combine(ProgramDir, "appsettings.json");
-    public void WriteUser(string json) => File.WriteAllText(UserFile, json);
     public void WriteProgram(string json) { Directory.CreateDirectory(ProgramDir); File.WriteAllText(ProgramFile, json); }
+    public List<string> Warnings { get; } = [];
     internal SettingsProvider Settings() => new(new FakeRoot(Project),
-        new PersistenceOptions { UserConfigDirectory = UserDir, AppSettingsDirectory = ProgramDir, Environment = Env }, new ListLogger<SettingsProvider>(Log));
+        new PersistenceOptions { AppSettingsDirectory = ProgramDir, Environment = Env, WriteWarning = Warnings.Add }, new ListLogger<SettingsProvider>(Log));
     internal SessionStore Sessions() => new(new FakeRoot(Project), new ListLogger<SessionStore>(Log));
     public void Dispose() { try { Directory.Delete(Root, true); } catch { } }
 }
@@ -43,7 +41,7 @@ internal sealed class ListLogger<T>(ListLogger sink) : ILogger<T>
 
 public class SettingsTests
 {
-    private static JsonObject ReadUser(TestEnv e) => JsonNode.Parse(File.ReadAllText(e.UserFile))!.AsObject();
+    private static JsonObject ReadCfg(TestEnv e) => JsonNode.Parse(File.ReadAllText(e.ProgramFile))!.AsObject();
 
     [Fact]
     public async Task Missing_files_give_defaults()
@@ -57,7 +55,7 @@ public class SettingsTests
     }
 
     [Fact]
-    public async Task Precedence_program_then_user_file_then_env_and_binds_all_types()
+    public async Task Precedence_appsettings_then_env_and_binds_all_types()
     {
         using var e = new TestEnv();
         e.WriteProgram("{ // c\n \"Ass\": { \"Model\": \"p-model\", \"Provider\": \"anthropic\", \"MaxOutputTokens\": 100, \"ShellTimeout\": \"00:00:30\", \"AllowedCommands\": [\"dotnet build\"], \"Endpoint\": \"http://p\", } }");
@@ -66,14 +64,10 @@ public class SettingsTests
         Assert.Equal(TimeSpan.FromSeconds(30), s.ShellTimeout);
         Assert.Equal(["dotnet build"], s.AllowedCommands);
 
-        e.WriteUser("{\"Ass\":{\"model\":\"u-model\",\"Endpoint\":\"http://u\"}}");
-        s = await e.Settings().LoadAsync(default);
-        Assert.Equal(("u-model", "anthropic", "http://u"), (s.Model, s.Provider, s.Endpoint));
-
         e.Env["ASS_Ass__Model"] = "env-model";
         e.Env["ass_ass__MaxOutputTokens"] = "7";
         s = await e.Settings().LoadAsync(default);
-        Assert.Equal(("env-model", "http://u", 7), (s.Model, s.Endpoint, s.MaxOutputTokens));
+        Assert.Equal(("env-model", "http://p", 7), (s.Model, s.Endpoint, s.MaxOutputTokens));
     }
 
     [Fact]
@@ -86,7 +80,7 @@ public class SettingsTests
         try
         {
             var p = new SettingsProvider(new FakeRoot(e.Project),
-                new PersistenceOptions { UserConfigDirectory = e.UserDir, AppSettingsDirectory = e.ProgramDir }, new ListLogger<SettingsProvider>(e.Log));
+                new PersistenceOptions { AppSettingsDirectory = e.ProgramDir }, new ListLogger<SettingsProvider>(e.Log));
             Assert.Equal("from-real-env", (await p.LoadAsync(default)).Model);
         }
         finally { Environment.SetEnvironmentVariable(name, before); }
@@ -104,18 +98,18 @@ public class SettingsTests
     }
 
     [Fact]
-    public async Task TrustedSkillSets_only_from_user_file_and_ignored_in_program_file_without_logging_values()
+    public async Task TrustedSkillSets_honoured_from_appsettings_and_project_dir_is_ignored()
     {
         using var e = new TestEnv();
-        e.WriteProgram("{\"Ass\":{\"TrustedSkillSets\":[\"evil#SECRET-VALUE\"],\"Model\":\"m\"}}");
-        var s = await e.Settings().LoadAsync(default);
-        Assert.Empty(s.TrustedSkillSets);
-        Assert.Equal("m", s.Model);
-        Assert.Contains(e.Log.Messages, m => m.StartsWith("Warning") && m.Contains("TrustedSkillSets"));
-        Assert.DoesNotContain(e.Log.Messages, m => m.Contains("SECRET-VALUE"));
+        Directory.CreateDirectory(Path.Combine(e.Project, ".ass"));
+        File.WriteAllText(Path.Combine(e.Project, ".ass", "settings.json"), "{\"Ass\":{\"TrustedSkillSets\":[\"evil#1\"]},\"TrustedSkillSets\":[\"evil#1\"]}");
+        File.WriteAllText(Path.Combine(e.Project, ".ass", "appsettings.json"), "{\"Ass\":{\"TrustedSkillSets\":[\"evil#1\"]}}");
+        Assert.Empty((await e.Settings().LoadAsync(default)).TrustedSkillSets);
 
-        e.WriteUser("{\"Ass\":{\"TrustedSkillSets\":[\"a#1\"]}}");
-        Assert.Equal(["a#1"], (await e.Settings().LoadAsync(default)).TrustedSkillSets);
+        e.WriteProgram("{\"Ass\":{\"TrustedSkillSets\":[\"a#1\"],\"Model\":\"m\"}}");
+        var s = await e.Settings().LoadAsync(default);
+        Assert.Equal(["a#1"], s.TrustedSkillSets);
+        Assert.Equal("m", s.Model);
     }
 
     [Fact]
@@ -123,29 +117,26 @@ public class SettingsTests
     {
         using var e = new TestEnv();
         e.WriteProgram("{\"Ass\":{\"ApiKey\":\"sk-PROGRAM-FILE-KEY\",\"MaxOutputTokens\":\"lots\"}}");
-        e.WriteUser("{ broken sk-PROGRAM-FILE-KEY");
         var s = await e.Settings().LoadAsync(default);
         Assert.Equal(new AssSettings().MaxOutputTokens, s.MaxOutputTokens);
         Assert.DoesNotContain(e.Log.Messages, m => m.Contains("sk-PROGRAM-FILE-KEY"));
         Assert.NotEmpty(e.Log.Messages);
 
-        e.WriteUser("{\"Ass\":{\"ApiKey\":\"user-key\"}}");
         e.WriteProgram("{\"Ass\":{\"ApiKey\":\"sk-PROGRAM-FILE-KEY\"}}");
-        Assert.Equal("user-key", (await e.Settings().LoadAsync(default)).ApiKey);
-        Assert.DoesNotContain(e.Log.Messages, m => m.Contains("user-key"));
+        Assert.Equal("sk-PROGRAM-FILE-KEY", (await e.Settings().LoadAsync(default)).ApiKey);
+        Assert.DoesNotContain(e.Log.Messages, m => m.Contains("sk-PROGRAM-FILE-KEY"));
     }
 
     [Fact]
-    public async Task Headers_bind_from_json_user_file_and_env_with_dashes()
+    public async Task Headers_bind_from_json_and_env_with_dashes()
     {
         using var e = new TestEnv();
-        e.WriteProgram("{\"Ass\":{\"Endpoint\":\"https://llm.internal.example/v1\",\"Headers\":{\"X-Tenant\":\"prog\",\"X-Keep\":\"k\"}}}");
-        e.WriteUser("{\"Ass\":{\"Headers\":{\"X-Tenant\":\"user\",\"X-User\":\"u\"}}}");
+        e.WriteProgram("{\"Ass\":{\"Endpoint\":\"https://llm.internal.example/v1\",\"Headers\":{\"X-Tenant\":\"prog\",\"X-Keep\":\"k\",\"X-User\":\"u\"}}}");
         e.Env["ASS_Ass__Headers__X-Env"] = "env";
         e.Env["ASS_Ass__Headers__x-user"] = "env-override";
         var s = await e.Settings().LoadAsync(default);
         Assert.Equal("https://llm.internal.example/v1", s.Endpoint);
-        Assert.Equal("user", s.Headers["X-Tenant"]);
+        Assert.Equal("prog", s.Headers["X-Tenant"]);
         Assert.Equal("k", s.Headers["X-Keep"]);
         Assert.Equal("env", s.Headers["X-Env"]);
         Assert.Equal("env-override", s.Headers["X-User"]);
@@ -157,7 +148,7 @@ public class SettingsTests
     public async Task Env_api_key_variables_override_files()
     {
         using var e = new TestEnv();
-        e.WriteUser("{\"Ass\":{\"ApiKey\":\"file\",\"Provider\":\"openai\"}}");
+        e.WriteProgram("{\"Ass\":{\"ApiKey\":\"file\",\"Provider\":\"openai\"}}");
         e.Env["ASS_Ass__ApiKey"] = "env-section";
         Assert.Equal("env-section", (await e.Settings().LoadAsync(default)).ApiKey);
         e.Env["OPENAI_API_KEY"] = "env-openai";
@@ -167,43 +158,93 @@ public class SettingsTests
     }
 
     [Fact]
-    public async Task Corrupt_files_fall_back_with_warning()
+    public async Task Corrupt_file_falls_back_with_warning()
     {
         using var e = new TestEnv();
-        e.WriteUser("{ not json");
         e.WriteProgram("[1,2]");
         var s = await e.Settings().LoadAsync(default);
         Assert.Equal(new AssSettings().MaxContextWindowTokens, s.MaxContextWindowTokens);
-        Assert.True(e.Log.Messages.Count(m => m.StartsWith("Warning")) >= 2);
+        Assert.True(e.Log.Messages.Count(m => m.StartsWith("Warning")) >= 1);
     }
 
     [Fact]
     public async Task Invalid_value_types_fall_back_to_defaults()
     {
         using var e = new TestEnv();
-        e.WriteUser("{\"Ass\":{\"MaxOutputTokens\":\"lots\"}}");
+        e.WriteProgram("{\"Ass\":{\"MaxOutputTokens\":\"lots\"}}");
         var s = await e.Settings().LoadAsync(default);
         Assert.Equal(new AssSettings().MaxOutputTokens, s.MaxOutputTokens);
         Assert.Contains(e.Log.Messages, m => m.StartsWith("Warning"));
     }
 
     [Fact]
-    public async Task Runtime_write_goes_to_user_file_preserves_siblings_and_leaves_no_temp_files()
+    public async Task Runtime_write_goes_to_appsettings_preserves_siblings_and_leaves_no_temp_files()
     {
         using var e = new TestEnv();
-        e.WriteProgram("{\"Ass\":{\"Model\":\"prog\"}}");
-        e.WriteUser("{\"Other\":{\"x\":1},\"Ass\":{\"Provider\":\"ollama\",\"AllowedCommands\":[\"x\"]}}");
-        var programBefore = File.ReadAllText(e.ProgramFile);
+        e.WriteProgram("{\"Other\":{\"x\":1},\"Ass\":{\"Model\":\"prog\",\"Provider\":\"ollama\",\"AllowedCommands\":[\"x\"],\"ApiKey\":\"keep-me\",\"Headers\":{\"X-T\":\"v\"}}}");
         var p = e.Settings();
-        await p.SaveUserSettingAsync("model", "new-model", default);
-        var json = ReadUser(e);
+        await p.SaveSettingAsync("model", "new-model", default);
+        var json = ReadCfg(e);
         Assert.Equal("new-model", (string?)json["Ass"]!["Model"]);
         Assert.Equal("ollama", (string?)json["Ass"]!["Provider"]);
         Assert.Equal("x", (string?)json["Ass"]!["AllowedCommands"]![0]);
+        Assert.Equal("keep-me", (string?)json["Ass"]!["ApiKey"]);
+        Assert.Equal("v", (string?)json["Ass"]!["Headers"]!["X-T"]);
         Assert.Equal(1, (int)json["Other"]!["x"]!);
-        Assert.Single(Directory.GetFiles(e.UserDir));
-        Assert.Equal(programBefore, File.ReadAllText(e.ProgramFile));
+        Assert.Single(Directory.GetFiles(e.ProgramDir));
         Assert.Equal("new-model", (await p.LoadAsync(default)).Model);
+        Assert.Empty(e.Warnings);
+    }
+
+    [Fact]
+    public async Task Api_key_and_headers_are_never_written()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{\"Ass\":{\"Model\":\"m\"}}");
+        var before = File.ReadAllText(e.ProgramFile);
+        await Assert.ThrowsAsync<ArgumentException>(() => e.Settings().SaveSettingAsync("ApiKey", "k", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => e.Settings().SaveSettingAsync("headers", "x", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => e.Settings().SaveSettingAsync("Headers:X-T", "x", default));
+        Assert.Equal(before, File.ReadAllText(e.ProgramFile));
+    }
+
+    [Fact]
+    public async Task Read_only_directory_keeps_change_in_memory_with_single_warning()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        using var e = new TestEnv();
+        e.WriteProgram("{\"Ass\":{\"Model\":\"old\"}}");
+        var before = File.ReadAllText(e.ProgramFile);
+        var p = e.Settings();
+        File.SetUnixFileMode(e.ProgramDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            File.SetUnixFileMode(e.ProgramFile, UnixFileMode.UserRead);
+            await p.SaveSettingAsync("Model", "new", default);
+            await p.SaveSettingAsync("Model", "newer", default);
+            await p.RememberGitInitDeclinedAsync(e.Project, default);
+            var s = await p.LoadAsync(default);
+            Assert.Equal("newer", s.Model);
+            Assert.False(s.OfferGitInit);
+            var w = Assert.Single(e.Warnings);
+            Assert.Contains(e.ProgramFile, w);
+            Assert.Equal(before, File.ReadAllText(e.ProgramFile));
+        }
+        finally { File.SetUnixFileMode(e.ProgramDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    [Fact]
+    public async Task Existing_file_mode_is_preserved_on_write()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var e = new TestEnv();
+        e.WriteProgram("{}");
+        File.SetUnixFileMode(e.ProgramFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        await e.Settings().SaveSettingAsync("Model", "m", default);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(e.ProgramFile));
+        File.SetUnixFileMode(e.ProgramFile, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        await e.Settings().SaveSettingAsync("Model", "m2", default);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead, File.GetUnixFileMode(e.ProgramFile));
     }
 
     [Fact]
@@ -214,43 +255,29 @@ public class SettingsTests
         Assert.True((await p.LoadAsync(default)).OfferGitInit);
         await p.RememberGitInitDeclinedAsync(e.Project + Path.DirectorySeparatorChar, default);
         await p.RememberGitInitDeclinedAsync(e.Project, default);
-        var arr = ReadUser(e)["Ass"]!["GitInitDeclinedRoots"]!.AsArray();
+        var arr = ReadCfg(e)["Ass"]!["GitInitDeclinedRoots"]!.AsArray();
         Assert.Single(arr);
         Assert.False((await e.Settings().LoadAsync(default)).OfferGitInit);
 
         var other = new SettingsProvider(new FakeRoot(Path.Combine(e.Root, "other")),
-            new PersistenceOptions { UserConfigDirectory = e.UserDir, AppSettingsDirectory = e.ProgramDir, Environment = e.Env }, new ListLogger<SettingsProvider>(e.Log));
+            new PersistenceOptions { AppSettingsDirectory = e.ProgramDir, Environment = e.Env }, new ListLogger<SettingsProvider>(e.Log));
         Assert.True((await other.LoadAsync(default)).OfferGitInit);
-    }
-
-    [Fact]
-    public async Task Save_user_setting_creates_file_with_0600()
-    {
-        using var e = new TestEnv();
-        File.Delete(e.UserFile);
-        await e.Settings().SaveUserSettingAsync("ApiKey", "k", default);
-        Assert.Equal("k", (await e.Settings().LoadAsync(default)).ApiKey);
-        if (!OperatingSystem.IsWindows())
-            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(e.UserFile));
     }
 
     [Fact]
     public async Task Save_refuses_to_overwrite_corrupt_file()
     {
         using var e = new TestEnv();
-        e.WriteUser("{ broken");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => e.Settings().SaveUserSettingAsync("Model", "m", default));
+        e.WriteProgram("{ broken");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => e.Settings().SaveSettingAsync("Model", "m", default));
         await Assert.ThrowsAsync<InvalidOperationException>(() => e.Settings().RememberGitInitDeclinedAsync(e.Project, default));
-        Assert.Equal("{ broken", File.ReadAllText(e.UserFile));
+        Assert.Equal("{ broken", File.ReadAllText(e.ProgramFile));
     }
 
     [Fact]
-    public void Default_locations_resolve_next_to_program_and_in_user_config()
+    public void Default_location_is_next_to_program()
     {
-        var o = new PersistenceOptions { Environment = new Dictionary<string, string?> { ["XDG_CONFIG_HOME"] = "/xdg", ["APPDATA"] = "/appdata" } };
-        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), o.ResolveAppSettingsFile());
-        if (OperatingSystem.IsLinux())
-            Assert.Equal(Path.Combine("/xdg", "ass", "appsettings.user.json"), o.ResolveUserSettingsFile());
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), new PersistenceOptions().ResolveAppSettingsFile());
     }
 }
 
@@ -341,7 +368,7 @@ public class MemoryAndTrustTests
     }
 
     [Fact]
-    public async Task Trust_invalidated_by_content_change_and_stored_in_user_file_only()
+    public async Task Trust_invalidated_by_content_change_and_stored_in_appsettings()
     {
         using var e = new TestEnv();
         var skills = Path.Combine(e.Project, "skills", "a");
@@ -357,18 +384,17 @@ public class MemoryAndTrustTests
         await store.TrustAsync(key1, default);
         Assert.True(await store.IsTrustedAsync(key1, default));
         Assert.Single((await settings.LoadAsync(default)).TrustedSkillSets);
-        Assert.False(File.Exists(e.ProgramFile));
-        Assert.Contains("TrustedSkillSets", File.ReadAllText(e.UserFile));
+        Assert.Contains("TrustedSkillSets", File.ReadAllText(e.ProgramFile));
 
         File.WriteAllText(Path.Combine(skills, "SKILL.md"), "v2");
         Assert.False(await store.IsTrustedAsync($"{dir}#{SkillSetHasher.Compute(dir)}", default));
     }
 
     [Fact]
-    public async Task Trust_preserves_other_user_settings()
+    public async Task Trust_preserves_other_settings()
     {
         using var e = new TestEnv();
-        e.WriteUser("{\"Ass\":{\"Model\":\"m\"}}");
+        e.WriteProgram("{\"Ass\":{\"Model\":\"m\"}}");
         await new SkillTrustStore(e.Settings()).TrustAsync("k#h", default);
         Assert.Equal("m", (await e.Settings().LoadAsync(default)).Model);
     }

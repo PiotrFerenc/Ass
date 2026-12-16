@@ -20,15 +20,15 @@ There are no command-line flags in the MVP, only the optional positional path.
 
 ## Configuration
 
-Configuration is the standard .NET `appsettings.json`, section `Ass`, read through `Microsoft.Extensions.Configuration`.
-Sources, lowest to highest priority:
+There is exactly **one configuration file**: the standard .NET `appsettings.json` (section `Ass`) **next to the program**
+(`AppContext.BaseDirectory`; the first-run message prints the real path), read through `Microsoft.Extensions.Configuration`.
+There is no per-user override file. Sources, lowest to highest priority:
 
-| # | Source | Location |
+| # | Source | Notes |
 |---|---|---|
-| 1 | `appsettings.json` **next to the program** (`AppContext.BaseDirectory`; read-only for Ass; a sample ships with the build) | e.g. `~/.dotnet/tools/.store/ass.cli/<ver>/.../tools/net10.0/any/appsettings.json` (the first-run message prints the real path) |
-| 2 | User override file `appsettings.user.json` (writable) | Linux `~/.config/ass/` (or `$XDG_CONFIG_HOME/ass/`), macOS `~/Library/Application Support/ass/`, Windows `%APPDATA%\ass\` |
-| 3 | Environment variables | prefix `ASS_`, `__` is the section separator: `ASS_Ass__Model`, `ASS_Ass__Endpoint`, `ASS_Ass__ApiKey`, `ASS_Ass__Headers__X-Tenant`, `ASS_Ass__MaxOutputTokens`, ... (arrays: `ASS_Ass__AllowedCommands__0`) |
-| 3b | API key shortcuts (override everything above) | `OPENAI_API_KEY` or `ASS_API_KEY` |
+| 1 | `appsettings.json` next to the program | the only file; a sample ships with the build |
+| 2 | Environment variables (not a file) | prefix `ASS_`, `__` is the section separator: `ASS_Ass__Model`, `ASS_Ass__Endpoint`, `ASS_Ass__ApiKey`, `ASS_Ass__Headers__X-Tenant`, `ASS_Ass__MaxOutputTokens`, ... (arrays: `ASS_Ass__AllowedCommands__0`) |
+| 2b | API key shortcuts (override everything above) | `OPENAI_API_KEY` or `ASS_API_KEY` |
 
 A missing file is fine (defaults + first-run guidance); a corrupt file is ignored with a logged warning. The project-level
 `.ass/settings.json` is **no longer a configuration source**: allow/deny lists are global. Arrays follow standard .NET merging
@@ -38,11 +38,19 @@ Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-co
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
 (`hh:mm:ss`), `ShellMaxOutputBytes`.
 
-Runtime writes never touch the program directory (it is often read-only, e.g. a dotnet tool). They go to `appsettings.user.json`
-(atomic write, other keys preserved, mode 0600 on Unix): the `/model` choice, the remembered "do not offer `git init`" decision
-(`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`.
-`TrustedSkillSets` is honoured **only** in the user override file (ignored with a warning in `appsettings.json`).
-An API key in `appsettings.json` is allowed (it is not in any repository) and is never logged; Ass never writes a key there.
+Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
+(`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
+atomic (temp file + move in the same directory), serialised, and keep every other key; comments and formatting are not preserved.
+The Unix file mode of an existing file is kept as is (a 0600 file stays 0600, a shared file is not tightened). Ass **never writes
+`ApiKey` or `Headers`**. If the file or directory is read-only (e.g. a dotnet tool install), Ass does not fail: the change is kept
+in memory for the current run, and one warning line (path and reason) is shown. `TrustedSkillSets` is honoured from
+`appsettings.json` (or the environment); it lives outside any repository so a cloned project cannot trust itself, and trust data from
+the project's `.ass/` is never read. Trust is bound to the skills' content hash, so a changed skill is untrusted again.
+
+With `dotnet run`, the file that is read (and written) is the copy in the **build output** (`bin/.../appsettings.json`), which is
+re-copied from `src/Ass.Cli/appsettings.json` on rebuild only if the source is newer. During development prefer the `ASS_API_KEY`
+environment variable so the key never lands in a tracked file; never put a key in `src/Ass.Cli/appsettings.json`.
+An API key in the installed `appsettings.json` is allowed and is never logged.
 
 Ass talks to one LLM through an **OpenAI-compatible endpoint** (Chat Completions); other providers are not supported.
 `Endpoint` must be an absolute http(s) URL (plain `http` works but logs a warning). `ApiKey` is optional: credentials may come
@@ -50,9 +58,9 @@ only from `Headers`. Every header in `Headers` is sent with every request and re
 `Authorization` header overrides the default `Bearer <ApiKey>`. Header names must be valid HTTP tokens, values must not contain
 control characters (CR/LF), `Host`/`Content-Length`/`Transfer-Encoding`/`Connection`/`Content-Type` are reserved, at most 32 headers
 and 4096 characters per value. Header values are treated as secrets (redacted from logs, never printed in errors).
-`Headers` is read from `appsettings.json`, `appsettings.user.json` and environment variables only.
+`Headers` is read from `appsettings.json` and environment variables only.
 
-Examples (`appsettings.json` or `appsettings.user.json`):
+Examples (`appsettings.json`):
 
 ```json
 { "Ass": { "Model": "<model id>", "ApiKey": "<your key>" } }

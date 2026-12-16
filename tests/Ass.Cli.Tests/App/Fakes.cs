@@ -14,7 +14,7 @@ internal sealed class FakeSettings(AssSettings settings) : ISettingsProvider
     public Task<AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(Current);
     public List<string> DeclinedRoots { get; } = [];
     public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) { DeclinedRoots.Add(rootPath); return Task.CompletedTask; }
-    public Task SaveUserSettingAsync(string key, object? value, CancellationToken ct) { Saved.Add((key, value, true)); return Task.CompletedTask; }
+    public Task SaveSettingAsync(string key, object? value, CancellationToken ct) { Saved.Add((key, value, true)); return Task.CompletedTask; }
 }
 
 internal sealed class FakeGit : IGitService

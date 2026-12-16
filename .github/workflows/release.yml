@@ -1,0 +1,37 @@
+name: Release source zip
+
+# Publishes a GitHub release containing only the source code (no build output, no docs).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to create, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve tag
+        run: echo "TAG=${{ github.event.inputs.version || github.ref_name }}" >> "$GITHUB_ENV"
+
+      - name: Create source zip (tracked files only, no docs, no build output)
+        run: |
+          git archive --format=zip --prefix="ass-${TAG}/" -o "ass-${TAG}-src.zip" HEAD -- \
+            src tests Ass.slnx Directory.Build.props \
+            ':(exclude)*/bin/*' ':(exclude)*/obj/*'
+          unzip -l "ass-${TAG}-src.zip" | tail -n 3
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${TAG}" "ass-${TAG}-src.zip" \
+            --target "${GITHUB_SHA}" --title "${TAG}" --generate-notes

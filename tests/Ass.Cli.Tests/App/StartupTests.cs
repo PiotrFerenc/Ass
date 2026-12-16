@@ -19,7 +19,7 @@ public class StartupTests
         var ws = new FakeWorkspace();
         var secrets = new SecretRegistry();
         var providers = new[] { new FakeProvider("openai") };
-        var paths = new AppPaths("/work/proj", "/cfg/ass", "/data/ass", "/opt/ass");
+        var paths = new AppPaths("/work/proj", "/data/ass", "/opt/ass");
         return (new StartupCoordinator(console, T.Theme(console), settings, git, ws, providers, paths, secrets), console, git, settings, ws, secrets);
     }
 
@@ -30,7 +30,9 @@ public class StartupTests
         var r = await sut.RunAsync(default);
         Assert.Equal(2, r.ExitCode);
         Assert.Contains("/opt/ass/appsettings.json", console.Output);
-        Assert.Contains("/cfg/ass/appsettings.user.json", console.Output);
+        Assert.DoesNotContain("appsettings.user", console.Output);
+        Assert.DoesNotContain("override file", console.Output);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(console.Output, "/opt/ass/appsettings.json"));
         Assert.Contains("OPENAI_API_KEY", console.Output);
         Assert.Contains("ASS_Ass__Headers__", console.Output);
         Assert.DoesNotContain("anthropic", console.Output, StringComparison.OrdinalIgnoreCase);

@@ -4,18 +4,33 @@ using Microsoft.Extensions.Logging;
 
 namespace Ass.Infrastructure.Persistence;
 
-/// <summary>Tolerant JSON-object file with atomic single-key updates.</summary>
-internal sealed class JsonSettingsFile(string path, bool restrictPermissions, ILogger logger)
+/// <summary>
+/// Tolerant JSON-object file with atomic updates. When the file cannot be written (read-only install) the updated document is kept
+/// in memory for the current process and a single warning is emitted.
+/// </summary>
+internal sealed class JsonSettingsFile(string path, ILogger logger, Action<string>? warn)
 {
+    // One writer at a time for the whole process (several instances may point at the same file).
     private static readonly SemaphoreSlim Gate = new(1, 1);
     internal static readonly JsonDocumentOptions DocOptions = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
     internal static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
+    private JsonObject? _memory; // set only while the file is not writable
+    private bool _warned;
+
     public string Path => path;
 
-    /// <summary>Reads the file. Missing => empty object. Corrupt => null (with warning).</summary>
+    /// <summary>Reads the file (or the in-memory document if writes failed). Missing => empty object. Corrupt => null (with warning).</summary>
     public async Task<JsonObject?> ReadAsync(CancellationToken ct)
     {
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try { return await ReadCoreAsync(ct).ConfigureAwait(false); }
+        finally { Gate.Release(); }
+    }
+
+    private async Task<JsonObject?> ReadCoreAsync(CancellationToken ct)
+    {
+        if (_memory is not null) return (JsonObject)_memory.DeepClone();
         if (!File.Exists(path)) return new JsonObject();
         try
         {
@@ -33,26 +48,51 @@ internal sealed class JsonSettingsFile(string path, bool restrictPermissions, IL
         }
     }
 
-    public async Task UpdateAsync(Func<JsonObject, JsonObject> mutate, CancellationToken ct)
+    /// <summary>Applies <paramref name="mutate"/> and persists atomically. Returns false when only the in-memory copy was updated.</summary>
+    public async Task<bool> UpdateAsync(Func<JsonObject, JsonObject> mutate, CancellationToken ct)
     {
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var current = await ReadAsync(ct).ConfigureAwait(false)
+            var current = await ReadCoreAsync(ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException($"Settings file '{path}' is corrupt; fix or remove it before saving.");
             var updated = mutate(current);
-            var dir = System.IO.Path.GetDirectoryName(path)!;
-            Directory.CreateDirectory(dir);
-            var tmp = System.IO.Path.Combine(dir, $".{System.IO.Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
             try
             {
-                await File.WriteAllTextAsync(tmp, updated.ToJsonString(WriteOptions), ct).ConfigureAwait(false);
-                if (restrictPermissions && !OperatingSystem.IsWindows())
-                    File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                File.Move(tmp, path, overwrite: true);
+                await WriteAtomicAsync(updated, ct).ConfigureAwait(false);
+                _memory = null;
+                return true;
             }
-            finally { if (File.Exists(tmp)) File.Delete(tmp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _memory = updated;
+                logger.LogWarning("Settings file {Path} is not writable ({Reason}); changes are kept in memory for this run only.", path, ex.GetType().Name);
+                if (!_warned)
+                {
+                    _warned = true;
+                    warn?.Invoke($"Cannot write {path} ({Reason(ex)}); the change is kept for this run only.");
+                }
+                return false;
+            }
         }
         finally { Gate.Release(); }
+    }
+
+    private static string Reason(Exception ex) => ex is UnauthorizedAccessException ? "access denied or read-only" : ex.GetType().Name;
+
+    /// <summary>Temp file in the same directory + move. An existing file's Unix mode is kept as is (restrictive stays restrictive, shared stays shared).</summary>
+    private async Task WriteAtomicAsync(JsonObject updated, CancellationToken ct)
+    {
+        var dir = System.IO.Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(dir);
+        var tmp = System.IO.Path.Combine(dir, $".{System.IO.Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllTextAsync(tmp, updated.ToJsonString(WriteOptions), ct).ConfigureAwait(false);
+            if (!OperatingSystem.IsWindows() && File.Exists(path))
+                File.SetUnixFileMode(tmp, File.GetUnixFileMode(path));
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
     }
 }

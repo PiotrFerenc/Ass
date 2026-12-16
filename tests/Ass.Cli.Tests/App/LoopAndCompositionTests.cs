@@ -102,9 +102,10 @@ public class LoopAndCompositionTests
 
     private static ServiceProvider BuildProvider(string root, string cfg)
     {
-        Directory.CreateDirectory(cfg);
-        File.WriteAllText(Path.Combine(cfg, "appsettings.user.json"), """{"Ass":{"Provider":"openai","Model":"m1"}}""");
-        var paths = new AppPaths(root, cfg, Path.Combine(root, "data"), Path.Combine(root, "prog"));
+        var prog = Path.Combine(root, "prog");
+        Directory.CreateDirectory(prog);
+        File.WriteAllText(Path.Combine(prog, "appsettings.json"), """{"Ass":{"Provider":"openai","Model":"m1","ApiKey":"keep"},"Other":{"x":1}}""");
+        var paths = new AppPaths(root, Path.Combine(root, "data"), prog);
         var console = T.Console();
         var services = new ServiceCollection();
         services.AddLogging();
@@ -179,7 +180,11 @@ public class LoopAndCompositionTests
             Assert.True(r.Accepted, r.Warning);
             Assert.Equal("m2", host.Model);
             Assert.NotEqual(first, host.CurrentSessionId);
-            Assert.Contains("m2", File.ReadAllText(Path.Combine(root, "cfg", "appsettings.user.json")));
+            var written = File.ReadAllText(Path.Combine(root, "prog", "appsettings.json"));
+            Assert.Contains("m2", written);
+            Assert.Contains("keep", written);
+            Assert.Contains("Other", written);
+            Assert.False(File.Exists(Path.Combine(root, "cfg", "appsettings.user.json")));
 
             await foreach (var _ in host.RunTurnAsync("hi", default)) { }
             var oldSession = host.CurrentSessionId!;

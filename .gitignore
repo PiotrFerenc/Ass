@@ -4,10 +4,8 @@ obj/
 .vs/
 .idea/
 TestResults/
-# agent local state
-.ass/sessions/
-.ass/memory/
-.ass/logs/
+# agent local state (any depth)
+**/.ass/
 # secrets
 .env
 .env.*

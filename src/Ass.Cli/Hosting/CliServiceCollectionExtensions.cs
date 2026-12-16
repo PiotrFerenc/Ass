@@ -30,17 +30,17 @@ public static class CliServiceCollectionExtensions
 
         // Infrastructure (ports).
         services.AddEnvironmentInfrastructure(o => o.RootPath = paths.WorkspaceRoot);
+        var ansi = console ?? AnsiConsole.Console;
         services.AddPersistenceInfrastructure(o =>
         {
-            o.UserConfigDirectory = paths.UserConfigDirectory;
             o.AppSettingsDirectory = paths.ResolvedProgramDirectory;
+            o.WriteWarning = msg => { ansi.Write(new Text(msg, Theme.For(ansi).Warning)); ansi.WriteLine(); };
         });
         services.AddGitInfrastructure(paths.WorkspaceRoot);
         services.AddRoslynInfrastructure();
         services.AddRefactoringInfrastructure();
 
         // UI / adapters. Registered before AddAgent so these win over its safe defaults (TryAdd).
-        var ansi = console ?? AnsiConsole.Console;
         services.AddSingleton(ansi);
         services.AddSingleton(sp => Theme.For(sp.GetRequiredService<IAnsiConsole>()));
         services.AddSingleton<ConsoleGate>();

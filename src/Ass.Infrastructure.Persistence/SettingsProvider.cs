@@ -9,9 +9,10 @@ using Microsoft.Extensions.Logging;
 namespace Ass.Infrastructure.Persistence;
 
 /// <summary>
-/// Settings from Microsoft.Extensions.Configuration, section "Ass". Priority (low to high): appsettings.json beside the program,
-/// appsettings.user.json in the user config dir, environment variables (ASS_ prefix, "__" = section separator), plus the
-/// ASS_API_KEY / OPENAI_API_KEY shortcuts. Only the user file is ever written.
+/// Settings from Microsoft.Extensions.Configuration, section "Ass". Priority (low to high): the single appsettings.json beside the
+/// program, environment variables (ASS_ prefix, "__" = section separator), plus the ASS_API_KEY / OPENAI_API_KEY shortcuts.
+/// Runtime writes (/model, declined git init, trusted skill sets) go to that same appsettings.json; never ApiKey or Headers.
+/// Every LoadAsync re-reads the file, so changes are visible immediately; if the file is read-only they live in memory for the process.
 /// </summary>
 internal sealed class SettingsProvider : ISettingsProvider
 {
@@ -25,32 +26,28 @@ internal sealed class SettingsProvider : ISettingsProvider
     private readonly PersistenceOptions _options;
     private readonly IWorkspaceRoot _root;
     private readonly ILogger<SettingsProvider> _logger;
-    private readonly JsonSettingsFile _program;
-    private readonly JsonSettingsFile _user;
+    private readonly JsonSettingsFile _file;
 
     public SettingsProvider(IWorkspaceRoot root, PersistenceOptions options, ILogger<SettingsProvider> logger)
     {
         _root = root;
         _options = options;
         _logger = logger;
-        _program = new JsonSettingsFile(options.ResolveAppSettingsFile(), false, logger);
-        _user = new JsonSettingsFile(options.ResolveUserSettingsFile(), true, logger);
+        _file = new JsonSettingsFile(options.ResolveAppSettingsFile(), logger, options.WriteWarning);
     }
 
-    internal JsonSettingsFile UserFile => _user;
+    private async Task<IConfigurationSection> BuildSectionAsync(CancellationToken ct)
+    {
+        var doc = await _file.ReadAsync(ct).ConfigureAwait(false);
+        var builder = new ConfigurationBuilder();
+        AddJson(builder, doc);
+        AddEnvironment(builder);
+        return builder.Build().GetSection(SectionName);
+    }
 
     public async Task<AssSettings> LoadAsync(CancellationToken ct)
     {
-        var program = await _program.ReadAsync(ct).ConfigureAwait(false);
-        if (program is not null && Section(program, create: false) is { } progSection && Remove(progSection, TrustedKey))
-            _logger.LogWarning("Settings file {Path} contains '{Key}', which is only honoured in the user override file; the entry was ignored.", _program.Path, TrustedKey);
-        var user = await _user.ReadAsync(ct).ConfigureAwait(false);
-
-        var builder = new ConfigurationBuilder();
-        AddJson(builder, program);
-        AddJson(builder, user);
-        AddEnvironment(builder);
-        var section = builder.Build().GetSection(SectionName);
+        var section = await BuildSectionAsync(ct).ConfigureAwait(false);
 
         AssSettings settings;
         try { settings = section.Get<AssSettings>() ?? new AssSettings(); }
@@ -62,9 +59,7 @@ internal sealed class SettingsProvider : ISettingsProvider
 
         var declined = section.GetSection(GitInitDeclinedKey).Get<string[]>() ?? [];
         var current = CanonicalRoot(_root.RootPath);
-        var trusted = user is not null && Section(user, create: false) is { } us && Find(us, TrustedKey) is JsonArray arr
-            ? arr.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>().ToList()
-            : [];
+        var trusted = ReadTrusted(section);
         settings = settings with
         {
             OfferGitInit = !declined.Any(d => !string.IsNullOrWhiteSpace(d) && SamePath(CanonicalRoot(d), current)),
@@ -95,13 +90,22 @@ internal sealed class SettingsProvider : ISettingsProvider
         builder.AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(o.ToJsonString())));
     }
 
-    public Task SaveUserSettingAsync(string key, object? value, CancellationToken ct) =>
-        _user.UpdateAsync(o => { Set(Section(o, create: true)!, Canonical(key), value); return o; }, ct);
+    private static List<string> ReadTrusted(IConfigurationSection section) =>
+        (section.GetSection(TrustedKey).Get<string[]>() ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+
+    public Task SaveSettingAsync(string key, object? value, CancellationToken ct)
+    {
+        var name = Canonical(key);
+        var top = name.Split(':', '.')[0];
+        if (string.Equals(top, "ApiKey", StringComparison.OrdinalIgnoreCase) || string.Equals(top, "Headers", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("ApiKey and Headers are secrets and are never written by the program; set them by hand or via environment variables.", nameof(key));
+        return _file.UpdateAsync(o => { Set(Section(o, create: true)!, name, value); return o; }, ct);
+    }
 
     public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct)
     {
         var canonical = CanonicalRoot(rootPath);
-        return _user.UpdateAsync(o =>
+        return _file.UpdateAsync(o =>
         {
             var section = Section(o, create: true)!;
             var name = Find(section, GitInitDeclinedKey, out var existing) ?? GitInitDeclinedKey;
@@ -114,7 +118,7 @@ internal sealed class SettingsProvider : ISettingsProvider
     }
 
     internal Task AddTrustedSkillSetAsync(string key, CancellationToken ct) =>
-        _user.UpdateAsync(o =>
+        _file.UpdateAsync(o =>
         {
             var section = Section(o, create: true)!;
             var name = Find(section, TrustedKey, out var existing) ?? TrustedKey;
@@ -124,12 +128,8 @@ internal sealed class SettingsProvider : ISettingsProvider
             return o;
         }, ct);
 
-    internal async Task<bool> IsTrustedAsync(string key, CancellationToken ct)
-    {
-        var o = await _user.ReadAsync(ct).ConfigureAwait(false);
-        return o is not null && Section(o, create: false) is { } s && Find(s, TrustedKey) is JsonArray arr
-            && arr.Any(n => n is JsonValue v && v.TryGetValue<string>(out var x) && x == key);
-    }
+    internal async Task<bool> IsTrustedAsync(string key, CancellationToken ct) =>
+        ReadTrusted(await BuildSectionAsync(ct).ConfigureAwait(false)).Contains(key);
 
     // ---- helpers ----
 
