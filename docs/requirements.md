@@ -141,7 +141,7 @@ Odłożone: zbiorczy changeset, własne snapshoty bez gita, MCP, web search, dot
 
 ## 8. Wyniki spike'a API harnessu (2026-12-16)
 
-Projekt: `spike/HarnessSpike` (net10.0, SDK 10.0.403). Sprawdzone refleksją na zainstalowanym pakiecie.
+Jednorazowy projekt konsolowy (net10.0, SDK 10.0.403, usunięty z repozytorium po zakończeniu; dostępny w historii gita w commicie 792ddac). Sprawdzone refleksją na zainstalowanym pakiecie.
 
 - **Pakiety:** `Microsoft.Agents.AI.Harness` **1.29.0** (stabilny, targety net10.0, net11.0, net472, netstandard2.0). Shell jest w osobnym pakiecie `Microsoft.Agents.AI.Tools.Shell` (**1.29.0-preview.261207.1**, prerelease).
 - **Publiczne typy Harnessa:** tylko `HarnessAgent`, `HarnessAgentOptions` i `ChatClientHarnessExtensions`. Harness nie dostarcza własnych narzędzi shell ani plikowych. Narzędzia plikowe daje opcjonalny `FileAccessProvider`, a shell osobny pakiet.
