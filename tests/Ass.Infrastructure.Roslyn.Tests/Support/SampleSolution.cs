@@ -71,8 +71,15 @@ internal sealed class SampleSolution : IDisposable
     {
         var psi = new ProcessStartInfo("dotnet", "restore Sample.slnx") { WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true };
         using var p = Process.Start(psi)!;
-        var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-        p.WaitForExit();
+        // Read both streams concurrently (a full stderr pipe would block the child) and never wait forever (no network = restore hangs).
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(TimeSpan.FromMinutes(3)))
+        {
+            try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            throw new TimeoutException("dotnet restore did not finish within 3 minutes.");
+        }
+        var output = stdout.Result + stderr.Result;
         if (p.ExitCode != 0) { throw new InvalidOperationException("restore failed: " + output); }
     }
 

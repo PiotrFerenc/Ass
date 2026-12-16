@@ -131,6 +131,20 @@ public class AdapterTests
         Assert.Equal(2, ws.Invalidations);
     }
 
+    private sealed class CountingReset : Ass.Infrastructure.Refactoring.IRefactoringTurnReset
+    {
+        public int Resets { get; private set; }
+        public void Reset() => Resets++;
+    }
+
+    [Fact]
+    public async Task Turn_hooks_clear_pending_refactoring_previews()
+    {
+        var reset = new CountingReset();
+        await new WorkspaceTurnHooks(new FakeWorkspace(), reset).BeginTurnAsync(default);
+        Assert.Equal(1, reset.Resets);
+    }
+
     [Fact]
     public async Task Turn_hooks_begin_turn_and_prefetch()
     {

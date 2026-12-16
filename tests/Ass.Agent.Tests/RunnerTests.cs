@@ -19,6 +19,20 @@ public class RunnerTests
     }
 
     [Fact]
+    public async Task Session_title_ignores_the_mode_switch_note()
+    {
+        var (runner, client, store, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        client.Say("ok");
+        var session = await runner.NewSessionAsync(default);
+
+        await Harness.Collect(runner.RunTurnAsync(session,
+            "[Note from the application: the user switched the agent mode to 'execute' with /mode. Call mode_set to switch to 'execute' before continuing.]\n\nfix the build", default));
+
+        Assert.Equal("fix the build", Assert.Single(store.Items.Values).Meta.Title);
+    }
+
+    [Fact]
     public async Task Text_turn_streams_deltas_persists_and_calls_hooks()
     {
         var (runner, client, store, hooks, _, dir) = Make(new ScriptedApprovals());

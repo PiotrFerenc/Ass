@@ -87,7 +87,13 @@ internal sealed class AgentRunner(
         try
         {
             await hooks.BeginTurnAsync(ct).ConfigureAwait(false);
-            handle.Title ??= input.Length <= 60 ? input : input[..60];
+            if (handle.Title is null)
+            {
+                // A /mode switch prepends "[Note from the application: ...]\n\n"; the title must come from what the user typed.
+                var typed = input.StartsWith("[Note from the application:", StringComparison.Ordinal) && input.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
+                    ? input[(end + 3)..] : input;
+                handle.Title = typed.Length <= 60 ? typed : typed[..60];
+            }
             var names = new Dictionary<string, string>();
             var messages = new List<ChatMessage> { new(ChatRole.User, input) };
 
