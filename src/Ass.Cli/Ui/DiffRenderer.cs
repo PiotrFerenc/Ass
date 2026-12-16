@@ -51,12 +51,12 @@ public sealed partial class DiffRenderer
             }
             else if (line.StartsWith('+'))
             {
-                Write($"{"",5} {newNo,5} {line}", _theme.Added);
+                WriteTinted($"{"",5} {newNo,5} ", line, _theme.AddedLine);
                 newNo++;
             }
             else if (line.StartsWith('-'))
             {
-                Write($"{oldNo,5} {"",5} {line}", _theme.Removed);
+                WriteTinted($"{oldNo,5} {"",5} ", line, _theme.RemovedLine);
                 oldNo++;
             }
             else if (line.StartsWith('\\'))
@@ -71,6 +71,15 @@ public sealed partial class DiffRenderer
             }
         }
         return 0;
+    }
+
+    /// <summary>Gutter in the dim style, then the changed line padded to a fixed width so its background reads as a band.</summary>
+    private void WriteTinted(string gutter, string line, Style style)
+    {
+        var width = Math.Clamp(_console.Profile.Width - gutter.Length - 2, 20, 110);
+        _console.Write(new Text(gutter, _theme.Dim));
+        _console.Write(new Text(_theme.UseColor && line.Length < width ? line.PadRight(width) : line, style));
+        _console.WriteLine();
     }
 
     private void Write(string text, Style style)

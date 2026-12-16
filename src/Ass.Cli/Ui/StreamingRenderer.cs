@@ -122,12 +122,11 @@ public sealed partial class StreamingRenderer
         switch (s.State)
         {
             case ToolCallState.Started:
-                _console.Write(new Text($"{_theme.Bullet} {s.ToolName}{args}", _theme.Accent));
-                _console.Write(new Text($" {_theme.Ellipsis}", _theme.Dim));
+                _console.Write(new Text($"{_theme.Bullet} {s.ToolName}{args} {_theme.Ellipsis}", _theme.Dim));
                 break;
             case ToolCallState.Completed:
-                _console.Write(new Text($"{_theme.Check} {s.ToolName}{args}", _theme.Success));
-                _console.Write(new Text($" completed{dur}", _theme.Dim));
+                _console.Write(new Text($"{_theme.Check} ", _theme.Success));
+                _console.Write(new Text($"{s.ToolName}{args} completed{dur}", _theme.Dim));
                 break;
             default:
                 _console.Write(new Text($"{_theme.Cross} {s.ToolName}{args} failed", _theme.Error));
@@ -163,7 +162,9 @@ public sealed partial class StreamingRenderer
             _ => new Text($"[ ] {t.Text}", _theme.Plain),
         });
         var done = todos.Count(t => t.Status == TodoStatus.Done);
-        _console.Write(new Panel(new Rows(rows)).Header($"Todos {done}/{todos.Count}").Border(BoxBorder.Rounded).Expand());
+        _console.Write(new Text($"Todos {done}/{todos.Count}", _theme.Dim));
+        _console.WriteLine();
+        foreach (var row in rows) { _console.Write(new Padder(row, new Padding(2, 0, 0, 0))); }
     }
 
     public static string FormatDuration(TimeSpan d) =>

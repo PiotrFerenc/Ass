@@ -20,6 +20,17 @@ public sealed class ChatLoop(
     ConsoleGate gate,
     string workspaceRoot)
 {
+    /// <summary>One dim line above the input: "── model · mode ────". Replaces the old [MODE] > prompt prefix.</summary>
+    private void WriteRule()
+    {
+        var label = $" {session.Model} · {session.Mode.ToString().ToLowerInvariant()} ";
+        var width = Math.Clamp(console.Profile.Width - 2, 20, 100);
+        var tail = Math.Max(2, width - label.Length - 2);
+        console.WriteLine();
+        console.Write(new Text($"{new string(theme.Rule[0], 2)}{label}{new string(theme.Rule[0], tail)}", theme.Dim));
+        console.WriteLine();
+    }
+
     public async Task RunAsync(CancellationToken ct)
     {
         using (gate.Enter()) Banner.Render(console, theme, session.Model, session.Mode, workspaceRoot);
@@ -28,7 +39,8 @@ public sealed class ChatLoop(
             while (!ct.IsCancellationRequested && !cancellation.ExitToken.IsCancellationRequested)
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellation.ExitToken);
-                var line = await input.ReadAsync($"{StreamingRenderer.ModeBadge(session.Mode)} > ", linked.Token).ConfigureAwait(false);
+                using (gate.Enter()) WriteRule();
+                var line = await input.ReadAsync(theme.Prompt, linked.Token).ConfigureAwait(false);
                 if (line is null) break;                       // EOF (Ctrl+D) or exit requested
                 if (string.IsNullOrWhiteSpace(line)) continue;
 

@@ -23,33 +23,49 @@ public sealed class Theme
     public Style Comment { get; }
     public Style Number { get; }
     public Style Code { get; }
+    public Style AddedLine { get; }
+    public Style RemovedLine { get; }
+    public bool Light { get; }
 
-    public string Bullet => Unicode ? "●" : "*";
-    public string Check => Unicode ? "✔" : "v";
-    public string Cross => Unicode ? "✘" : "x";
+    public string Bullet => Unicode ? "·" : "-";
+    public string Check => Unicode ? "✓" : "v";
+    public string Cross => Unicode ? "✗" : "x";
+    public string Rule => Unicode ? "─" : "-";
+    public string Prompt => Unicode ? "› " : "> ";
     public string Ellipsis => Unicode ? "…" : "...";
 
-    public Theme(bool useColor, bool unicode)
+    public Theme(bool useColor, bool unicode, bool light = false)
     {
         UseColor = useColor;
+        Light = light;
         Unicode = unicode;
         Plain = Style.Plain;
         if (useColor)
         {
-            Accent = new Style(Color.DeepSkyBlue1, decoration: Decoration.Bold);
-            Dim = new Style(Color.Grey);
-            Success = new Style(Color.Green3);
-            Error = new Style(Color.Red1);
-            Warning = new Style(Color.Orange1);
-            Added = new Style(Color.Green3);
-            Removed = new Style(Color.Red1);
-            Hunk = new Style(Color.Cyan1);
-            Heading = new Style(Color.White, decoration: Decoration.Bold);
-            Keyword = new Style(Color.MediumPurple1);
-            StringLiteral = new Style(Color.DarkOrange3);
-            Comment = new Style(Color.Grey);
-            Number = new Style(Color.Yellow3);
-            Code = new Style(Color.Grey85);
+            // Minimal palette (design variant E): terminal-default text, grey secondary text, one warm accent.
+            // Colours are true-colour values; Spectre downgrades them on 256/16-colour terminals.
+            var dim = light ? new Color(0x6B, 0x6B, 0x73) : new Color(0x8A, 0x8A, 0x93);
+            var acc = light ? new Color(0x9A, 0x5B, 0x00) : new Color(0xE8, 0xB8, 0x6B);
+            var ok = light ? new Color(0x1F, 0x7A, 0x45) : new Color(0x8F, 0xC9, 0xA0);
+            var err = light ? new Color(0xB3, 0x26, 0x1E) : new Color(0xE8, 0x8A, 0x8A);
+            var addBg = light ? new Color(0xE6, 0xF2, 0xEA) : new Color(0x1F, 0x2B, 0x24);
+            var delBg = light ? new Color(0xF8, 0xE5, 0xE3) : new Color(0x2E, 0x20, 0x22);
+            Accent = new Style(acc);
+            Dim = new Style(dim);
+            Success = new Style(ok);
+            Error = new Style(err);
+            Warning = new Style(acc);
+            Added = new Style(ok);
+            Removed = new Style(err);
+            AddedLine = new Style(ok, addBg);
+            RemovedLine = new Style(err, delBg);
+            Hunk = new Style(dim);
+            Heading = new Style(decoration: Decoration.Bold);
+            Keyword = new Style(light ? new Color(0x6A, 0x4C, 0xC4) : new Color(0xB9, 0xA3, 0xFF));
+            StringLiteral = new Style(light ? new Color(0xA0, 0x4A, 0x10) : new Color(0xF2, 0xB3, 0x8A));
+            Comment = new Style(dim);
+            Number = new Style(acc);
+            Code = Plain;
         }
         else
         {
@@ -67,6 +83,8 @@ public sealed class Theme
             Comment = new Style(decoration: Decoration.Dim);
             Number = Plain;
             Code = Plain;
+            AddedLine = Plain;
+            RemovedLine = Plain;
         }
     }
 
@@ -76,6 +94,7 @@ public sealed class Theme
         var noColorEnv = !string.IsNullOrEmpty(getEnv("NO_COLOR"));
         var caps = console.Profile.Capabilities;
         var color = !noColorEnv && caps.ColorSystem != ColorSystem.NoColors;
-        return new Theme(color, caps.Unicode);
+        var light = string.Equals(getEnv("ASS_THEME"), "light", StringComparison.OrdinalIgnoreCase);
+        return new Theme(color, caps.Unicode, light);
     }
 }

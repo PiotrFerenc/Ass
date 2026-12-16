@@ -19,33 +19,59 @@ public class ApprovalTests
     }
 
     [Fact]
-    public async Task Enter_accepts()
+    public async Task Y_accepts()
     {
         var c = T.Console(interactive: true);
-        c.Input.PushKey(ConsoleKey.Enter);
+        c.Input.PushCharacter('y');
         var d = await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(Req());
         Assert.Equal(ApprovalChoice.Accept, d.Choice);
+        Assert.Contains("edit_file", c.Output);
+        Assert.Contains("+1", c.Output);
+        Assert.Contains("-1", c.Output);
     }
 
     [Fact]
-    public async Task Down_down_enter_always_allows()
+    public async Task A_always_allows()
     {
         var c = T.Console(interactive: true);
-        c.Input.PushKey(ConsoleKey.DownArrow);
-        c.Input.PushKey(ConsoleKey.DownArrow);
-        c.Input.PushKey(ConsoleKey.Enter);
+        c.Input.PushCharacter('a');
         var d = await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(Req());
         Assert.Equal(ApprovalChoice.AlwaysAllow, d.Choice);
         Assert.True(d.IsApproved);
     }
 
     [Fact]
-    public async Task Down_enter_rejects()
+    public async Task N_and_escape_reject()
     {
         var c = T.Console(interactive: true);
-        c.Input.PushKey(ConsoleKey.DownArrow);
+        c.Input.PushCharacter('n');
+        Assert.Equal(ApprovalChoice.Reject, (await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(Req())).Choice);
+
+        var c2 = T.Console(interactive: true);
+        c2.Input.PushKey(ConsoleKey.Escape);
+        Assert.Equal(ApprovalChoice.Reject, (await new ApprovalPrompt(c2, T.Theme(c2)).RequestApprovalAsync(Req())).Choice);
+    }
+
+    [Fact]
+    public async Task Other_keys_are_ignored_and_Enter_does_not_approve()
+    {
+        var c = T.Console(interactive: true);
         c.Input.PushKey(ConsoleKey.Enter);
+        c.Input.PushCharacter('x');
+        c.Input.PushCharacter('y');
         var d = await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(Req());
-        Assert.Equal(ApprovalChoice.Reject, d.Choice);
+        Assert.Equal(ApprovalChoice.Accept, d.Choice);   // only after the explicit y
+    }
+
+    [Fact]
+    public async Task D_expands_a_collapsed_diff_then_waits_for_an_answer()
+    {
+        var many = "@@ -1,80 +1,80 @@\n" + string.Join("\n", Enumerable.Range(0, 80).Select(i => $"+l{i}"));
+        var c = T.Console(interactive: true);
+        c.Input.PushCharacter('d');
+        c.Input.PushCharacter('y');
+        var d = await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(new ApprovalRequest("edit_file", "a.cs", many));
+        Assert.Equal(ApprovalChoice.Accept, d.Choice);
+        Assert.Contains("l79", c.Output);
     }
 }

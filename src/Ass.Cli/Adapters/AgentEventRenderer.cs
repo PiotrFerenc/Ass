@@ -74,7 +74,7 @@ public sealed class AgentEventRenderer(
                 }
                 break;
             case ApprovalResolved r when r.Decision == AgentDecision.Reject:
-                Dim($"  {r.ToolName} rejected");
+                { console.Write(new Text($"{theme.Cross} ", theme.Error)); Dim($"{r.ToolName} rejected"); }
                 break;
             case TurnError e:
                 _stream.Complete();
@@ -86,7 +86,7 @@ public sealed class AgentEventRenderer(
                 _stream.Complete();
                 if (done.Cancelled) Dim("Turn cancelled.");
                 else if (done.InputTokens is not null || done.OutputTokens is not null)
-                    Dim($"tokens: {done.InputTokens ?? 0} in / {done.OutputTokens ?? 0} out");
+                    Dim($"{done.InputTokens ?? 0} in · {done.OutputTokens ?? 0} out tokens");
                 break;
         }
     }

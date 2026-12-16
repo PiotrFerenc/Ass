@@ -190,7 +190,7 @@ public class AdapterTests
         Assert.Contains("failed", o);
         Assert.Contains("write tests", o);
         Assert.Contains("[EXECUTE]", o);
-        Assert.Contains("120 in / 45 out", o);
+        Assert.Contains("120 in · 45 out tokens", o);
         Assert.Equal(2, sink.Todos.Count);
         Assert.Equal(TodoStatus.Done, sink.Todos[1].Status);
         Assert.Equal(AgentMode.Execute, sink.Mode);

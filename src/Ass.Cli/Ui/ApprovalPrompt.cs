@@ -10,8 +10,6 @@ public interface IApprovalPresenter
 
 public sealed class ApprovalPrompt : IApprovalPresenter
 {
-    private enum Option { Accept, Reject, Always, ShowFull }
-
     private readonly IAnsiConsole _console;
     private readonly Theme _theme;
     private readonly DiffRenderer _diff;
@@ -25,13 +23,14 @@ public sealed class ApprovalPrompt : IApprovalPresenter
 
     public async Task<ApprovalDecision> RequestApprovalAsync(ApprovalRequest request, CancellationToken cancellationToken = default)
     {
-        _console.Write(new Text($"{_theme.Bullet} Approval required: {request.ToolName}", _theme.Warning));
-        _console.WriteLine();
+        // Approval lives in the stream (no frame, no menu): "tool args  +3 -1", the diff, one line of keys.
+        _console.Write(new Text(request.ToolName, new Style(decoration: Decoration.Bold)));
         if (!string.IsNullOrWhiteSpace(request.ArgumentsSummary))
-        {
             _console.Write(new Text($"  {StreamingRenderer.Truncate(request.ArgumentsSummary, 200)}", _theme.Dim));
-            _console.WriteLine();
-        }
+        var (added, removed) = CountChanges(request.Diff);
+        if (added > 0) _console.Write(new Text($"  +{added}", _theme.Success));
+        if (removed > 0) _console.Write(new Text($" -{removed}", _theme.Error));
+        _console.WriteLine();
 
         var hidden = 0;
         if (!string.IsNullOrWhiteSpace(request.Diff)) hidden = _diff.Render(request.Diff);
@@ -44,34 +43,59 @@ public sealed class ApprovalPrompt : IApprovalPresenter
             return new ApprovalDecision(ApprovalChoice.Reject, msg);
         }
 
-        _console.Write(new Text("  Tip: to change the proposal, reject and describe the edit in your next message.", _theme.Dim));
-        _console.WriteLine();
-
         while (true)
         {
-            var prompt = new SelectionPrompt<Option>()
-                .Title("Allow this action?")
-                .UseConverter(o => o switch
-                {
-                    Option.Accept => "Accept",
-                    Option.Reject => "Reject",
-                    Option.Always => request.AlwaysAllowLabel ?? $"Always allow {request.ToolName}",
-                    _ => $"Show full diff ({hidden} more lines)",
-                })
-                .AddChoices(Option.Accept, Option.Reject, Option.Always);
-            if (hidden > 0) prompt.AddChoices(Option.ShowFull);
-
-            var choice = await prompt.ShowAsync(_console, cancellationToken);
-            switch (choice)
+            WriteKeys(request, hidden);
+            var key = await ReadKeyAsync(cancellationToken);
+            _console.WriteLine();
+            switch (char.ToLowerInvariant(key.KeyChar))
             {
-                case Option.ShowFull:
+                case 'y': return new ApprovalDecision(ApprovalChoice.Accept);
+                case 'a': return new ApprovalDecision(ApprovalChoice.AlwaysAllow);
+                case 'n': return new ApprovalDecision(ApprovalChoice.Reject, "Rejected by user.");
+                case 'd' when hidden > 0:
                     _diff.Render(request.Diff!, maxLines: null);
                     hidden = 0;
                     continue;
-                case Option.Accept: return new ApprovalDecision(ApprovalChoice.Accept);
-                case Option.Always: return new ApprovalDecision(ApprovalChoice.AlwaysAllow);
-                default: return new ApprovalDecision(ApprovalChoice.Reject, "Rejected by user.");
             }
+            if (key.Key == ConsoleKey.Escape) return new ApprovalDecision(ApprovalChoice.Reject, "Rejected by user.");
         }
+    }
+
+    private async Task<ConsoleKeyInfo> ReadKeyAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            var key = await _console.Input.ReadKeyAsync(intercept: true, ct);
+            if (key is { } k && (char.ToLowerInvariant(k.KeyChar) is 'y' or 'a' or 'n' or 'd' || k.Key == ConsoleKey.Escape)) return k;
+            if (key is null) return new ConsoleKeyInfo('n', ConsoleKey.N, false, false, false);   // input closed: reject
+        }
+    }
+
+    private void WriteKeys(ApprovalRequest request, int hidden)
+    {
+        void Key(string key, string label)
+        {
+            _console.Write(new Text(key, _theme.Accent));
+            _console.Write(new Text($" {label}   ", _theme.Dim));
+        }
+        Key("y", "accept");
+        Key("a", request.AlwaysAllowLabel ?? "always");
+        if (hidden > 0) Key("d", $"full diff ({hidden} more lines)");
+        Key("n", "reject");
+    }
+
+    private static (int Added, int Removed) CountChanges(string? diff)
+    {
+        if (string.IsNullOrEmpty(diff)) return (0, 0);
+        var added = 0;
+        var removed = 0;
+        foreach (var line in diff.ReplaceLineEndings("\n").Split('\n'))
+        {
+            if (line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal)) continue;
+            if (line.StartsWith('+')) added++;
+            else if (line.StartsWith('-')) removed++;
+        }
+        return (added, removed);
     }
 }
