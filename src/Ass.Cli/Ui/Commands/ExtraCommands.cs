@@ -114,7 +114,7 @@ internal static class ExtraCommands
     private sealed class CommitCommand : ISlashCommand
     {
         public string Name => "commit";
-        public string Description => "Commit all changes (asks for confirmation)";
+        public string Description => "Show the diff and commit all changes (suggests a Conventional Commits message)";
         public string Usage => "/commit [message]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
@@ -147,18 +147,46 @@ internal static class ExtraCommands
                 ctx.Say($"  {stat.Count} file(s), +{stat.Sum(s => s.Added)} -{stat.Sum(s => s.Removed)} (untracked files are not counted)", ctx.Theme.Dim);
             }
 
-            var message = string.Join(' ', args).Trim();
-            if (message.Length == 0)
+            // the diff itself (tracked changes; untracked files are only listed above)
+            var combined = ((unstaged.IsSuccess ? unstaged.Value : "") + "\n" + (staged.IsSuccess ? staged.Value : "")).Trim();
+            if (combined.Length > 0)
             {
-                if (ctx.Services.Input is not { } input) { ctx.Say("Give a message: /commit <message>.", ctx.Theme.Warning); return; }
-                message = (await input.ReadAsync("message: ", ct) ?? "").Trim();
-                if (message.Length == 0) { ctx.Say("Empty message, nothing committed.", ctx.Theme.Dim); return; }
+                ctx.Say("Diff", ctx.Theme.Heading);
+                var hidden = new DiffRenderer(ctx.Console, ctx.Theme).Render(combined, 120);
+                if (hidden > 0) ctx.Say("  run /diff full to see everything", ctx.Theme.Dim);
             }
 
-            var first = message.ReplaceLineEndings("\n").Split('\n')[0];
-            var ok = await KeyPrompt.ConfirmAsync(ctx.Console, ctx.Theme,
-                $"Commit {status.Value.Entries.Count} file(s) (git add -A) with \"{StreamingRenderer.Truncate(first, 80)}\"?", ct);
-            if (!ok) { ctx.Say("Not committed.", ctx.Theme.Dim); return; }
+            var message = string.Join(' ', args).Trim();
+            var confirmed = false;
+            if (message.Length == 0)
+            {
+                var suggestion = ConventionalCommit.Suggest(status.Value.Entries, status.Value.Branch);
+                while (true)
+                {
+                    ctx.Say("Suggested message", ctx.Theme.Heading);
+                    ctx.Console.Write(new Text("  " + suggestion, ctx.Theme.Accent));
+                    ctx.Console.WriteLine();
+                    var choice = await KeyPrompt.ChooseAsync(ctx.Console, ctx.Theme,
+                        $"Commit {status.Value.Entries.Count} file(s) (git add -A)?",
+                        [('y', "commit with this message"), ('e', "write my own"), ('n', "cancel")], ct);
+                    if (choice == 'y') { message = suggestion; confirmed = true; break; }
+                    if (choice != 'e') { ctx.Say("Not committed.", ctx.Theme.Dim); return; }
+                    if (ctx.Services.Input is not { } input) { ctx.Say("Give a message: /commit <message>.", ctx.Theme.Warning); return; }
+                    message = (await input.ReadAsync("message: ", ct) ?? "").Trim();
+                    if (message.Length == 0) { ctx.Say("Empty message, nothing committed.", ctx.Theme.Dim); return; }
+                    break;
+                }
+            }
+            if (!ConventionalCommit.IsConventional(message))
+                ctx.Say("  Not in Conventional Commits form (type(scope): subject); committing as written if you confirm.", ctx.Theme.Dim);
+
+            if (!confirmed)
+            {
+                var first = message.ReplaceLineEndings("\n").Split('\n')[0];
+                var ok = await KeyPrompt.ConfirmAsync(ctx.Console, ctx.Theme,
+                    $"Commit {status.Value.Entries.Count} file(s) (git add -A) with \"{StreamingRenderer.Truncate(first, 80)}\"?", ct);
+                if (!ok) { ctx.Say("Not committed.", ctx.Theme.Dim); return; }
+            }
 
             var res = await git.CommitAsync(message, ct);
             if (res.IsFailure) ctx.Say(res.Error!.Message, ctx.Theme.Error);

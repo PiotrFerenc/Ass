@@ -29,6 +29,33 @@ public static class KeyPrompt
         }
     }
 
+    /// <summary>Single-key choice among labelled options; null for Esc, a closed input or a non-interactive console.</summary>
+    public static async Task<char?> ChooseAsync(IAnsiConsole console, Theme theme, string question, IReadOnlyList<(char Key, string Label)> options, CancellationToken ct)
+    {
+        console.Write(new Text(question + "  ", theme.Plain));
+        if (!console.Profile.Capabilities.Interactive)
+        {
+            console.WriteLine();
+            console.Write(new Text("Non-interactive console: nothing chosen.", theme.Dim));
+            console.WriteLine();
+            return null;
+        }
+        foreach (var (key, label) in options)
+        {
+            console.Write(new Text(key.ToString(), theme.Accent));
+            console.Write(new Text($" {label}   ", theme.Dim));
+        }
+        while (true)
+        {
+            var read = await console.Input.ReadKeyAsync(intercept: true, ct).ConfigureAwait(false);
+            if (read is null) { console.WriteLine(); return null; }
+            var k = read.Value;
+            if (k.Key == ConsoleKey.Escape) { console.WriteLine(); return null; }
+            var c = char.ToLowerInvariant(k.KeyChar);
+            if (options.Any(o => o.Key == c)) { console.WriteLine(); return c; }
+        }
+    }
+
     /// <summary>A highlighted one-line band (theme.Alert), like the approval title.</summary>
     public static void Band(IAnsiConsole console, Theme theme, string text)
     {
