@@ -14,6 +14,7 @@ public sealed class SlashServices
     public IProjectMemory? Memory { get; init; }
     public IProjectMemoryStore? MemoryStore { get; init; }
     public IEditorLauncher? Editor { get; init; }
+    public ICommitMessageGenerator? CommitMessages { get; init; }
 }
 
 public sealed record DiffStatEntry(string Path, int Added, int Removed);
@@ -160,12 +161,15 @@ internal static class ExtraCommands
             var confirmed = false;
             if (message.Length == 0)
             {
-                var suggestion = ConventionalCommit.Suggest(status.Value.Entries, status.Value.Branch);
+                var suggestion = await SuggestAsync(ctx, status.Value, combined, ct);
                 while (true)
                 {
                     ctx.Say("Suggested message", ctx.Theme.Heading);
-                    ctx.Console.Write(new Text("  " + suggestion, ctx.Theme.Accent));
-                    ctx.Console.WriteLine();
+                    foreach (var line in suggestion.ReplaceLineEndings("\n").Split('\n'))
+                    {
+                        ctx.Console.Write(new Text("  " + line, ctx.Theme.Accent));
+                        ctx.Console.WriteLine();
+                    }
                     var choice = await KeyPrompt.ChooseAsync(ctx.Console, ctx.Theme,
                         $"Commit {status.Value.Entries.Count} file(s) (git add -A)?",
                         [('y', "commit with this message"), ('e', "write my own"), ('n', "cancel")], ct);
@@ -192,6 +196,19 @@ internal static class ExtraCommands
             if (res.IsFailure) ctx.Say(res.Error!.Message, ctx.Theme.Error);
             else ctx.Say(string.IsNullOrWhiteSpace(res.Value) ? "Committed." : $"Committed: {res.Value.Trim()}", ctx.Theme.Success);
         }
+    }
+
+    /// <summary>The model's descriptive message when it answers with a valid Conventional Commits header; the heuristic otherwise.</summary>
+    private static async Task<string> SuggestAsync(SlashContext ctx, Ass.Application.Models.GitStatus status, string diff, CancellationToken ct)
+    {
+        if (ctx.Services.CommitMessages is { } generator)
+        {
+            ctx.Say("  Writing a commit message from the diff (the diff, without secret files, goes to the configured model)…", ctx.Theme.Dim);
+            var generated = await generator.GenerateAsync(diff, status.Entries, ct);
+            if (generated is not null) return generated;
+            ctx.Say("  The model gave no usable message; using a basic suggestion.", ctx.Theme.Dim);
+        }
+        return ConventionalCommit.Suggest(status.Entries, status.Branch);
     }
 
     private sealed class MemoryCommand : ISlashCommand

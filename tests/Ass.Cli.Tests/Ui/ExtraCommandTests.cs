@@ -360,6 +360,70 @@ public class ExtraCommandTests
         Assert.Contains("Not committed", c.Output);
     }
 
+    private sealed class GeneratorFake(string? reply) : ICommitMessageGenerator
+    {
+        public string? Diff { get; private set; }
+        public Task<string?> GenerateAsync(string diff, IReadOnlyList<GitStatusEntry> entries, CancellationToken ct) { Diff = diff; return Task.FromResult(reply); }
+    }
+
+    [Fact]
+    public async Task Commit_uses_the_model_message_when_it_is_valid()
+    {
+        var git = new GitFake();
+        var gen = new GeneratorFake("feat(cli): propose descriptive commit messages\n\n- the model reads the diff");
+        var (ctx, c, r) = Make(new SlashServices { Git = git, CommitMessages = gen });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Equal(["feat(cli): propose descriptive commit messages\n\n- the model reads the diff"], git.Commits);
+        Assert.Contains("+new", gen.Diff);                               // the generator received the diff
+        Assert.Contains("- the model reads the diff", c.Output);          // the body is shown too
+    }
+
+    [Fact]
+    public async Task Commit_falls_back_to_the_heuristic_when_the_model_gives_nothing()
+    {
+        var git = new GitFake { Status = Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("src/Ass.Cli/Foo.cs", "M")])) };
+        var (ctx, c, r) = Make(new SlashServices { Git = git, CommitMessages = new GeneratorFake(null) });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Equal(["chore(cli): update Foo.cs"], git.Commits);
+        Assert.Contains("basic suggestion", c.Output);
+    }
+
+    [Theory]
+    [InlineData("feat(cli): x\n\n- y", "feat(cli): x\n\n- y")]
+    [InlineData("```\nfix: crash on empty input\n```", "fix: crash on empty input")]
+    [InlineData("\"docs: update readme\"", "docs: update readme")]
+    [InlineData("Here is your message: feat: x", null)]
+    [InlineData("updated some files", null)]
+    [InlineData("  ", null)]
+    public void Model_reply_is_cleaned_or_rejected(string reply, string? expected) =>
+        Assert.Equal(expected, ModelCommitMessageGenerator.Clean(reply));
+
+    [Fact]
+    public void Secret_files_are_never_part_of_the_prompt_and_the_diff_is_capped()
+    {
+        var diff = "diff --git a/src/Ass.Cli/appsettings.json b/src/Ass.Cli/appsettings.json\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+\"ApiKey\": \"sk-or-FAKE-SECRET\"\n"
+                 + "diff --git a/src/A.cs b/src/A.cs\n--- a/src/A.cs\n+++ b/src/A.cs\n@@ -1 +1 @@\n-old\n+new\n";
+        var prompt = ModelCommitMessageGenerator.BuildPrompt(diff, [new GitStatusEntry("src/A.cs", "M")]);
+        Assert.DoesNotContain("SECRET", prompt);
+        Assert.DoesNotContain("sk-or", prompt);
+        Assert.Contains("content omitted: appsettings.json", prompt);
+        Assert.Contains("+new", prompt);
+
+        var big = "diff --git a/b.cs b/b.cs\n" + string.Concat(Enumerable.Repeat("+line of code here\n", 3000));
+        Assert.Contains("diff truncated", ModelCommitMessageGenerator.Sanitize(big));
+        Assert.True(ModelCommitMessageGenerator.Sanitize(big).Length < ModelCommitMessageGenerator.MaxDiffChars + 50);
+    }
+
+    [Theory]
+    [InlineData("src/Ass.Cli/appsettings.json", true)]
+    [InlineData("appsettings.Production.json", true)]
+    [InlineData(".env", true)]
+    [InlineData("certs/server.pem", true)]
+    [InlineData("src/Program.cs", false)]
+    public void Sensitive_file_names(string path, bool expected) => Assert.Equal(expected, ModelCommitMessageGenerator.IsSensitive(path));
+
     [Theory]
     [InlineData("main", "feat(cli): add Foo.cs", "src/Ass.Cli/Foo.cs", "??")]
     [InlineData("main", "chore(cli): update Foo.cs", "src/Ass.Cli/Foo.cs", "M")]
