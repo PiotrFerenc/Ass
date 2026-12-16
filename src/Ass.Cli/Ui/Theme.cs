@@ -25,6 +25,8 @@ public sealed class Theme
     public Style Code { get; }
     public Style AddedLine { get; }
     public Style RemovedLine { get; }
+    /// <summary>Banner for an approval request: warm text on a tinted band.</summary>
+    public Style Alert { get; }
     public bool Light { get; }
 
     public string Bullet => Unicode ? "·" : "-";
@@ -59,6 +61,7 @@ public sealed class Theme
             Removed = new Style(err);
             AddedLine = new Style(ok, addBg);
             RemovedLine = new Style(err, delBg);
+            Alert = new Style(acc, light ? new Color(0xFF, 0xEF, 0xCC) : new Color(0x3A, 0x30, 0x1C), Decoration.Bold);
             Hunk = new Style(dim);
             Heading = new Style(decoration: Decoration.Bold);
             Keyword = new Style(light ? new Color(0x6A, 0x4C, 0xC4) : new Color(0xB9, 0xA3, 0xFF));
@@ -85,6 +88,7 @@ public sealed class Theme
             Code = Plain;
             AddedLine = Plain;
             RemovedLine = Plain;
+            Alert = new Style(decoration: Decoration.Invert | Decoration.Bold);
         }
     }
 

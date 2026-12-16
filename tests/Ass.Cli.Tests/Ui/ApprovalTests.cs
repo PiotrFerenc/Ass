@@ -25,7 +25,7 @@ public class ApprovalTests
         c.Input.PushCharacter('y');
         var d = await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(Req());
         Assert.Equal(ApprovalChoice.Accept, d.Choice);
-        Assert.Contains("edit_file", c.Output);
+        Assert.Contains("approval  edit_file", c.Output);
         Assert.Contains("+1", c.Output);
         Assert.Contains("-1", c.Output);
     }

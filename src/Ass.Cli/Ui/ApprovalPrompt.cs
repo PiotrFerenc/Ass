@@ -23,13 +23,14 @@ public sealed class ApprovalPrompt : IApprovalPresenter
 
     public async Task<ApprovalDecision> RequestApprovalAsync(ApprovalRequest request, CancellationToken cancellationToken = default)
     {
-        // Approval lives in the stream (no frame, no menu): "tool args  +3 -1", the diff, one line of keys.
-        _console.Write(new Text(request.ToolName, new Style(decoration: Decoration.Bold)));
-        if (!string.IsNullOrWhiteSpace(request.ArgumentsSummary))
-            _console.Write(new Text($"  {StreamingRenderer.Truncate(request.ArgumentsSummary, 200)}", _theme.Dim));
+        // Approval lives in the stream: a highlighted band "tool  args  +3 -1", the diff, one line of keys.
         var (added, removed) = CountChanges(request.Diff);
-        if (added > 0) _console.Write(new Text($"  +{added}", _theme.Success));
-        if (removed > 0) _console.Write(new Text($" -{removed}", _theme.Error));
+        var title = $" {_theme.Bullet} approval  {request.ToolName}";
+        if (!string.IsNullOrWhiteSpace(request.ArgumentsSummary)) title += $"  {StreamingRenderer.Truncate(request.ArgumentsSummary, 120)}";
+        if (added > 0) title += $"  +{added}";
+        if (removed > 0) title += $" -{removed}";
+        var width = Math.Clamp(_console.Profile.Width - 1, 20, 110);
+        _console.Write(new Text(title.Length < width ? title.PadRight(width) : title, _theme.Alert));
         _console.WriteLine();
 
         var hidden = 0;
