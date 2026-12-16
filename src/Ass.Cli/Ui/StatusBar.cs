@@ -50,7 +50,7 @@ public sealed class StatusBar
     }
 
     /// <summary>Redraws the bar without moving the cursor. Re-applies the scroll region so a resize is picked up.</summary>
-    public void Render(string model, AgentMode mode, string workspace)
+    public void Render(string model, AgentMode mode, string workspace, string? usage = null)
     {
         if (!_enabled) return;
         var h = _height();
@@ -60,7 +60,7 @@ public sealed class StatusBar
 
         var chip = mode == AgentMode.Plan ? " PLAN " : " EXECUTE ";
         var left = $" {model} ";
-        var right = $" {Path.GetFileName(workspace.TrimEnd('/', '\\'))}  ·  /help ";
+        var right = (string.IsNullOrEmpty(usage) ? " " : $" {usage}  ·  ") + $"{Path.GetFileName(workspace.TrimEnd('/', '\\'))}  ·  /help ";
         var gap = Math.Max(1, width - chip.Length - left.Length - right.Length);
         if (_theme.UseColor)
         {

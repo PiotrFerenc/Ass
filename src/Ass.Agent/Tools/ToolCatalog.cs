@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Ass.Application.Features.Build;
 using Ass.Application.Features.Code;
 using Ass.Application.Features.Diagnostics;
 using Ass.Application.Features.Files;
@@ -22,15 +23,20 @@ public static class ToolNames
         GetOutline = "get_outline", GetTypeHierarchy = "get_type_hierarchy", GetDiagnostics = "get_diagnostics";
     public const string PreviewRename = "preview_rename", PreviewExtractMethod = "preview_extract_method", PreviewChangeSignature = "preview_change_signature",
         PreviewOrganizeUsings = "preview_organize_usings", PreviewApplyCodeFix = "preview_apply_code_fix", ApplyRefactoring = "apply_refactoring";
+    public const string PreviewExtractInterface = "preview_extract_interface", PreviewMoveTypeToFile = "preview_move_type_to_file",
+        PreviewRenameFileToType = "preview_rename_file_to_type", PreviewGenerateTestSkeleton = "preview_generate_test_skeleton";
     public const string PreviewReplaceMember = "preview_replace_member", PreviewInsertMember = "preview_insert_member",
         PreviewRemoveMember = "preview_remove_member", ApplySyntaxEdit = "apply_syntax_edit";
+    public const string BuildProject = "build_project", RunTests = "run_tests";
 
     public static IReadOnlyList<string> All { get; } =
     [
         ReadFile, WriteFile, EditFile, Glob, Grep, RunShell, GitStatus, GitDiff, GitCommit, GitCreateBranch,
         FindSymbols, GoToDefinition, FindReferences, GetOutline, GetTypeHierarchy, GetDiagnostics,
         PreviewRename, PreviewExtractMethod, PreviewChangeSignature, PreviewOrganizeUsings, PreviewApplyCodeFix, ApplyRefactoring,
+        PreviewExtractInterface, PreviewMoveTypeToFile, PreviewRenameFileToType, PreviewGenerateTestSkeleton,
         PreviewReplaceMember, PreviewInsertMember, PreviewRemoveMember, ApplySyntaxEdit,
+        BuildProject, RunTests,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
@@ -77,11 +83,17 @@ internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
             Fn(ToolNames.PreviewChangeSignature, "Previews changing a method signature (given as path+line+column or qualified name) to new_signature, updating call sites. Limits: the method name must stay the same; every added parameter needs a default value. Read-only; apply with apply_refactoring. " + Pos, PreviewChangeSignature),
             Fn(ToolNames.PreviewOrganizeUsings, "Previews sorting and removing unused using directives in a file. Read-only; apply with apply_refactoring.", PreviewOrganizeUsings),
             Fn(ToolNames.PreviewApplyCodeFix, "Previews the code fix for diagnostic_id (e.g. 'CS8019') reported on the given 1-based line. Limit: only code fixes from analyzers that are part of the project are available. Read-only; apply with apply_refactoring.", PreviewApplyCodeFix),
-            Fn(ToolNames.ApplyRefactoring, "Applies a refactoring previewed by a preview_rename/extract_method/change_signature/organize_usings/apply_code_fix call, by preview_id. Requires user approval; fails with refactoring.stale if files changed since the preview.", ApplyRefactoring),
+            Fn(ToolNames.PreviewExtractInterface, "Previews extracting an interface from a class or struct (path+line+column or qualified name) into a NEW file '<interface_name>.cs' next to the class, containing its public instance methods, properties and indexers (optionally only those named in members), and adds the interface to the type's base list. Limits: top-level, non-static, non-partial types only; events and operators are not extracted; usings of the original file are copied (run preview_organize_usings afterwards); fails if the target file or a type of that name exists or the result would not compile. Read-only; apply with apply_refactoring. " + Pos, PreviewExtractInterface),
+            Fn(ToolNames.PreviewMoveTypeToFile, "Previews moving the top-level type type_name out of a C# file that declares several types into '<type_name>.cs' in the same folder, keeping the file's usings and its namespace form (file-scoped or block). Limits: fails if the file declares only one type, the type is partial, or the target file already exists; the result must compile. Read-only; apply with apply_refactoring.", PreviewMoveTypeToFile),
+            Fn(ToolNames.PreviewRenameFileToType, "Previews renaming a C# file so its name matches the single top-level type it declares (the diff shows a rename header). Limits: fails if the file declares zero or several top-level types (use preview_move_type_to_file first) or the target name already exists; files are never overwritten. Read-only; apply with apply_refactoring.", PreviewRenameFileToType),
+            Fn(ToolNames.PreviewGenerateTestSkeleton, "Previews a NEW xunit test class '<Type>Tests' in the test project that references the source project (project name contains 'Test' or uses xunit), with one [Fact] '<Method>_Scenario' per public method (or only for the given method) containing Arrange/Act/Assert comments and Assert.Fail(\"TODO\"). Limits: public top-level classes/structs only; fails when no such xunit test project exists or the test file already exists; existing files are never modified. Read-only; apply with apply_refactoring. " + Pos, PreviewGenerateTestSkeleton),
+            Fn(ToolNames.ApplyRefactoring, "Applies a refactoring previewed by a preview_rename/extract_method/change_signature/organize_usings/apply_code_fix/extract_interface/move_type_to_file/rename_file_to_type/generate_test_skeleton call, by preview_id. Requires user approval; fails with refactoring.stale if files changed since the preview.", ApplyRefactoring),
             Fn(ToolNames.PreviewReplaceMember, "Previews replacing a member (method, property, field) of a C# file by new C# source, preserving formatting of the rest. Read-only; apply with apply_syntax_edit.", PreviewReplaceMember),
             Fn(ToolNames.PreviewInsertMember, "Previews inserting a member into the type type_name of a C# file. Read-only; apply with apply_syntax_edit.", PreviewInsertMember),
             Fn(ToolNames.PreviewRemoveMember, "Previews removing a member from the type type_name of a C# file. Read-only; apply with apply_syntax_edit.", PreviewRemoveMember),
             Fn(ToolNames.ApplySyntaxEdit, "Applies a syntax edit previewed by preview_replace_member/insert_member/remove_member, by preview_id. Requires user approval.", ApplySyntaxEdit),
+            Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution path inside it and returns 'Build succeeded' or the error/warning counts plus a structured list of MSBuild diagnostics (code, workspace-relative file(line,col), message), errors first, de-duplicated, capped at 50. Fix errors with edit_file, then call again.", BuildProject),
+            Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project path inside it, optionally with a VSTest filter such as 'FullyQualifiedName~MyClass'. Returns passed/failed/skipped counts and the failed tests (name, short message, first stack-frame file:line), capped at 30. If the build fails, returns the build diagnostics instead.", RunTests),
         };
         return tools.Select(Wrap).ToList();
     }
@@ -201,6 +213,22 @@ internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
         [Description("1-based line of the diagnostic.")] int line, CancellationToken ct = default) =>
         Preview(new PreviewApplyCodeFixQuery(path, diagnostic_id, line), ct);
 
+    private Task<string> PreviewExtractInterface([Description("File path (with line and column) of the class.")] string? path, [Description("1-based line.")] int? line,
+        [Description("1-based column.")] int? column, [Description("Name of the new interface, e.g. 'IOrderService'.")] string interface_name,
+        [Description("Only extract these members (by name; indexer is 'this'). Default: all public instance members.")] string[]? members = null,
+        [Description("Fully qualified class name, alternative to path/line/column.")] string? qualified_name = null, CancellationToken ct = default) =>
+        Preview(new PreviewExtractInterfaceQuery(Sym(path, line, column, qualified_name), interface_name, members), ct);
+
+    private Task<string> PreviewMoveTypeToFile([Description("C# file path declaring several types.")] string path, [Description("Name of the top-level type to move.")] string type_name, CancellationToken ct = default) =>
+        Preview(new PreviewMoveTypeToFileQuery(path, type_name), ct);
+
+    private Task<string> PreviewRenameFileToType([Description("C# file path.")] string path, CancellationToken ct = default) =>
+        Preview(new PreviewRenameFileToTypeQuery(path), ct);
+
+    private Task<string> PreviewGenerateTestSkeleton([Description("File path (with line and column) of the class or method.")] string? path = null, [Description("1-based line.")] int? line = null,
+        [Description("1-based column.")] int? column = null, [Description("Fully qualified name, alternative to path/line/column.")] string? qualified_name = null, CancellationToken ct = default) =>
+        Preview(new PreviewGenerateTestSkeletonQuery(Sym(path, line, column, qualified_name)), ct);
+
     private async Task<string> ApplyRefactoring([Description("Id returned by a preview_* refactoring tool.")] string preview_id, CancellationToken ct = default) =>
         Render(await mediator.Send(new ApplyRefactoringCommand(preview_id), ct), a => $"Applied. Changed files: {string.Join(", ", a.ChangedFiles)}");
 
@@ -218,4 +246,13 @@ internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
 
     private async Task<string> ApplySyntaxEdit([Description("Id returned by a preview_replace/insert/remove_member tool.")] string preview_id, CancellationToken ct = default) =>
         Render(await mediator.Send(new ApplySyntaxEditCommand(preview_id), ct), a => $"Applied. Changed files: {string.Join(", ", a.ChangedFiles)}");
+
+    // ---- build and test ----
+    private async Task<string> BuildProject([Description("Optional .csproj/.sln/.slnx or directory path relative to the workspace root (default: the workspace).")] string? project = null,
+        [Description("Optional build configuration, e.g. Debug or Release.")] string? configuration = null, CancellationToken ct = default) =>
+        Render(await mediator.Send(new BuildProjectQuery(Blank(project), Blank(configuration)), ct), BuildToolOutput.Build);
+
+    private async Task<string> RunTests([Description("Optional test project/solution path relative to the workspace root (default: the workspace).")] string? project = null,
+        [Description("Optional VSTest filter, e.g. 'FullyQualifiedName~MyClass' or 'Name=MyTest'. No '&', '|', quotes or shell metacharacters.")] string? filter = null, CancellationToken ct = default) =>
+        Render(await mediator.Send(new RunTestsQuery(Blank(project), Blank(filter)), ct), BuildToolOutput.Tests);
 }

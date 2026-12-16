@@ -21,6 +21,17 @@ internal sealed record OperationContext(IWorkspaceLease Lease, IWorkspaceRoot Ro
     }
 }
 
+internal sealed record PlannedEdit(string AbsolutePath, string NewText);
+internal sealed record PlannedCreate(string AbsolutePath, string Text, string LineEnding);
+internal sealed record PlannedRename(string FromAbsolutePath, string ToAbsolutePath);
+
+/// <summary>Result of a file-level refactoring: edits of existing files, new files, renames.</summary>
+internal sealed record ChangePlan(IReadOnlyList<PlannedEdit> Edits, IReadOnlyList<PlannedCreate> Creates, IReadOnlyList<PlannedRename> Renames)
+{
+    public static ChangePlan Of(IEnumerable<PlannedEdit>? edits = null, IEnumerable<PlannedCreate>? creates = null, IEnumerable<PlannedRename>? renames = null) =>
+        new([.. edits ?? []], [.. creates ?? []], [.. renames ?? []]);
+}
+
 /// <summary>
 /// Shared preview pipeline (FR-R5): runs an operation that produces a new Solution, converts it to diffs and
 /// a pending change set with file fingerprints. Nothing is written to disk.
@@ -102,6 +113,107 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
         if (files.Count == 0)
             return Result<RefactoringPreview>.Fail("refactoring.no_changes", "The refactoring produced no changes.");
 
+        var id = store.NewId();
+        store.Add(new PendingChange(id, description, files, DateTimeOffset.UtcNow));
+        return new RefactoringPreview(id, description, diffs);
+    }
+
+    /// <summary>
+    /// Preview pipeline for operations that edit existing files, create new files and/or rename files (FR-R5).
+    /// All paths are confined to the workspace root; created/rename targets must not exist yet.
+    /// </summary>
+    public async Task<Result<RefactoringPreview>> PlanAsync(
+        string description, WorkspaceScope scope,
+        Func<OperationContext, Task<Result<ChangePlan>>> operation, CancellationToken ct)
+    {
+        IWorkspaceLease lease;
+        try { lease = await workspace.AcquireAsync(scope, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (WorkspaceLoadException ex) { return Result<RefactoringPreview>.Fail(ex.Error); }
+        catch (Exception ex) { return Result<RefactoringPreview>.Fail("workspace.unavailable", ex.Message); }
+
+        await using (lease)
+        {
+            Result<ChangePlan> plan;
+            try { plan = await operation(new OperationContext(lease, root)); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { return Result<RefactoringPreview>.Fail("refactoring.failed", ex.Message); }
+            if (plan.IsFailure) return Result<RefactoringPreview>.Fail(plan.Error!);
+            try { return await BuildPlanAsync(description, lease, plan.Value, ct); }
+            catch (IOException ex) { return Result<RefactoringPreview>.Fail("refactoring.failed", ex.Message); }
+        }
+    }
+
+    private async Task<Result<RefactoringPreview>> BuildPlanAsync(string description, IWorkspaceLease lease, ChangePlan plan, CancellationToken ct)
+    {
+        var files = new List<FileChange>();
+        var diffs = new List<FileDiff>();
+        var touched = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var edit in plan.Edits)
+        {
+            var resolved = root.Resolve(edit.AbsolutePath);
+            if (resolved.IsFailure) return Result<RefactoringPreview>.Fail(resolved.Error!);
+            var abs = resolved.Value;
+            if (!touched.Add(abs)) return Result<RefactoringPreview>.Fail("refactoring.failed", $"File '{root.ToRelative(abs)}' is touched twice by the refactoring.");
+            if (!File.Exists(abs)) return Result<RefactoringPreview>.Fail("file.not_found", $"File '{root.ToRelative(abs)}' does not exist on disk.");
+            var bytes = await File.ReadAllBytesAsync(abs, ct);
+            var disk = TextFormat.Decode(bytes);
+            var original = lease.FindDocument(abs);
+            if (original is not null)
+            {
+                var wsText = (await original.GetTextAsync(ct)).ToString();
+                if (TextFormat.NormalizeLineEndings(wsText, "\n") != TextFormat.NormalizeLineEndings(disk.Text, "\n"))
+                    return Result<RefactoringPreview>.Fail("refactoring.stale",
+                        $"File '{root.ToRelative(abs)}' on disk differs from the loaded workspace; retry after the workspace reloads.");
+            }
+            var rel = root.ToRelative(abs);
+            var newText = TextFormat.NormalizeLineEndings(edit.NewText, disk.LineEnding);
+            if (newText == disk.Text) continue;
+            var (diff, added, removed) = UnifiedDiff.Create(rel, disk.Text, newText);
+            diffs.Add(new FileDiff(rel, diff, added, removed));
+            files.Add(new FileChange(abs, rel, newText, Fingerprint(abs, bytes)));
+        }
+
+        foreach (var create in plan.Creates)
+        {
+            var resolved = root.Resolve(create.AbsolutePath);
+            if (resolved.IsFailure) return Result<RefactoringPreview>.Fail(resolved.Error!);
+            var abs = resolved.Value;
+            var rel = root.ToRelative(abs);
+            if (!touched.Add(abs)) return Result<RefactoringPreview>.Fail("refactoring.failed", $"File '{rel}' is touched twice by the refactoring.");
+            if (File.Exists(abs) || Directory.Exists(abs))
+                return Result<RefactoringPreview>.Fail("refactoring.target_exists", $"Target '{rel}' already exists; existing files are never overwritten.");
+            var dir = Path.GetDirectoryName(abs);
+            if (dir is null || !Directory.Exists(dir))
+                return Result<RefactoringPreview>.Fail("refactoring.failed", $"Directory of '{rel}' does not exist.");
+            var newText = TextFormat.NormalizeLineEndings(create.Text, create.LineEnding);
+            var (diff, added, removed) = UnifiedDiff.Create(rel, "", newText);
+            diff = "--- /dev/null\n" + diff[(diff.IndexOf('\n') + 1)..];
+            diffs.Add(new FileDiff(rel, "new file: " + rel + "\n" + diff, added, removed));
+            files.Add(new FileChange(abs, rel, newText, null, FileChangeKind.Create));
+        }
+
+        foreach (var rename in plan.Renames)
+        {
+            var from = root.Resolve(rename.FromAbsolutePath);
+            if (from.IsFailure) return Result<RefactoringPreview>.Fail(from.Error!);
+            var to = root.Resolve(rename.ToAbsolutePath);
+            if (to.IsFailure) return Result<RefactoringPreview>.Fail(to.Error!);
+            var fromRel = root.ToRelative(from.Value);
+            var toRel = root.ToRelative(to.Value);
+            if (!File.Exists(from.Value)) return Result<RefactoringPreview>.Fail("file.not_found", $"File '{fromRel}' does not exist on disk.");
+            if (File.Exists(to.Value) || Directory.Exists(to.Value))
+                return Result<RefactoringPreview>.Fail("refactoring.target_exists", $"Target '{toRel}' already exists; existing files are never overwritten.");
+            if (!touched.Add(from.Value) || !touched.Add(to.Value))
+                return Result<RefactoringPreview>.Fail("refactoring.failed", $"File '{fromRel}' is touched twice by the refactoring.");
+            var bytes = await File.ReadAllBytesAsync(from.Value, ct);
+            diffs.Add(new FileDiff(toRel, $"rename from {fromRel}\nrename to {toRel}\n", 0, 0));
+            files.Add(new FileChange(to.Value, toRel, TextFormat.Decode(bytes).Text, Fingerprint(from.Value, bytes), FileChangeKind.Rename, from.Value, fromRel));
+        }
+
+        if (files.Count == 0)
+            return Result<RefactoringPreview>.Fail("refactoring.no_changes", "The refactoring produced no changes.");
         var id = store.NewId();
         store.Add(new PendingChange(id, description, files, DateTimeOffset.UtcNow));
         return new RefactoringPreview(id, description, diffs);

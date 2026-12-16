@@ -30,6 +30,11 @@ public interface IAgentRunner
     Task<SessionOpenOutcome> ResumeSessionAsync(string sessionId, CancellationToken ct);
     /// <summary>Runs one user turn including the approval loop; the session is persisted at the end.</summary>
     IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct);
+    /// <summary>
+    /// Sets the harness mode ("plan" / "execute") on the session directly, without involving the model.
+    /// Returns false when the harness mode provider is unavailable or rejects the mode (caller falls back to a note to the model).
+    /// </summary>
+    Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct);
 }
 
 internal sealed class AgentRunner(
@@ -44,6 +49,9 @@ internal sealed class AgentRunner(
     TimeProvider? clock = null,
     Tools.IApprovalAutoResolver? autoResolver = null) : IAgentRunner
 {
+    // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
+    // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
+    private static readonly HashSet<string> AutoApprovedSkillTools = new(StringComparer.Ordinal) { "load_skill", "read_skill_resource" };
     private static readonly HashSet<string> TodoTools = new(StringComparer.Ordinal) { "todos_add", "todos_complete", "todos_remove" };
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
@@ -71,6 +79,18 @@ internal sealed class AgentRunner(
         {
             return new SessionCorrupt(sessionId, ex.Message);
         }
+    }
+
+    public async Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct)
+    {
+        if (agent.GetService<AgentModeProvider>() is not { } modes) return false;
+        try
+        {
+            // Notification stays on: the model is told about the user-made switch on its next invocation.
+            await modes.SetModeAsync(session.Session, mode, false, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (ArgumentException) { return false; }
     }
 
     public IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct)
@@ -136,7 +156,7 @@ internal sealed class AgentRunner(
                 foreach (var req in pending)
                 {
                     var (toolName, args) = Describe(req);
-                    if (autoResolver?.ShouldSkipPrompt(toolName, args) == true)
+                    if (AutoApprovedSkillTools.Contains(toolName) || autoResolver?.ShouldSkipPrompt(toolName, args) == true)
                     {
                         // Per-call dynamic approval (e.g. allow-listed shell command): approve silently, no prompt event.
                         responses.Add(req.CreateResponse(true));

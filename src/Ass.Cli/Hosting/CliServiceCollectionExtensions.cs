@@ -2,6 +2,7 @@ using Ass.Agent;
 using Ass.Agent.Runtime;
 using Ass.Agent.Tools;
 using Ass.Application;
+using Ass.Application.Abstractions;
 using Ass.Cli.Adapters;
 using Ass.Cli.Startup;
 using Ass.Cli.Ui;
@@ -62,6 +63,18 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton<ISessionCatalog>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<ITurnRunner>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<ISessionStateSink>(sp => sp.GetRequiredService<SessionHost>());
+        services.AddSingleton<SessionUsage>();
+        services.AddSingleton<IGitOperations, MediatorGitOperations>();
+        services.AddSingleton<IEditorLauncher, EnvironmentEditorLauncher>();
+        services.AddSingleton(sp => new SlashServices
+        {
+            Git = sp.GetRequiredService<IGitOperations>(),
+            Input = sp.GetRequiredService<ILineReader>(),
+            Usage = sp.GetRequiredService<SessionUsage>(),
+            Memory = sp.GetRequiredService<IProjectMemory>(),
+            MemoryStore = sp.GetRequiredService<IProjectMemoryStore>(),
+            Editor = sp.GetRequiredService<IEditorLauncher>(),
+        });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();
         services.AddSingleton<SlashCommandRegistry>(_ => SlashCommandRegistry.CreateDefault());

@@ -7,6 +7,8 @@ public interface ILineReader
 {
     Task<string?> ReadAsync(string prompt, CancellationToken ct);
     void SaveHistory();
+    /// <summary>Callback for Shift+Tab (plan/execute toggle). Readers without key-level input ignore it.</summary>
+    Action? OnToggleMode { get => null; set { } }
 }
 
 /// <summary>
@@ -24,6 +26,12 @@ public sealed class ConsoleLineReader : ILineReader
         _historyFile = historyFile;
         try { if (historyFile is not null) _history.Load(historyFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         if (!Console.IsInputRedirected) _editor = new LineEditor(new ConsoleKeySource(), Console.Out, _history);
+    }
+
+    public Action? OnToggleMode
+    {
+        get => _editor?.OnToggleMode;
+        set { if (_editor is not null) _editor.OnToggleMode = value; }
     }
 
     public async Task<string?> ReadAsync(string prompt, CancellationToken ct)

@@ -28,9 +28,10 @@ public interface ISessionControl
 
 public sealed class SlashContext
 {
-    public SlashContext(IAnsiConsole console, Theme theme, ISessionControl session, ISessionCatalog sessions, IUndoAction undo, SlashCommandRegistry registry, CancellationToken ct = default)
+    public SlashContext(IAnsiConsole console, Theme theme, ISessionControl session, ISessionCatalog sessions, IUndoAction undo, SlashCommandRegistry registry, CancellationToken ct = default, SlashServices? services = null)
     {
         Console = console; Theme = theme; Session = session; Sessions = sessions; Undo = undo; Registry = registry; CancellationToken = ct;
+        Services = services ?? new SlashServices();
     }
 
     public IAnsiConsole Console { get; }
@@ -40,6 +41,7 @@ public sealed class SlashContext
     public IUndoAction Undo { get; }
     public SlashCommandRegistry Registry { get; }
     public CancellationToken CancellationToken { get; }
+    public SlashServices Services { get; }
     public bool ExitRequested { get; private set; }
     public void RequestExit() => ExitRequested = true;
 
@@ -174,6 +176,7 @@ public static class BuiltInCommands
     [
         new HelpCommand(registry), new ExitCommand(), new ClearCommand(), new TodosCommand(), new ModeCommand(),
         new ResumeCommand(), new ModelCommand(), new CompactCommand(), new UndoCommand(),
+        .. ExtraCommands.All(),
     ];
 
     private sealed class HelpCommand(SlashCommandRegistry registry) : ISlashCommand

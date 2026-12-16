@@ -45,6 +45,18 @@ internal sealed class RefactoringService(PreviewFactory previews, ChangeApplier 
             return doc.IsFailure ? Result<Solution>.Fail(doc.Error!) : await CodeFixes.RunAsync(doc.Value, diagnosticId, line, ct);
         }, ct);
 
+    public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct) =>
+        previews.PlanAsync($"Extract interface '{interfaceName}'", WorkspaceScope.WholeSolution, ctx => FileRefactorings.ExtractInterfaceAsync(ctx, type, interfaceName, members, ct), ct);
+
+    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct) =>
+        previews.PlanAsync($"Move type '{typeName}' out of {path}", ScopeFor(path), ctx => FileRefactorings.MoveTypeToFileAsync(ctx, path, typeName, ct), ct);
+
+    public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) =>
+        previews.PlanAsync($"Rename file {path} to match its type", ScopeFor(path), ctx => FileRefactorings.RenameFileToTypeAsync(ctx, path, ct), ct);
+
+    public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) =>
+        previews.PlanAsync("Generate test skeleton", WorkspaceScope.WholeSolution, ctx => FileRefactorings.GenerateTestSkeletonAsync(ctx, target, ct), ct);
+
     public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => applier.ApplyAsync(previewId, ct);
 
     private WorkspaceScope ScopeFor(string path)

@@ -52,6 +52,36 @@ public class LineEditorTests
     }
 
     [Fact]
+    public void Shift_tab_toggles_mode_and_keeps_text()
+    {
+        var calls = 0;
+        var e = Editor([.. Type("ab"), K(ConsoleKey.Tab, '\t', ConsoleModifiers.Shift), .. Type("c"), K(ConsoleKey.Enter, '\r')]);
+        e.OnToggleMode = () => calls++;
+        Assert.Equal("abc", e.ReadLine("> "));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void Raw_back_tab_escape_sequence_toggles_mode()
+    {
+        var calls = 0;
+        var e = Editor([.. Type("x"), K(ConsoleKey.Escape, '\u001b'), K(ConsoleKey.Oem4, '['), K(ConsoleKey.Z, 'Z'), K(ConsoleKey.Enter, '\r')]);
+        e.OnToggleMode = () => calls++;
+        Assert.Equal("x", e.ReadLine("> "));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void Plain_tab_and_unknown_escape_sequences_do_not_toggle()
+    {
+        var calls = 0;
+        var e = Editor([K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Escape, '\u001b'), K(ConsoleKey.Oem4, '['), K(ConsoleKey.A, 'A'), .. Type("ok"), K(ConsoleKey.Enter, '\r')]);
+        e.OnToggleMode = () => calls++;
+        Assert.Equal("ok", e.ReadLine("> "));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
     public void Shift_enter_continues()
     {
         var e = Editor([.. Type("a"), K(ConsoleKey.Enter, '\r', ConsoleModifiers.Shift), .. Type("b"), K(ConsoleKey.Enter, '\r')]);

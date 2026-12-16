@@ -1,4 +1,5 @@
 using Ass.Agent.Runtime;
+using Ass.Application.Abstractions;
 using Ass.Cli.Ui;
 using Ass.Cli.Ui.Commands;
 using Spectre.Console;
@@ -19,7 +20,10 @@ public sealed class ChatLoop(
     TurnCancellation cancellation,
     ConsoleGate gate,
     string workspaceRoot,
-    StatusBar? statusBar = null)
+    StatusBar? statusBar = null,
+    SessionUsage? usage = null,
+    SlashServices? services = null,
+    ISettingsProvider? settings = null)
 {
     /// <summary>One dim line above the input: "── model · mode ────". Replaces the old [MODE] > prompt prefix.</summary>
     private void WriteRule()
@@ -33,8 +37,17 @@ public sealed class ChatLoop(
         console.WriteLine();
     }
 
+    /// <summary>Shift+Tab: switches plan/execute immediately and repaints the status bar (runs on the key-reader thread).</summary>
+    private void ToggleMode()
+    {
+        var next = session.Mode == AgentMode.Plan ? AgentMode.Execute : AgentMode.Plan;
+        session.SetModeAsync(next, CancellationToken.None).GetAwaiter().GetResult();
+        using (gate.Enter()) statusBar?.Render(session.Model, session.Mode, workspaceRoot);
+    }
+
     public async Task RunAsync(CancellationToken ct)
     {
+        input.OnToggleMode = ToggleMode;
         using (gate.Enter()) statusBar?.Enable();
         using (gate.Enter()) Banner.Render(console, theme, session.Model, session.Mode, workspaceRoot);
         try
@@ -42,7 +55,8 @@ public sealed class ChatLoop(
             while (!ct.IsCancellationRequested && !cancellation.ExitToken.IsCancellationRequested)
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellation.ExitToken);
-                using (gate.Enter()) { WriteRule(); statusBar?.Render(session.Model, session.Mode, workspaceRoot); }
+                if (usage is not null && settings is not null) usage.Configure(await settings.LoadAsync(ct).ConfigureAwait(false));
+                using (gate.Enter()) { WriteRule(); statusBar?.Render(session.Model, session.Mode, workspaceRoot, usage?.FormatCompact()); }
                 var line = await input.ReadAsync(theme.Prompt, linked.Token).ConfigureAwait(false);
                 if (line is null) break;                       // EOF (Ctrl+D) or exit requested
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -50,14 +64,21 @@ public sealed class ChatLoop(
                 if (line.TrimStart().StartsWith('/'))
                 {
                     using var scope = cancellation.BeginTurn(ct);
-                    var ctx = new SlashContext(console, theme, session, catalog, undo, registry, scope.Token);
+                    var ctx = new SlashContext(console, theme, session, catalog, undo, registry, scope.Token, services);
                     if (await registry.TryExecuteAsync(line, ctx).ConfigureAwait(false))
                     {
                         if (ctx.ExitRequested) break;
                         continue;
                     }
                 }
+                if (usage is { Blocked: true })
+                {
+                    using var _ = gate.Enter();
+                    KeyPrompt.Band(console, theme, "Token budget exceeded: turn refused. Use /budget reset, /clear or /resume to continue.");
+                    continue;
+                }
                 await RunTurnAsync(line, ct).ConfigureAwait(false);
+                await CheckBudgetAsync(ct).ConfigureAwait(false);
             }
         }
         finally
@@ -65,6 +86,25 @@ public sealed class ChatLoop(
             input.SaveHistory();
             statusBar?.Disable();
         }
+    }
+
+    /// <summary>After a turn: when the session budget is exceeded, warn and ask (y/n) whether to continue. n blocks further turns.</summary>
+    private async Task CheckBudgetAsync(CancellationToken ct)
+    {
+        if (usage is not { OverBudget: true, Budget: { } budget }) return;
+        using var _ = await gate.EnterAsync(ct).ConfigureAwait(false);
+        KeyPrompt.Band(console, theme, $"{theme.Bullet} budget  {SessionUsage.Compact(usage.BudgetUsed)} of {SessionUsage.Compact(budget)} tokens used");
+        if (await KeyPrompt.ConfirmAsync(console, theme, "Token budget exceeded. Continue?", ct).ConfigureAwait(false))
+        {
+            usage.ResetBudget();
+            console.Write(new Text("Continuing; the budget now counts from here.", theme.Dim));
+        }
+        else
+        {
+            usage.Block();
+            console.Write(new Text("Further turns are refused until /budget reset, /clear or /resume.", theme.Dim));
+        }
+        console.WriteLine();
     }
 
     private async Task RunTurnAsync(string prompt, CancellationToken ct)

@@ -32,7 +32,8 @@ public sealed class SessionHost(
     IAnsiConsole console,
     Theme theme,
     ConsoleGate gate,
-    AgentFeatureOptions features) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
+    AgentFeatureOptions features,
+    SessionUsage? usage = null) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
 {
     private IAgentRunner? _runner;
     private AgentSessionHandle? _session;
@@ -63,6 +64,7 @@ public sealed class SessionHost(
     private async Task StartNewSessionAsync(CancellationToken ct)
     {
         _session = await Runner.NewSessionAsync(ct).ConfigureAwait(false);
+        usage?.Reset();
         _todos = [];
         _hasTurns = false;
         _pendingMode = null;
@@ -76,7 +78,7 @@ public sealed class SessionHost(
         if (_session is null) throw new InvalidOperationException("Session host is not initialised.");
         if (_pendingMode is { } m)
         {
-            // The harness exposes mode only through its model-facing mode tool, so a user switch is relayed as a note.
+            // Fallback only (the mode provider could not set the mode directly): relay the switch as a note.
             input = $"[Note from the application: the user switched the agent mode to '{m.ToString().ToLowerInvariant()}' with /mode. " +
                     $"Call mode_set to switch to '{m.ToString().ToLowerInvariant()}' before continuing.]\n\n{input}";
             _pendingMode = null;
@@ -90,11 +92,15 @@ public sealed class SessionHost(
     public void ModeChanged(AgentMode mode) { _mode = mode; _pendingMode = null; }
 
     // ---- ISessionControl ----
-    public Task SetModeAsync(AgentMode mode, CancellationToken ct)
+    public async Task SetModeAsync(AgentMode mode, CancellationToken ct)
     {
-        if (mode != _mode) _pendingMode = mode;
+        if (mode == _mode) return;
+        // Preferred: set the mode on the session directly (immediate, no model involved).
+        if (_session is not null && await Runner.SetModeAsync(_session, mode.ToString().ToLowerInvariant(), ct).ConfigureAwait(false))
+            _pendingMode = null;
+        else
+            _pendingMode = mode; // fallback: relay a note to the model on the next turn
         _mode = mode;
-        return Task.CompletedTask;
     }
 
     public async Task<ModelChangeResult> SetModelAsync(string model, CancellationToken ct)
@@ -142,6 +148,7 @@ public sealed class SessionHost(
         {
             case SessionOpened opened:
                 _session = opened.Handle;
+                usage?.Reset();
                 _todos = [];
                 _hasTurns = true;
                 _pendingMode = null;

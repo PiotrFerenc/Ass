@@ -129,6 +129,10 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p2")));
     public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p3")));
     public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p4")));
+    public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p5")));
+    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p6")));
+    public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.multiple_types", "several types"));
+    public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p7")));
     public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
 }
 

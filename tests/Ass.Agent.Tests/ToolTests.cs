@@ -16,7 +16,7 @@ public class ToolCatalogTests
         using var host = new ToolHost();
         var tools = host.Tools;
         Assert.Equal(ToolNames.All.Order(), tools.Select(t => t.Name).Order());
-        Assert.Equal(26, tools.Count);
+        Assert.Equal(32, tools.Count);
         foreach (var t in tools)
         {
             Assert.Matches("^[a-z]+(_[a-z]+)*$", t.Name);
@@ -137,6 +137,26 @@ public class ToolAdapterTests
         var ex = await host.Call("preview_extract_method", ("path", "Foo.cs"), ("start_line", 1), ("end_line", 2), ("method_name", "M"));
         Assert.StartsWith("ERROR [refactoring.unsupported]", ex);
         Assert.Contains("Applied", await host.Call("apply_refactoring", ("preview_id", "p1")));
+    }
+
+    [Fact]
+    public async Task File_level_preview_tools_are_read_only_and_document_limits()
+    {
+        using var host = new ToolHost();
+        foreach (var n in new[] { "preview_extract_interface", "preview_move_type_to_file", "preview_rename_file_to_type", "preview_generate_test_skeleton" })
+        {
+            var t = host.Tools.Single(x => x.Name == n);
+            Assert.False(t is ApprovalRequiredAIFunction, n);
+            Assert.Contains("apply_refactoring", t.Description);
+            Assert.Contains("Limits", t.Description);
+        }
+        var schema = ((AIFunction)host.Tools.Single(t => t.Name == "preview_extract_interface")).JsonSchema.ToString();
+        Assert.Contains("interface_name", schema);
+        Assert.Contains("members", schema);
+        Assert.Contains("Preview id: p5", await host.Call("preview_extract_interface", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("interface_name", "IFoo")));
+        Assert.Contains("Preview id: p6", await host.Call("preview_move_type_to_file", ("path", "Foo.cs"), ("type_name", "Bar")));
+        Assert.StartsWith("ERROR [refactoring.multiple_types]", await host.Call("preview_rename_file_to_type", ("path", "Foo.cs")));
+        Assert.Contains("Preview id: p7", await host.Call("preview_generate_test_skeleton", ("qualified_name", "N.Foo")));
     }
 
     [Fact]

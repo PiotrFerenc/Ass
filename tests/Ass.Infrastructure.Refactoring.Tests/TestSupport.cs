@@ -28,6 +28,8 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
 {
     public List<(string Path, string Text)> Notified { get; } = [];
     public ImmutableArray<DiagnosticAnalyzer> Analyzers { get; set; } = [];
+    public bool MultiProject { get; set; }
+    public List<(string From, string To)> References { get; } = [];
 
     public Task<IWorkspaceLease> AcquireAsync(WorkspaceScope scope, CancellationToken ct)
     {
@@ -35,20 +37,33 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
         var trusted = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         var refs = trusted.Where(p => Path.GetFileNameWithoutExtension(p) is "System.Private.CoreLib" or "System.Runtime" or "System.Console" or "System.Collections" or "System.Linq")
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToList();
-        var pid = ProjectId.CreateNewId();
-        var docs = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal)
-            .Select(f =>
+        var analyzerRefs = Analyzers.IsDefaultOrEmpty ? [] : new AnalyzerReference[] { new AnalyzerImageReference(Analyzers) };
+        var files = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToList();
+        // Default: one project "P" with all files. MultiProject: one project per top-level directory (name = directory).
+        var groups = MultiProject
+            ? files.GroupBy(f => Path.GetRelativePath(root, f).Split(Path.DirectorySeparatorChar)[0]).ToDictionary(g => g.Key, g => g.ToList())
+            : new Dictionary<string, List<string>> { ["P"] = files };
+        var ids = groups.Keys.ToDictionary(k => k, _ => ProjectId.CreateNewId());
+        foreach (var (name, list) in groups.OrderBy(g => g.Key.Contains("Tests", StringComparison.Ordinal)))
+        {
+            var pid = ids[name];
+            var docs = list.Select(f =>
             {
                 var bytes = File.ReadAllBytes(f);
                 var decoded = Internal.Decode(bytes);
                 return DocumentInfo.Create(DocumentId.CreateNewId(pid), Path.GetFileName(f), filePath: f,
                     loader: TextLoader.From(TextAndVersion.Create(SourceText.From(decoded), VersionStamp.Create())));
             }).ToList();
-        var analyzerRefs = Analyzers.IsDefaultOrEmpty ? [] : new AnalyzerReference[] { new AnalyzerImageReference(Analyzers) };
-        var info = ProjectInfo.Create(pid, VersionStamp.Create(), "P", "P", LanguageNames.CSharp, metadataReferences: refs,
-            compilationOptions: new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
-            documents: docs, analyzerReferences: analyzerRefs);
-        ws.AddProject(info);
+            var projectRefs = References.Where(r => r.From == name && ids.ContainsKey(r.To)).Select(r => new ProjectReference(ids[r.To])).ToList();
+            var projectMetadata = name.Contains("Tests", StringComparison.Ordinal)
+                ? refs.Append(MetadataReference.CreateFromFile(typeof(Xunit.FactAttribute).Assembly.Location)).ToList()
+                : refs;
+            var info = ProjectInfo.Create(pid, VersionStamp.Create(), name, name, LanguageNames.CSharp,
+                filePath: MultiProject ? Path.Combine(root, name, name + ".csproj") : null, metadataReferences: projectMetadata,
+                compilationOptions: new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
+                documents: docs, projectReferences: projectRefs, analyzerReferences: analyzerRefs);
+            ws.AddProject(info);
+        }
         return Task.FromResult<IWorkspaceLease>(new Lease(ws));
     }
 

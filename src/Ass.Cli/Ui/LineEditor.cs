@@ -59,6 +59,9 @@ public sealed class LineEditor
     public InputHistory History { get; }
     public string ContinuationPrompt { get; set; } = "... ";
 
+    /// <summary>Invoked on Shift+Tab (also the raw ESC [ Z sequence). The typed text is left untouched.</summary>
+    public Action? OnToggleMode { get; set; }
+
     /// <summary>Reads one (possibly multi-line) entry. Returns null on Ctrl+D at an empty line (EOF).</summary>
     public string? ReadLine(string prompt)
     {
@@ -111,9 +114,22 @@ public sealed class LineEditor
             drawn = buf.Length;
         }
 
+        ConsoleKeyInfo? replay = null;
         while (true)
         {
-            var k = _keys.ReadKey();
+            var k = replay ?? _keys.ReadKey();
+            replay = null;
+            if (k.Key == ConsoleKey.Tab && k.Modifiers.HasFlag(ConsoleModifiers.Shift)) { ToggleMode(); continue; }
+            if (k.Key == ConsoleKey.Escape)
+            {
+                // Some terminals deliver Shift+Tab as the raw back-tab sequence ESC [ Z.
+                var next = _keys.ReadKey();
+                if (next.KeyChar != '[') { replay = next; continue; }
+                char last;
+                do last = _keys.ReadKey().KeyChar; while (last is not '\0' && (last < '@' || last > '~'));
+                if (last == 'Z') ToggleMode();
+                continue;
+            }
             switch (k.Key)
             {
                 case ConsoleKey.Enter:
@@ -156,6 +172,12 @@ public sealed class LineEditor
                 buf.Insert(pos++, k.KeyChar);
                 Redraw();
             }
+        }
+
+        void ToggleMode()
+        {
+            OnToggleMode?.Invoke();
+            Redraw(); // the callback may have repainted the status bar and moved the cursor
         }
 
         void Set(string s)

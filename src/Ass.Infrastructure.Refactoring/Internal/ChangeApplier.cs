@@ -24,25 +24,69 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
             {
                 var resolved = root.Resolve(file.AbsolutePath);
                 if (resolved.IsFailure) return Result<AppliedRefactoring>.Fail(resolved.Error!);
-                if (!File.Exists(file.AbsolutePath))
-                    return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.RelativePath}' no longer exists.");
-                var current = await File.ReadAllBytesAsync(file.AbsolutePath, ct);
-                var fp = PreviewFactory.Fingerprint(file.AbsolutePath, current);
-                if (fp.Hash != file.Fingerprint.Hash)
-                    return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.RelativePath}' changed after the preview; run the preview again.");
-                var decoded = TextFormat.Decode(current);
-                prepared.Add((file, TextFormat.Encode(file.NewText, decoded.Encoding)));
+                switch (file.Kind)
+                {
+                    case FileChangeKind.Create:
+                        if (File.Exists(file.AbsolutePath) || Directory.Exists(file.AbsolutePath))
+                            return Result<AppliedRefactoring>.Fail("refactoring.target_exists", $"Target '{file.RelativePath}' already exists; it is never overwritten.");
+                        prepared.Add((file, TextFormat.Encode(file.NewText, new System.Text.UTF8Encoding(false))));
+                        break;
+                    case FileChangeKind.Rename:
+                    {
+                        var source = file.SourceAbsolutePath ?? "";
+                        var src = root.Resolve(source);
+                        if (src.IsFailure) return Result<AppliedRefactoring>.Fail(src.Error!);
+                        if (!File.Exists(source))
+                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.SourceRelativePath}' no longer exists.");
+                        if (File.Exists(file.AbsolutePath) || Directory.Exists(file.AbsolutePath))
+                            return Result<AppliedRefactoring>.Fail("refactoring.target_exists", $"Target '{file.RelativePath}' already exists; it is never overwritten.");
+                        var cur = await File.ReadAllBytesAsync(source, ct);
+                        if (PreviewFactory.Fingerprint(source, cur).Hash != file.Fingerprint!.Hash)
+                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.SourceRelativePath}' changed after the preview; run the preview again.");
+                        prepared.Add((file, []));
+                        break;
+                    }
+                    default:
+                    {
+                        if (!File.Exists(file.AbsolutePath))
+                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.RelativePath}' no longer exists.");
+                        var current = await File.ReadAllBytesAsync(file.AbsolutePath, ct);
+                        var fp = PreviewFactory.Fingerprint(file.AbsolutePath, current);
+                        if (fp.Hash != file.Fingerprint!.Hash)
+                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.RelativePath}' changed after the preview; run the preview again.");
+                        var decoded = TextFormat.Decode(current);
+                        prepared.Add((file, TextFormat.Encode(file.NewText, decoded.Encoding)));
+                        break;
+                    }
+                }
             }
 
             var written = new List<string>();
-            foreach (var (change, bytes) in prepared)
+            foreach (var (change, bytes) in prepared.OrderBy(p => p.Change.Kind))
             {
-                try { await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct); }
+                try
+                {
+                    switch (change.Kind)
+                    {
+                        case FileChangeKind.Create:
+                            await using (var fs = new FileStream(change.AbsolutePath, FileMode.CreateNew, FileAccess.Write))
+                                await fs.WriteAsync(bytes, ct);
+                            workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
+                            break;
+                        case FileChangeKind.Rename:
+                            File.Move(change.SourceAbsolutePath!, change.AbsolutePath, overwrite: false);
+                            workspace.Invalidate();
+                            break;
+                        default:
+                            await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct);
+                            workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
+                            break;
+                    }
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     return Result<AppliedRefactoring>.Fail("refactoring.write_failed", $"Failed to write '{change.RelativePath}': {ex.Message}");
                 }
-                workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
                 written.Add(change.RelativePath);
             }
 

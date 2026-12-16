@@ -16,6 +16,9 @@ public sealed record AssSettings
     public IReadOnlyList<string> DeniedCommands { get; init; } = [];    // always rejected
     public TimeSpan ShellTimeout { get; init; } = TimeSpan.FromMinutes(2);
     public int ShellMaxOutputBytes { get; init; } = 64 * 1024;
+    public decimal? InputPricePerMillionTokens { get; init; }  // optional; cost on the status bar and /usage is shown only when both prices are set
+    public decimal? OutputPricePerMillionTokens { get; init; }
+    public long? SessionTokenBudget { get; init; }             // optional; when the session total exceeds it the user is asked whether to continue
     public bool OfferGitInit { get; init; } = true;           // computed: false when the current root is in Ass:GitInitDeclinedRoots
     public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // from appsettings.json (or env) only, never from the project: "<dir>#<hash>"
 

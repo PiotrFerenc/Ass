@@ -88,6 +88,10 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef m, string s, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string p, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string p, string d, int l, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef t, string n, IReadOnlyList<string>? m, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string p, string t, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string p, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef t, CancellationToken ct) => P();
     public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
         Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
 }

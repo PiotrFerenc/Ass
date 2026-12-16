@@ -12,7 +12,8 @@ public sealed class AgentEventRenderer(
     ConsoleGate gate,
     ISessionStateSink state,
     WorkspaceInvalidator invalidator,
-    TimeProvider? time = null)
+    TimeProvider? time = null,
+    SessionUsage? usage = null)
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Dictionary<string, (DateTimeOffset Start, string? Summary)> _calls = new();
@@ -84,6 +85,7 @@ public sealed class AgentEventRenderer(
                 break;
             case TurnCompleted done:
                 _stream.Complete();
+                if (done.InputTokens is not null || done.OutputTokens is not null) usage?.Add(done.InputTokens, done.OutputTokens);
                 if (done.Cancelled) Dim("Turn cancelled.");
                 else if (done.InputTokens is not null || done.OutputTokens is not null)
                     Dim($"{done.InputTokens ?? 0} in · {done.OutputTokens ?? 0} out tokens");

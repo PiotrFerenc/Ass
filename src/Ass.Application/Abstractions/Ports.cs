@@ -69,6 +69,10 @@ public interface IRefactoringService
     Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct);
     /// <summary>Rejects with "refactoring.stale" when files changed after the preview.</summary>
     Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
 }

@@ -1,0 +1,445 @@
+using Ass.Agent.Runtime;
+using Ass.Application.Abstractions;
+using Ass.Application.Models;
+using Ass.Cli.Adapters;
+using Ass.Cli.Tests.App;
+using Ass.Cli.Ui;
+using Ass.Cli.Ui.Commands;
+using Ass.Domain.Common;
+using Spectre.Console.Testing;
+
+namespace Ass.Cli.Tests.Ui;
+
+public class ExtraCommandTests
+{
+    private sealed class NoSession : ISessionControl, ISessionCatalog, IUndoAction, ISessionStateSink
+    {
+        public AgentMode Mode { get; private set; } = AgentMode.Plan;
+        public string Model => "m";
+        public IReadOnlyList<TodoItem> Todos => [];
+        public Task SetModeAsync(AgentMode mode, CancellationToken ct) => Task.CompletedTask;
+        public Task<ModelChangeResult> SetModelAsync(string model, CancellationToken ct) => Task.FromResult(new ModelChangeResult(true));
+        public Task ClearAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<string> CompactAsync(CancellationToken ct) => Task.FromResult("c");
+        public Task<bool> ResumeAsync(string sessionId, CancellationToken ct) => Task.FromResult(true);
+        public Task<IReadOnlyList<SessionSummary>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SessionSummary>>([]);
+        public Task<UndoResult> UndoAsync(CancellationToken ct) => Task.FromResult(new UndoResult(true, "u"));
+        public void TodosChanged(IReadOnlyList<TodoItem> todos) { }
+        public void ModeChanged(AgentMode mode) => Mode = mode;
+    }
+
+    private sealed class GitFake : IGitOperations
+    {
+        public Result<GitStatus> Status { get; set; } = Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("a.cs", "M"), new GitStatusEntry("b.txt", "??")]));
+        public string Unstaged { get; set; } = "diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n@@ -1,2 +1,3 @@\n x\n-old\n+new\n+more\n";
+        public string Staged { get; set; } = "";
+        public List<string> Commits { get; } = [];
+        public Result<string> CommitResult { get; set; } = Result<string>.Ok("abc1234 msg");
+        public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => Task.FromResult(Status);
+        public Task<Result<string>> DiffAsync(bool staged, CancellationToken ct) => Task.FromResult(Result<string>.Ok(staged ? Staged : Unstaged));
+        public Task<Result<string>> CommitAsync(string message, CancellationToken ct) { Commits.Add(message); return Task.FromResult(CommitResult); }
+    }
+
+    private sealed class ReaderFake(string? reply) : ILineReader
+    {
+        public List<string> Prompts { get; } = [];
+        public Task<string?> ReadAsync(string prompt, CancellationToken ct) { Prompts.Add(prompt); return Task.FromResult(reply); }
+        public void SaveHistory() { }
+    }
+
+    private sealed class StoreFake : IProjectMemoryStore, IProjectMemory
+    {
+        public string MemoryFilePath => ".ass/MEMORY.md";
+        public string? Text { get; set; }
+        public List<string> Added { get; } = [];
+        public bool Ensured { get; private set; }
+        public string AbsPath { get; set; } = "/ws/.ass/MEMORY.md";
+        public Task<string?> LoadAsync(CancellationToken ct) => Task.FromResult(Text);
+        public Task<IReadOnlyList<string>> ListSourcesAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(["ASS.md", ".ass/rules/r.md"]);
+        public Task<Result<string>> EnsureFileAsync(CancellationToken ct) { Ensured = true; return Task.FromResult(Result<string>.Ok(AbsPath)); }
+        public Task<Result> AppendAsync(string text, CancellationToken ct) { Added.Add(text); return Task.FromResult(Result.Ok()); }
+    }
+
+    private sealed class EditorFake(bool available) : IEditorLauncher
+    {
+        public string? Opened { get; private set; }
+        public Task<bool> OpenAsync(string path, CancellationToken ct) { Opened = path; return Task.FromResult(available); }
+    }
+
+    private static (SlashContext Ctx, TestConsole C, SlashCommandRegistry R) Make(SlashServices services, bool interactive = true)
+    {
+        var c = T.Console(interactive);
+        var s = new NoSession();
+        var r = SlashCommandRegistry.CreateDefault();
+        return (new SlashContext(c, T.Theme(c), s, s, s, r, default, services), c, r);
+    }
+
+    // ---- SessionUsage ----
+
+    [Fact]
+    public void Usage_accumulates_and_formats_compactly()
+    {
+        var u = new SessionUsage();
+        u.Add(12_000, 3_100);
+        u.Add(400, null);
+        Assert.Equal((12_400L, 3_100L, 15_500L, 2), (u.InputTokens, u.OutputTokens, u.TotalTokens, u.Turns));
+        Assert.Equal("12.4k/3.1k tok", u.FormatCompact());
+        Assert.Null(u.Cost);
+        Assert.Equal("1.5M", SessionUsage.Compact(1_500_000));
+        Assert.Equal("999", SessionUsage.Compact(999));
+    }
+
+    [Fact]
+    public void Usage_cost_needs_both_prices()
+    {
+        var u = new SessionUsage();
+        u.Add(1_000_000, 500_000);
+        u.Configure(new AssSettings { InputPricePerMillionTokens = 3m });
+        Assert.Null(u.Cost);
+        u.Configure(new AssSettings { InputPricePerMillionTokens = 3m, OutputPricePerMillionTokens = 15m });
+        Assert.Equal(10.5m, u.Cost);
+        Assert.EndsWith("· $10.50", u.FormatCompact());
+        Assert.Equal("$0.0003", SessionUsage.FormatCost(0.0003m));
+    }
+
+    [Fact]
+    public void Usage_budget_block_and_resets()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { SessionTokenBudget = 100 });
+        u.Add(60, 40);
+        Assert.False(u.OverBudget);
+        u.Add(1, 0);
+        Assert.True(u.OverBudget);
+        u.Block();
+        Assert.True(u.Blocked);
+        u.ResetBudget();
+        Assert.False(u.Blocked);
+        Assert.False(u.OverBudget);
+        Assert.Equal(0, u.BudgetUsed);
+        Assert.Equal(101, u.TotalTokens);
+        u.Add(200, 0);
+        u.Block();
+        u.Reset();
+        Assert.Equal((0L, false, 0), (u.TotalTokens, u.Blocked, u.Turns));
+    }
+
+    [Fact]
+    public void Usage_zero_budget_means_unset()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { SessionTokenBudget = 0 });
+        u.Add(10, 10);
+        Assert.Null(u.Budget);
+        Assert.False(u.OverBudget);
+    }
+
+    [Fact]
+    public void Renderer_feeds_usage_from_turn_completed()
+    {
+        var c = T.Console();
+        var u = new SessionUsage();
+        var sut = new AgentEventRenderer(c, T.Theme(c), new ConsoleGate(), new Sink(), new WorkspaceInvalidator(new FakeWorkspace()), null, u);
+        sut.BeginTurn();
+        sut.Render(new TurnCompleted(false, 100, 20));
+        sut.Render(new TurnCompleted(false, 5, null));
+        sut.Render(new TurnCompleted(false, null, null));
+        Assert.Equal((105L, 20L, 2), (u.InputTokens, u.OutputTokens, u.Turns));
+    }
+
+    private sealed class Sink : ISessionStateSink
+    {
+        public void TodosChanged(IReadOnlyList<TodoItem> todos) { }
+        public void ModeChanged(AgentMode mode) { }
+    }
+
+    // ---- status bar ----
+
+    [Fact]
+    public void Status_bar_shows_usage_segment()
+    {
+        var o = new StringWriter();
+        var bar = new StatusBar(o, new Theme(false, true), true, () => 30, () => 100);
+        bar.Enable();
+        o.GetStringBuilder().Clear();
+        bar.Render("m", AgentMode.Plan, "/w/Shop", "12.4k/3.1k tok · $0.12");
+        Assert.Contains("12.4k/3.1k tok · $0.12", o.ToString());
+        Assert.Contains("Shop", o.ToString());
+    }
+
+    // ---- key prompt ----
+
+    [Theory]
+    [InlineData('y', true)]
+    [InlineData('Y', true)]
+    [InlineData('n', false)]
+    public async Task Key_prompt_answers(char key, bool expected)
+    {
+        var c = T.Console(interactive: true);
+        c.Input.PushCharacter(key);
+        Assert.Equal(expected, await KeyPrompt.ConfirmAsync(c, T.Theme(c), "Sure?", default));
+    }
+
+    [Fact]
+    public async Task Key_prompt_ignores_other_keys_and_Enter_does_not_confirm()
+    {
+        var c = T.Console(interactive: true);
+        c.Input.PushKey(ConsoleKey.Enter);
+        c.Input.PushCharacter('x');
+        c.Input.PushCharacter('y');
+        Assert.True(await KeyPrompt.ConfirmAsync(c, T.Theme(c), "Sure?", default));
+    }
+
+    [Fact]
+    public async Task Key_prompt_is_no_when_not_interactive()
+    {
+        var c = T.Console(interactive: false);
+        Assert.False(await KeyPrompt.ConfirmAsync(c, T.Theme(c), "Sure?", default));
+    }
+
+    // ---- /usage /budget ----
+
+    [Fact]
+    public async Task Usage_command_prints_totals_cost_and_budget()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { InputPricePerMillionTokens = 1m, OutputPricePerMillionTokens = 2m, SessionTokenBudget = 5000 });
+        u.Add(1000, 500);
+        var (ctx, c, r) = Make(new SlashServices { Usage = u });
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.Contains("1,000 in", c.Output);
+        Assert.Contains("500 out", c.Output);
+        Assert.Contains("Cost: $0.00", c.Output);
+        Assert.Contains("1,500 / 5,000", c.Output);
+    }
+
+    [Fact]
+    public async Task Usage_command_hints_when_prices_are_missing()
+    {
+        var (ctx, c, r) = Make(new SlashServices { Usage = new SessionUsage() });
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.Contains("InputPricePerMillionTokens", c.Output);
+    }
+
+    [Fact]
+    public async Task Budget_reset_lifts_the_block()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { SessionTokenBudget = 10 });
+        u.Add(20, 0);
+        u.Block();
+        var (ctx, c, r) = Make(new SlashServices { Usage = u });
+        await r.TryExecuteAsync("/budget", ctx);
+        Assert.Contains("blocked", c.Output);
+        await r.TryExecuteAsync("/budget reset", ctx);
+        Assert.False(u.Blocked);
+        Assert.Contains("Budget reset", c.Output);
+    }
+
+    // ---- /diff ----
+
+    [Fact]
+    public async Task Diff_renders_working_tree_diff()
+    {
+        var (ctx, c, r) = Make(new SlashServices { Git = new GitFake() });
+        await r.TryExecuteAsync("/diff", ctx);
+        Assert.Contains("new", c.Output);
+        Assert.Contains("old", c.Output);
+    }
+
+    [Fact]
+    public async Task Diff_without_changes_says_so()
+    {
+        var (ctx, c, r) = Make(new SlashServices { Git = new GitFake { Unstaged = "" } });
+        await r.TryExecuteAsync("/diff", ctx);
+        Assert.Contains("No changes", c.Output);
+    }
+
+    [Fact]
+    public void Diff_stat_counts_per_file()
+    {
+        var stat = DiffStat.Compute("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-x\n+y\n+z\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +0,0 @@\n-gone\n");
+        Assert.Equal([new DiffStatEntry("a", 2, 1), new DiffStatEntry("b", 0, 1)], stat);
+    }
+
+    // ---- /commit ----
+
+    [Fact]
+    public async Task Commit_with_message_shows_summary_and_commits_only_after_y()
+    {
+        var git = new GitFake();
+        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit fix the thing", ctx);
+        Assert.Equal(["fix the thing"], git.Commits);
+        Assert.Contains("On main: 2 changed file(s)", c.Output);
+        Assert.Contains("a.cs  +2 -1", c.Output);
+        Assert.Contains("Committed: abc1234 msg", c.Output);
+    }
+
+    [Fact]
+    public async Task Commit_declined_does_not_commit()
+    {
+        var git = new GitFake();
+        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        c.Input.PushCharacter('n');
+        await r.TryExecuteAsync("/commit msg", ctx);
+        Assert.Empty(git.Commits);
+        Assert.Contains("Not committed", c.Output);
+    }
+
+    [Fact]
+    public async Task Commit_never_happens_on_a_non_interactive_console()
+    {
+        var git = new GitFake();
+        var (ctx, _, r) = Make(new SlashServices { Git = git }, interactive: false);
+        await r.TryExecuteAsync("/commit msg", ctx);
+        Assert.Empty(git.Commits);
+    }
+
+    [Fact]
+    public async Task Commit_without_message_prompts_via_line_reader()
+    {
+        var git = new GitFake();
+        var reader = new ReaderFake("typed message");
+        var (ctx, c, r) = Make(new SlashServices { Git = git, Input = reader });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Equal(["message: "], reader.Prompts);
+        Assert.Equal(["typed message"], git.Commits);
+    }
+
+    [Fact]
+    public async Task Commit_with_blank_message_aborts_and_clean_tree_is_reported()
+    {
+        var git = new GitFake();
+        var (ctx, c, r) = Make(new SlashServices { Git = git, Input = new ReaderFake("  ") });
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Empty(git.Commits);
+        Assert.Contains("Empty message", c.Output);
+
+        git.Status = Result<GitStatus>.Ok(new GitStatus("main", []));
+        await r.TryExecuteAsync("/commit x", ctx);
+        Assert.Contains("Nothing to commit", c.Output);
+    }
+
+    [Fact]
+    public async Task Commit_failure_is_reported()
+    {
+        var git = new GitFake { CommitResult = Result<string>.Fail("git.failed", "hook rejected") };
+        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit m", ctx);
+        Assert.Contains("hook rejected", c.Output);
+    }
+
+    // ---- /memory ----
+
+    [Fact]
+    public async Task Memory_shows_path_sources_and_content()
+    {
+        var store = new StoreFake { Text = "- rule one\n## rule: r.md\n\nbody" };
+        var (ctx, c, r) = Make(new SlashServices { MemoryStore = store, Memory = store });
+        await r.TryExecuteAsync("/memory", ctx);
+        Assert.Contains(".ass/MEMORY.md", c.Output);
+        Assert.Contains(".ass/rules/r.md", c.Output);
+        Assert.Contains("- rule one", c.Output);
+    }
+
+    [Fact]
+    public async Task Memory_empty_hints()
+    {
+        var store = new StoreFake();
+        var (ctx, c, r) = Make(new SlashServices { MemoryStore = store, Memory = store });
+        await r.TryExecuteAsync("/memory", ctx);
+        Assert.Contains("empty", c.Output);
+    }
+
+    [Fact]
+    public async Task Memory_add_appends_text()
+    {
+        var store = new StoreFake();
+        var (ctx, c, r) = Make(new SlashServices { MemoryStore = store, Memory = store });
+        await r.TryExecuteAsync("/memory add always use tabs", ctx);
+        Assert.Equal(["always use tabs"], store.Added);
+        await r.TryExecuteAsync("/memory add", ctx);
+        Assert.Single(store.Added);
+        Assert.Contains("Usage: /memory add", c.Output);
+    }
+
+    [Fact]
+    public async Task Memory_edit_opens_editor_or_prints_path()
+    {
+        var store = new StoreFake();
+        var ed = new EditorFake(true);
+        var (ctx, _, r) = Make(new SlashServices { MemoryStore = store, Memory = store, Editor = ed });
+        await r.TryExecuteAsync("/memory edit", ctx);
+        Assert.True(store.Ensured);
+        Assert.Equal("/ws/.ass/MEMORY.md", ed.Opened);
+
+        var (ctx2, c2, r2) = Make(new SlashServices { MemoryStore = store, Memory = store, Editor = new EditorFake(false) });
+        await r2.TryExecuteAsync("/memory edit", ctx2);
+        Assert.Contains("/ws/.ass/MEMORY.md", c2.Output);
+    }
+
+    [Fact]
+    public async Task Help_lists_new_commands()
+    {
+        var (ctx, c, r) = Make(new SlashServices());
+        await r.TryExecuteAsync("/help", ctx);
+        foreach (var n in new[] { "/usage", "/budget", "/diff", "/commit", "/memory" }) Assert.Contains(n, c.Output);
+    }
+
+    // ---- chat loop budget ----
+
+    private sealed class HeavyTurns : ITurnRunner
+    {
+        public int Count { get; private set; }
+        public IAsyncEnumerable<AgentEvent> RunTurnAsync(string input, CancellationToken ct) { Count++; return Events(); }
+        private static async IAsyncEnumerable<AgentEvent> Events() { await Task.Yield(); yield return new TurnCompleted(false, 8, 8); }
+    }
+
+    private sealed class Script(params string?[] lines) : ILineReader
+    {
+        private readonly Queue<string?> _q = new(lines);
+        public Task<string?> ReadAsync(string prompt, CancellationToken ct) => Task.FromResult(_q.Count > 0 ? _q.Dequeue() : null);
+        public void SaveHistory() { }
+    }
+
+    private static (ChatLoop Loop, HeavyTurns Turns, SessionUsage Usage, TestConsole Console) Loop(string[] lines, string keys)
+    {
+        var c = T.Console(interactive: true);
+        var theme = T.Theme(c);
+        var gate = new ConsoleGate();
+        var s = new NoSession();
+        var usage = new SessionUsage();
+        var turns = new HeavyTurns();
+        foreach (var k in keys) c.Input.PushCharacter(k);
+        var events = new AgentEventRenderer(c, theme, gate, s, new WorkspaceInvalidator(new FakeWorkspace()), null, usage);
+        var settings = new FakeSettings(new AssSettings { SessionTokenBudget = 10 });
+        var loop = new ChatLoop(c, theme, new Script(lines), SlashCommandRegistry.CreateDefault(), s, s, s, turns, events,
+            new TurnCancellation(), gate, "/w", null, usage, new SlashServices { Usage = usage }, settings);
+        return (loop, turns, usage, c);
+    }
+
+    [Fact]
+    public async Task Loop_declining_to_exceed_the_budget_blocks_the_next_turn()
+    {
+        var (loop, turns, usage, c) = Loop(["one", "two", "/budget reset", "three"], "nn");
+        await loop.RunAsync(default);
+        Assert.Contains("Token budget exceeded", c.Output);
+        Assert.Contains("turn refused", c.Output);
+        Assert.Equal(2, turns.Count);              // "one" ran, "two" refused, "three" ran after /budget reset
+        Assert.True(usage.Blocked);   // "three" exceeded the fresh window again and was declined
+    }
+
+    [Fact]
+    public async Task Loop_accepting_continues_without_blocking()
+    {
+        var (loop, turns, usage, c) = Loop(["one", "two"], "yy");
+        await loop.RunAsync(default);
+        Assert.Contains("Continuing", c.Output);
+        Assert.Equal(2, turns.Count);
+        Assert.Equal(32, usage.TotalTokens);
+    }
+}

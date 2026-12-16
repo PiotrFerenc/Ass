@@ -34,6 +34,26 @@ public sealed record PreviewApplyCodeFixQuery(string Path, string DiagnosticId, 
     public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.NotBlank(DiagnosticId, nameof(DiagnosticId)), Guard.Positive(Line, nameof(Line)));
 }
 
+public sealed record PreviewExtractInterfaceQuery(SymbolRef Type, string InterfaceName, IReadOnlyList<string>? Members) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+{
+    public Error? Validate() => Guard.First(SymbolRefValidation.Validate(Type), Guard.NotBlank(InterfaceName, nameof(InterfaceName)), Guard.NoNul(InterfaceName, nameof(InterfaceName)));
+}
+
+public sealed record PreviewMoveTypeToFileQuery(string Path, string TypeName) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+{
+    public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.NotBlank(TypeName, nameof(TypeName)), Guard.NoNul(TypeName, nameof(TypeName)));
+}
+
+public sealed record PreviewRenameFileToTypeQuery(string Path) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+{
+    public Error? Validate() => Guard.Path(Path, nameof(Path));
+}
+
+public sealed record PreviewGenerateTestSkeletonQuery(SymbolRef Target) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+{
+    public Error? Validate() => SymbolRefValidation.Validate(Target);
+}
+
 public sealed record ApplyRefactoringCommand(string PreviewId) : IRequest<Result<AppliedRefactoring>>, IMutatingRequest, IValidatableRequest
 {
     public Error? Validate() => Guard.First(Guard.NotBlank(PreviewId, nameof(PreviewId)), Guard.NoNul(PreviewId, nameof(PreviewId)));
@@ -70,4 +90,25 @@ internal sealed class PreviewApplyCodeFixHandler(IRefactoringService svc) : IReq
 internal sealed class ApplyRefactoringHandler(IRefactoringService svc) : IRequestHandler<ApplyRefactoringCommand, Result<AppliedRefactoring>>
 {
     public async ValueTask<Result<AppliedRefactoring>> Handle(ApplyRefactoringCommand r, CancellationToken ct) => await svc.ApplyAsync(r.PreviewId, ct);
+}
+
+internal sealed class PreviewExtractInterfaceHandler(IRefactoringService svc) : IRequestHandler<PreviewExtractInterfaceQuery, Result<RefactoringPreview>>
+{
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewExtractInterfaceQuery r, CancellationToken ct) =>
+        await svc.PreviewExtractInterfaceAsync(r.Type, r.InterfaceName, r.Members, ct);
+}
+
+internal sealed class PreviewMoveTypeToFileHandler(IRefactoringService svc) : IRequestHandler<PreviewMoveTypeToFileQuery, Result<RefactoringPreview>>
+{
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewMoveTypeToFileQuery r, CancellationToken ct) => await svc.PreviewMoveTypeToFileAsync(r.Path, r.TypeName, ct);
+}
+
+internal sealed class PreviewRenameFileToTypeHandler(IRefactoringService svc) : IRequestHandler<PreviewRenameFileToTypeQuery, Result<RefactoringPreview>>
+{
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewRenameFileToTypeQuery r, CancellationToken ct) => await svc.PreviewRenameFileToTypeAsync(r.Path, ct);
+}
+
+internal sealed class PreviewGenerateTestSkeletonHandler(IRefactoringService svc) : IRequestHandler<PreviewGenerateTestSkeletonQuery, Result<RefactoringPreview>>
+{
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewGenerateTestSkeletonQuery r, CancellationToken ct) => await svc.PreviewGenerateTestSkeletonAsync(r.Target, ct);
 }

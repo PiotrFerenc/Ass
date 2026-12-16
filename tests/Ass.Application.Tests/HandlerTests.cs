@@ -112,6 +112,12 @@ public class HandlerTests
         Assert.True((await h.Mediator.Send(new PreviewChangeSignatureQuery(Sym, "void M()"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewOrganizeUsingsQuery("a.cs"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewApplyCodeFixQuery("a.cs", "CS0", 1))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "IA", ["M"]))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewMoveTypeToFileQuery("a.cs", "B"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewRenameFileToTypeQuery("a.cs"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewGenerateTestSkeletonQuery(Sym))).IsSuccess);
+        Assert.Equal("validation.invalid", (await h.Mediator.Send(new PreviewMoveTypeToFileQuery("a.cs", " "))).Error!.Code);
+        Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "", null))).IsFailure);
         Assert.True((await h.Mediator.Send(new ApplyRefactoringCommand("p1"))).IsSuccess);
         h.Refactoring.Fail = Error.Of("refactoring.stale", "s");
         Assert.Equal("refactoring.stale", (await h.Mediator.Send(new ApplyRefactoringCommand("p1"))).Error!.Code);

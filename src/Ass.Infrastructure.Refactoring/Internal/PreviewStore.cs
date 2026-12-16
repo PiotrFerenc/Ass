@@ -5,8 +5,15 @@ namespace Ass.Infrastructure.Refactoring.Internal;
 /// <summary>State of a file at preview time; Apply refuses to write when it differs.</summary>
 internal sealed record FileFingerprint(string Hash, DateTime LastWriteUtc);
 
-/// <summary>New content for one file. NewText already uses the file's original line endings (no BOM).</summary>
-internal sealed record FileChange(string AbsolutePath, string RelativePath, string NewText, FileFingerprint Fingerprint);
+internal enum FileChangeKind { Modify, Create, Rename }
+
+/// <summary>
+/// One file operation. Modify: NewText replaces an existing file (Fingerprint required). Create: AbsolutePath must not exist
+/// (no fingerprint). Rename: SourceAbsolutePath is moved to AbsolutePath without overwriting (Fingerprint is the source's).
+/// NewText already uses the file's original line endings (no BOM).
+/// </summary>
+internal sealed record FileChange(string AbsolutePath, string RelativePath, string NewText, FileFingerprint? Fingerprint,
+    FileChangeKind Kind = FileChangeKind.Modify, string? SourceAbsolutePath = null, string? SourceRelativePath = null);
 
 internal sealed record PendingChange(string Id, string Description, IReadOnlyList<FileChange> Files, DateTimeOffset CreatedAt);
 

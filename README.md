@@ -36,7 +36,7 @@ A missing file is fine (defaults + first-run guidance); a corrupt file is ignore
 
 Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
-(`hh:mm:ss`), `ShellMaxOutputBytes`.
+(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 
 Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
 (`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
@@ -89,7 +89,9 @@ Telemetry: OpenTelemetry traces for the `Ass.Agent` source; export only when `OT
 ## Slash commands
 
 `/help`, `/exit`, `/clear` (fresh conversation), `/todos`, `/mode [plan|execute]`, `/resume [id]`, `/model [name]`,
-`/compact`, `/undo`. End a line with `\` for multi-line input. Ctrl+C cancels the running turn; pressing it twice within two
+`/compact`, `/undo`, `/usage` (session tokens and cost), `/budget [reset]`, `/diff [staged|full]`, `/commit [message]` (shows status and diff stat,
+commits with `git add -A` only after an explicit `y`), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
+plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`). End a line with `\` for multi-line input. Ctrl+C cancels the running turn; pressing it twice within two
 seconds exits.
 
 ## Security model

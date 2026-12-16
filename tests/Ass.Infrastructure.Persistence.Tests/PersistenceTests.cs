@@ -388,6 +388,139 @@ public class MemoryAndTrustTests
         Assert.Equal(ProjectMemory.MaxBytes + ProjectMemory.TruncationMarker.Length, text!.Length);
     }
 
+    private static void Rule(TestEnv e, string name, string text)
+    {
+        var dir = Path.Combine(e.Project, ".ass", "rules");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(dir, name))!);
+        File.WriteAllText(Path.Combine(dir, name), text);
+    }
+
+    [Fact]
+    public async Task Memory_rules_are_appended_alphabetically_with_headings()
+    {
+        using var e = new TestEnv();
+        File.WriteAllText(Path.Combine(e.Project, "ASS.md"), "base");
+        Rule(e, "b.md", "second");
+        Rule(e, "a.md", "first");
+        Rule(e, "notes.txt", "ignored");
+        var m = new ProjectMemory(new FakeRoot(e.Project));
+        Assert.Equal("base\n\n## rule: a.md\n\nfirst\n\n## rule: b.md\n\nsecond", await m.LoadAsync(default));
+        Assert.Equal(["ASS.md", ".ass/rules/a.md", ".ass/rules/b.md"], await m.ListSourcesAsync(default));
+    }
+
+    [Fact]
+    public async Task Memory_rules_alone_are_enough_and_blank_rules_are_skipped()
+    {
+        using var e = new TestEnv();
+        Rule(e, "r.md", "only rule");
+        Rule(e, "blank.md", "  \n");
+        Assert.Equal("## rule: r.md\n\nonly rule", await new ProjectMemory(new FakeRoot(e.Project)).LoadAsync(default));
+    }
+
+    [Fact]
+    public async Task Memory_rule_symlinked_outside_the_workspace_is_ignored()
+    {
+        using var e = new TestEnv();
+        var secret = Path.Combine(Path.GetTempPath(), "ass-secret-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(secret, "TOP-SECRET");
+        try
+        {
+            Rule(e, "ok.md", "fine");
+            File.CreateSymbolicLink(Path.Combine(e.Project, ".ass", "rules", "evil.md"), secret);
+            var text = await new ProjectMemory(new FakeRoot(e.Project)).LoadAsync(default);
+            Assert.DoesNotContain("TOP-SECRET", text);
+            Assert.Contains("fine", text);
+        }
+        finally { File.Delete(secret); }
+    }
+
+    [Fact]
+    public async Task Memory_rules_directory_symlinked_outside_is_ignored()
+    {
+        using var e = new TestEnv();
+        var outside = Path.Combine(e.Root, "outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "x.md"), "TOP-SECRET");
+        Directory.CreateDirectory(Path.Combine(e.Project, ".ass"));
+        Directory.CreateSymbolicLink(Path.Combine(e.Project, ".ass", "rules"), outside);
+        Assert.Null(await new ProjectMemory(new FakeRoot(e.Project)).LoadAsync(default));
+    }
+
+    [Fact]
+    public async Task Memory_total_cap_covers_primary_and_rules()
+    {
+        using var e = new TestEnv();
+        File.WriteAllText(Path.Combine(e.Project, "ASS.md"), new string('a', ProjectMemory.MaxBytes - 200));
+        Rule(e, "r.md", new string('b', 5000));
+        var text = await new ProjectMemory(new FakeRoot(e.Project)).LoadAsync(default);
+        Assert.EndsWith(ProjectMemory.TruncationMarker, text);
+        Assert.Equal(ProjectMemory.MaxBytes + ProjectMemory.TruncationMarker.Length, text!.Length);
+        Assert.Contains("## rule: r.md", text);
+    }
+
+    [Fact]
+    public async Task Memory_append_creates_file_adds_bullets_and_collapses_newlines()
+    {
+        using var e = new TestEnv();
+        var m = new ProjectMemory(new FakeRoot(e.Project));
+        Assert.True((await m.AppendAsync("use tabs", default)).IsSuccess);
+        Assert.True((await m.AppendAsync("two\nlines", default)).IsSuccess);
+        var file = Path.Combine(e.Project, ".ass", "MEMORY.md");
+        Assert.Equal("- use tabs\n- two lines\n", File.ReadAllText(file));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(file)!, "*.tmp"));
+        Assert.Equal("- use tabs\n- two lines\n", await m.LoadAsync(default));
+    }
+
+    [Fact]
+    public async Task Memory_append_adds_newline_to_unterminated_file_and_rejects_blank()
+    {
+        using var e = new TestEnv();
+        Directory.CreateDirectory(Path.Combine(e.Project, ".ass"));
+        File.WriteAllText(Path.Combine(e.Project, ".ass", "MEMORY.md"), "intro");
+        var m = new ProjectMemory(new FakeRoot(e.Project));
+        Assert.True((await m.AppendAsync("x", default)).IsSuccess);
+        Assert.Equal("intro\n- x\n", File.ReadAllText(Path.Combine(e.Project, ".ass", "MEMORY.md")));
+        Assert.True((await m.AppendAsync("  \n ", default)).IsFailure);
+    }
+
+    [Fact]
+    public async Task Memory_append_and_ensure_refuse_a_memory_file_symlinked_outside()
+    {
+        using var e = new TestEnv();
+        var target = Path.Combine(e.Root, "outside.md");
+        File.WriteAllText(target, "orig");
+        Directory.CreateDirectory(Path.Combine(e.Project, ".ass"));
+        File.CreateSymbolicLink(Path.Combine(e.Project, ".ass", "MEMORY.md"), target);
+        var m = new ProjectMemory(new FakeRoot(e.Project));
+        Assert.True((await m.AppendAsync("x", default)).IsFailure);
+        Assert.True((await m.EnsureFileAsync(default)).IsFailure);
+        Assert.Equal("orig", File.ReadAllText(target));
+    }
+
+    [Fact]
+    public async Task Memory_ensure_file_creates_it_once()
+    {
+        using var e = new TestEnv();
+        var m = new ProjectMemory(new FakeRoot(e.Project));
+        var r = await m.EnsureFileAsync(default);
+        Assert.True(r.IsSuccess);
+        Assert.True(File.Exists(r.Value));
+        File.WriteAllText(r.Value, "keep");
+        Assert.Equal("keep", File.ReadAllText((await m.EnsureFileAsync(default)).Value));
+    }
+
+    [Fact]
+    public async Task Settings_bind_price_and_budget_keys()
+    {
+        using var e = new TestEnv();
+        Assert.Null((await e.Settings().LoadAsync(default)).SessionTokenBudget);
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"InputPricePerMillionTokens\": 2.5, \"OutputPricePerMillionTokens\": null, \"SessionTokenBudget\": 100000 } }");
+        var s = await e.Settings().LoadAsync(default);
+        Assert.Equal(2.5m, s.InputPricePerMillionTokens);
+        Assert.Null(s.OutputPricePerMillionTokens);
+        Assert.Equal(100_000L, s.SessionTokenBudget);
+    }
+
     [Fact]
     public async Task Trust_invalidated_by_content_change_and_stored_in_appsettings()
     {
