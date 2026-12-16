@@ -1,0 +1,307 @@
+using Spectre.Console;
+
+namespace Ass.Cli.Ui.Commands;
+
+public interface ISessionCatalog
+{
+    Task<IReadOnlyList<SessionSummary>> ListAsync(CancellationToken ct);
+}
+
+public interface IUndoAction
+{
+    Task<UndoResult> UndoAsync(CancellationToken ct);
+}
+
+/// <summary>State/operations of the running chat session that slash commands need.</summary>
+public interface ISessionControl
+{
+    AgentMode Mode { get; }
+    string Model { get; }
+    IReadOnlyList<TodoItem> Todos { get; }
+    Task SetModeAsync(AgentMode mode, CancellationToken ct);
+    Task<ModelChangeResult> SetModelAsync(string model, CancellationToken ct);
+    Task ClearAsync(CancellationToken ct);
+    /// <summary>Compacts the history; returns the message to show (e.g. that compaction is disabled).</summary>
+    Task<string> CompactAsync(CancellationToken ct);
+    Task<bool> ResumeAsync(string sessionId, CancellationToken ct);
+}
+
+public sealed class SlashContext
+{
+    public SlashContext(IAnsiConsole console, Theme theme, ISessionControl session, ISessionCatalog sessions, IUndoAction undo, SlashCommandRegistry registry, CancellationToken ct = default)
+    {
+        Console = console; Theme = theme; Session = session; Sessions = sessions; Undo = undo; Registry = registry; CancellationToken = ct;
+    }
+
+    public IAnsiConsole Console { get; }
+    public Theme Theme { get; }
+    public ISessionControl Session { get; }
+    public ISessionCatalog Sessions { get; }
+    public IUndoAction Undo { get; }
+    public SlashCommandRegistry Registry { get; }
+    public CancellationToken CancellationToken { get; }
+    public bool ExitRequested { get; private set; }
+    public void RequestExit() => ExitRequested = true;
+
+    public void Say(string text, Style? style = null)
+    {
+        Console.Write(new Text(text, style ?? Theme.Plain));
+        Console.WriteLine();
+    }
+}
+
+public interface ISlashCommand
+{
+    string Name { get; }
+    string Description { get; }
+    string Usage => "/" + Name;
+    Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx);
+}
+
+public sealed record SlashInvocation(string Name, IReadOnlyList<string> Args);
+
+public static class SlashCommandParser
+{
+    /// <summary>Returns null when the line is not a slash command. "//" or "/path/..." style input is not treated as a command.</summary>
+    public static SlashInvocation? Parse(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        var t = line.Trim();
+        if (t.Length < 2 || t[0] != '/' || char.IsWhiteSpace(t[1]) || t[1] == '/') return null;
+        var tokens = Tokenize(t[1..]);
+        if (tokens.Count == 0) return null;
+        var name = tokens[0];
+        if (name.Contains('/')) return null;
+        return new SlashInvocation(name.ToLowerInvariant(), tokens.Skip(1).ToList());
+    }
+
+    public static List<string> Tokenize(string s)
+    {
+        var res = new List<string>();
+        var cur = new System.Text.StringBuilder();
+        char? quote = null;
+        var has = false;
+        foreach (var c in s)
+        {
+            if (quote is { } q)
+            {
+                if (c == q) quote = null; else cur.Append(c);
+            }
+            else if (c is '"' or '\'') { quote = c; has = true; }
+            else if (char.IsWhiteSpace(c))
+            {
+                if (cur.Length > 0 || has) { res.Add(cur.ToString()); cur.Clear(); has = false; }
+            }
+            else cur.Append(c);
+        }
+        if (cur.Length > 0 || has) res.Add(cur.ToString());
+        return res;
+    }
+}
+
+public sealed class SlashCommandRegistry
+{
+    private readonly Dictionary<string, ISlashCommand> _commands = new(StringComparer.OrdinalIgnoreCase);
+
+    public IEnumerable<ISlashCommand> Commands => _commands.Values.OrderBy(c => c.Name, StringComparer.Ordinal);
+
+    public SlashCommandRegistry Register(ISlashCommand command)
+    {
+        _commands[command.Name] = command;
+        return this;
+    }
+
+    public bool TryGet(string name, out ISlashCommand command) => _commands.TryGetValue(name, out command!);
+
+    public string? ClosestMatch(string name)
+    {
+        string? best = null;
+        var bestDist = int.MaxValue;
+        foreach (var c in _commands.Keys)
+        {
+            var d = Levenshtein(name, c);
+            if (c.StartsWith(name, StringComparison.OrdinalIgnoreCase)) d = 0;
+            if (d < bestDist) { bestDist = d; best = c; }
+        }
+        return bestDist <= Math.Max(2, name.Length / 2) ? best : null;
+    }
+
+    /// <summary>Executes a slash line. Returns false when the line is not a slash command.</summary>
+    public async Task<bool> TryExecuteAsync(string line, SlashContext ctx)
+    {
+        var inv = SlashCommandParser.Parse(line);
+        if (inv is null) return false;
+        if (!TryGet(inv.Name, out var cmd))
+        {
+            var hint = ClosestMatch(inv.Name);
+            ctx.Say($"Unknown command /{inv.Name}." + (hint is null ? " Type /help for a list." : $" Did you mean /{hint}?"), ctx.Theme.Warning);
+            return true;
+        }
+        try
+        {
+            await cmd.ExecuteAsync(inv.Args, ctx);
+        }
+        catch (OperationCanceledException)
+        {
+            ctx.Say("Cancelled.", ctx.Theme.Dim);
+        }
+        return true;
+    }
+
+    public static SlashCommandRegistry CreateDefault()
+    {
+        var r = new SlashCommandRegistry();
+        foreach (var c in BuiltInCommands.All(r)) r.Register(c);
+        return r;
+    }
+
+    internal static int Levenshtein(string a, string b)
+    {
+        a = a.ToLowerInvariant(); b = b.ToLowerInvariant();
+        var d = new int[a.Length + 1, b.Length + 1];
+        for (var i = 0; i <= a.Length; i++) d[i, 0] = i;
+        for (var j = 0; j <= b.Length; j++) d[0, j] = j;
+        for (var i = 1; i <= a.Length; i++)
+            for (var j = 1; j <= b.Length; j++)
+                d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+        return d[a.Length, b.Length];
+    }
+}
+
+public static class BuiltInCommands
+{
+    public static IEnumerable<ISlashCommand> All(SlashCommandRegistry registry) =>
+    [
+        new HelpCommand(registry), new ExitCommand(), new ClearCommand(), new TodosCommand(), new ModeCommand(),
+        new ResumeCommand(), new ModelCommand(), new CompactCommand(), new UndoCommand(),
+    ];
+
+    private sealed class HelpCommand(SlashCommandRegistry registry) : ISlashCommand
+    {
+        public string Name => "help";
+        public string Description => "List available commands";
+        public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            foreach (var c in registry.Commands) ctx.Say($"  {c.Usage,-24} {c.Description}");
+            ctx.Say("  End a line with \\ to continue input on the next line.", ctx.Theme.Dim);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ExitCommand : ISlashCommand
+    {
+        public string Name => "exit";
+        public string Description => "Exit the application";
+        public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx) { ctx.RequestExit(); return Task.CompletedTask; }
+    }
+
+    private sealed class ClearCommand : ISlashCommand
+    {
+        public string Name => "clear";
+        public string Description => "Clear the screen and start a fresh conversation context";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            await ctx.Session.ClearAsync(ctx.CancellationToken);
+            if (ctx.Console.Profile.Capabilities.Interactive) ctx.Console.Clear();
+            ctx.Say("Context cleared.", ctx.Theme.Dim);
+        }
+    }
+
+    private sealed class TodosCommand : ISlashCommand
+    {
+        public string Name => "todos";
+        public string Description => "Show the current plan / todo list";
+        public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            new StreamingRenderer(ctx.Console, ctx.Theme).RenderTodos(ctx.Session.Todos);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ModeCommand : ISlashCommand
+    {
+        public string Name => "mode";
+        public string Description => "Show or switch mode (plan|execute)";
+        public string Usage => "/mode [plan|execute]";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            var r = new StreamingRenderer(ctx.Console, ctx.Theme);
+            if (args.Count == 0) { r.RenderMode(ctx.Session.Mode); return; }
+            if (!Enum.TryParse<AgentMode>(args[0], ignoreCase: true, out var mode) || !Enum.IsDefined(mode))
+            {
+                ctx.Say($"Unknown mode '{args[0]}'. Use plan or execute.", ctx.Theme.Warning);
+                return;
+            }
+            await ctx.Session.SetModeAsync(mode, ctx.CancellationToken);
+            r.RenderMode(mode);
+        }
+    }
+
+    private sealed class ResumeCommand : ISlashCommand
+    {
+        public string Name => "resume";
+        public string Description => "Resume a previous session (pick from a list or give an id)";
+        public string Usage => "/resume [id]";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            string id;
+            if (args.Count > 0) id = args[0];
+            else
+            {
+                var list = await ctx.Sessions.ListAsync(ctx.CancellationToken);
+                if (list.Count == 0) { ctx.Say("No saved sessions.", ctx.Theme.Dim); return; }
+                if (!ctx.Console.Profile.Capabilities.Interactive)
+                {
+                    ctx.Say("Non-interactive console: use /resume <id>.", ctx.Theme.Warning);
+                    foreach (var s in list) ctx.Say($"  {s.Id}  {s.Title}");
+                    return;
+                }
+                var picked = await new SelectionPrompt<SessionSummary>()
+                    .Title("Select a session to resume")
+                    .PageSize(12)
+                    .UseConverter(s => $"{s.LastUsed.LocalDateTime:yyyy-MM-dd HH:mm}  {s.Title}  ({s.Id})")
+                    .AddChoices(list.OrderByDescending(s => s.LastUsed))
+                    .ShowAsync(ctx.Console, ctx.CancellationToken);
+                id = picked.Id;
+            }
+            var ok = await ctx.Session.ResumeAsync(id, ctx.CancellationToken);
+            ctx.Say(ok ? $"Resumed session {id}." : $"Could not resume session {id}.", ok ? ctx.Theme.Success : ctx.Theme.Error);
+        }
+    }
+
+    private sealed class ModelCommand : ISlashCommand
+    {
+        public string Name => "model";
+        public string Description => "Show or change the model";
+        public string Usage => "/model [name]";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            if (args.Count == 0) { ctx.Say($"Current model: {ctx.Session.Model}"); return; }
+            var res = await ctx.Session.SetModelAsync(args[0], ctx.CancellationToken);
+            if (res.Warning is not null) ctx.Say(res.Warning, ctx.Theme.Warning);
+            ctx.Say(res.Accepted ? $"Model set to {args[0]}." : "Model unchanged.", res.Accepted ? ctx.Theme.Success : ctx.Theme.Dim);
+        }
+    }
+
+    private sealed class CompactCommand : ISlashCommand
+    {
+        public string Name => "compact";
+        public string Description => "Compact the conversation history";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            var message = await ctx.Session.CompactAsync(ctx.CancellationToken);
+            ctx.Say(message, ctx.Theme.Dim);
+        }
+    }
+
+    private sealed class UndoCommand : ISlashCommand
+    {
+        public string Name => "undo";
+        public string Description => "Undo the last change set";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            var r = await ctx.Undo.UndoAsync(ctx.CancellationToken);
+            ctx.Say(r.Message, r.Success ? ctx.Theme.Success : ctx.Theme.Error);
+        }
+    }
+}

@@ -1,0 +1,27 @@
+namespace Ass.Cli.Ui;
+
+public enum AgentMode { Plan, Execute }
+
+public enum TodoStatus { Pending, InProgress, Done }
+
+public sealed record TodoItem(string Text, TodoStatus Status);
+
+public enum ToolCallState { Started, Completed, Failed }
+
+/// <summary>UI-level description of a tool call status change.</summary>
+public sealed record ToolCallStatus(string ToolName, string? ArgumentsSummary, ToolCallState State, TimeSpan? Duration = null, string? Error = null);
+
+public enum ApprovalChoice { Accept, Reject, AlwaysAllow }
+
+public sealed record ApprovalRequest(string ToolName, string ArgumentsSummary, string? Diff = null, string? AlwaysAllowLabel = null);
+
+public sealed record ApprovalDecision(ApprovalChoice Choice, string? Message = null)
+{
+    public bool IsApproved => Choice is ApprovalChoice.Accept or ApprovalChoice.AlwaysAllow;
+}
+
+public sealed record SessionSummary(string Id, string Title, DateTimeOffset LastUsed);
+
+public sealed record UndoResult(bool Success, string Message);
+
+public sealed record ModelChangeResult(bool Accepted, string? Warning = null);

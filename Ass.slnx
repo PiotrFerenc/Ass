@@ -1,0 +1,23 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ass.Agent/Ass.Agent.csproj" />
+    <Project Path="src/Ass.Application/Ass.Application.csproj" />
+    <Project Path="src/Ass.Cli/Ass.Cli.csproj" />
+    <Project Path="src/Ass.Domain/Ass.Domain.csproj" />
+    <Project Path="src/Ass.Infrastructure.Environment/Ass.Infrastructure.Environment.csproj" />
+    <Project Path="src/Ass.Infrastructure.Git/Ass.Infrastructure.Git.csproj" />
+    <Project Path="src/Ass.Infrastructure.Persistence/Ass.Infrastructure.Persistence.csproj" />
+    <Project Path="src/Ass.Infrastructure.Refactoring/Ass.Infrastructure.Refactoring.csproj" />
+    <Project Path="src/Ass.Infrastructure.Roslyn/Ass.Infrastructure.Roslyn.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ass.Agent.Tests/Ass.Agent.Tests.csproj" />
+    <Project Path="tests/Ass.Application.Tests/Ass.Application.Tests.csproj" />
+    <Project Path="tests/Ass.Cli.Tests/Ass.Cli.Tests.csproj" />
+    <Project Path="tests/Ass.Infrastructure.Environment.Tests/Ass.Infrastructure.Environment.Tests.csproj" />
+    <Project Path="tests/Ass.Infrastructure.Git.Tests/Ass.Infrastructure.Git.Tests.csproj" />
+    <Project Path="tests/Ass.Infrastructure.Persistence.Tests/Ass.Infrastructure.Persistence.Tests.csproj" />
+    <Project Path="tests/Ass.Infrastructure.Refactoring.Tests/Ass.Infrastructure.Refactoring.Tests.csproj" />
+    <Project Path="tests/Ass.Infrastructure.Roslyn.Tests/Ass.Infrastructure.Roslyn.Tests.csproj" />
+  </Folder>
+</Solution>

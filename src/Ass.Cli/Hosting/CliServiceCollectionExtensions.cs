@@ -1,0 +1,69 @@
+using Ass.Agent;
+using Ass.Agent.Runtime;
+using Ass.Agent.Tools;
+using Ass.Application;
+using Ass.Cli.Adapters;
+using Ass.Cli.Startup;
+using Ass.Cli.Ui;
+using Ass.Cli.Ui.Commands;
+using Ass.Infrastructure.Environment;
+using Ass.Infrastructure.Git;
+using Ass.Infrastructure.Persistence;
+using Ass.Infrastructure.Refactoring;
+using Ass.Infrastructure.Roslyn;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Spectre.Console;
+
+namespace Ass.Cli.Hosting;
+
+public static class CliServiceCollectionExtensions
+{
+    /// <summary>
+    /// Wires all layers. Everything is a singleton: Mediator is a singleton, so every port it reaches must be one too.
+    /// Logging must be added by the caller (Serilog in production, any provider in tests).
+    /// </summary>
+    public static IServiceCollection AddAss(this IServiceCollection services, AppPaths paths, IAnsiConsole? console = null)
+    {
+        services.AddSingleton(paths);
+        services.TryAddSingleton<SecretRegistry>();
+
+        // Infrastructure (ports).
+        services.AddEnvironmentInfrastructure(o => o.RootPath = paths.WorkspaceRoot);
+        services.AddPersistenceInfrastructure(o => o.UserConfigDirectory = paths.UserConfigDirectory);
+        services.AddGitInfrastructure(paths.WorkspaceRoot);
+        services.AddRoslynInfrastructure();
+        services.AddRefactoringInfrastructure();
+
+        // UI / adapters. Registered before AddAgent so these win over its safe defaults (TryAdd).
+        var ansi = console ?? AnsiConsole.Console;
+        services.AddSingleton(ansi);
+        services.AddSingleton(sp => Theme.For(sp.GetRequiredService<IAnsiConsole>()));
+        services.AddSingleton<ConsoleGate>();
+        services.AddSingleton<IApprovalPresenter, ApprovalPrompt>();
+        services.AddSingleton<IApprovalHandler, ApprovalHandlerAdapter>();
+        services.AddSingleton<Agent.Skills.ISkillTrustPrompt, SkillTrustPromptAdapter>();
+
+        // Application + agent.
+        services.AddApplication();
+        services.AddAgent();
+        services.AddAgentTools();
+        services.AddAgentTurnHook<WorkspaceTurnHooks>();
+
+        // CLI composition.
+        services.AddSingleton<WorkspaceInvalidator>();
+        services.AddSingleton<SessionHost>();
+        services.AddSingleton<ISessionControl>(sp => sp.GetRequiredService<SessionHost>());
+        services.AddSingleton<ISessionCatalog>(sp => sp.GetRequiredService<SessionHost>());
+        services.AddSingleton<ITurnRunner>(sp => sp.GetRequiredService<SessionHost>());
+        services.AddSingleton<ISessionStateSink>(sp => sp.GetRequiredService<SessionHost>());
+        services.AddSingleton<IUndoAction, UndoAdapter>();
+        services.AddSingleton<AgentEventRenderer>();
+        services.AddSingleton<SlashCommandRegistry>(_ => SlashCommandRegistry.CreateDefault());
+        services.AddSingleton<TurnCancellation>(_ => new TurnCancellation());
+        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile));
+        services.AddSingleton<StartupCoordinator>();
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<ChatLoop>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
+        return services;
+    }
+}

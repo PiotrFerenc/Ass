@@ -1,0 +1,78 @@
+using Ass.Application.Abstractions;
+using Ass.Application.Models;
+using Ass.Domain.Common;
+using Ass.Infrastructure.Roslyn.Workspace;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Text;
+
+namespace Ass.Infrastructure.Roslyn.Navigation;
+
+internal static class SymbolResolver
+{
+    private static readonly SymbolDisplayFormat Qualified = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+        memberOptions: SymbolDisplayMemberOptions.IncludeContainingType);
+
+    public static WorkspaceScope ScopeFor(SymbolRef r) =>
+        string.IsNullOrWhiteSpace(r.Path) ? WorkspaceScope.WholeSolution : WorkspaceScope.ProjectContaining(r.Path);
+
+    public static async Task<Result<ISymbol>> ResolveAsync(SymbolRef r, IWorkspaceLease lease, IWorkspaceRoot root, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(r.Path) && r.Line is not null)
+        {
+            var resolved = root.Resolve(r.Path);
+            if (resolved.IsFailure) { return Result<ISymbol>.Fail(resolved.Error!); }
+            var doc = lease.FindDocument(resolved.Value);
+            if (doc is null) { return Result<ISymbol>.Fail("symbol.file_not_in_workspace", $"'{r.Path}' is not part of the loaded workspace."); }
+            var text = await doc.GetTextAsync(ct).ConfigureAwait(false);
+            if (r.Line < 1 || r.Line > text.Lines.Count) { return Result<ISymbol>.Fail("symbol.bad_position", $"Line {r.Line} is out of range (1..{text.Lines.Count})."); }
+            var line = text.Lines[r.Line.Value - 1];
+            if (r.Column is not null)
+            {
+                var pos = line.Start + Math.Clamp(r.Column.Value - 1, 0, Math.Max(0, line.Span.Length));
+                var s = await SymbolFinder.FindSymbolAtPositionAsync(doc, pos, ct).ConfigureAwait(false);
+                return s is null ? Result<ISymbol>.Fail("symbol.not_found", $"No symbol at {r.Path}:{r.Line}:{r.Column}.") : Result<ISymbol>.Ok(s);
+            }
+            // No column: first identifier on the line that resolves to a symbol.
+            var tree = await doc.GetSyntaxTreeAsync(ct).ConfigureAwait(false);
+            var rootNode = await tree!.GetRootAsync(ct).ConfigureAwait(false);
+            foreach (var token in rootNode.DescendantTokens(line.Span).Where(t => t.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IdentifierToken)))
+            {
+                var s = await SymbolFinder.FindSymbolAtPositionAsync(doc, token.SpanStart, ct).ConfigureAwait(false);
+                if (s is not null) { return Result<ISymbol>.Ok(s); }
+            }
+            return Result<ISymbol>.Fail("symbol.not_found", $"No symbol on {r.Path}:{r.Line}.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(r.QualifiedName))
+        {
+            return await ResolveByNameAsync(r.QualifiedName.Trim(), lease.Solution, ct).ConfigureAwait(false);
+        }
+        return Result<ISymbol>.Fail("symbol.bad_reference", "Provide either path+line(+column) or a qualified name.");
+    }
+
+    private static async Task<Result<ISymbol>> ResolveByNameAsync(string name, Solution solution, CancellationToken ct)
+    {
+        var bare = name.Contains('(') ? name[..name.IndexOf('(')] : name;
+        foreach (var project in solution.Projects)
+        {
+            var comp = await project.GetCompilationAsync(ct).ConfigureAwait(false);
+            var type = comp?.GetTypeByMetadataName(bare);
+            if (type is not null) { return Result<ISymbol>.Ok(type); }
+        }
+        var last = bare[(bare.LastIndexOf('.') + 1)..];
+        var matches = new List<ISymbol>();
+        foreach (var project in solution.Projects)
+        {
+            var found = await SymbolFinder.FindSourceDeclarationsAsync(project, n => n == last, SymbolFilter.TypeAndMember, ct).ConfigureAwait(false);
+            matches.AddRange(found.Where(s => s.ToDisplayString(Qualified) == bare));
+        }
+        var distinct = matches.GroupBy(s => s.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First()).ToList();
+        return distinct.Count switch
+        {
+            0 => Result<ISymbol>.Fail("symbol.not_found", $"Symbol '{name}' not found."),
+            _ => Result<ISymbol>.Ok(distinct[0])   // overloads: first declaration
+        };
+    }
+}

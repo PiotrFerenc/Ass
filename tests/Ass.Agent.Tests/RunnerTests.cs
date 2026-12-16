@@ -1,0 +1,227 @@
+using Ass.Agent.Runtime;
+using Ass.Application.Models;
+using Microsoft.Extensions.AI;
+
+namespace Ass.Agent.Tests;
+
+public class RunnerTests
+{
+    private static (AgentRunner Runner, FakeChatClient Client, MemorySessionStore Store, RecordingHooks Hooks, Harness.Counter Counter, TempDir Dir) Make(
+        IApprovalHandler approvals, string config = "cfg1", string model = "m")
+    {
+        var dir = new TempDir();
+        var client = new FakeChatClient();
+        var counter = new Harness.Counter();
+        var agent = Harness.BuildAgent(client, dir.Path, [Harness.WriteTool(counter), Harness.ReadTool()]);
+        var store = new MemorySessionStore();
+        var hooks = new RecordingHooks();
+        return (new AgentRunner(agent, "fake", model, config, store, approvals, hooks), client, store, hooks, counter, dir);
+    }
+
+    [Fact]
+    public async Task Text_turn_streams_deltas_persists_and_calls_hooks()
+    {
+        var (runner, client, store, hooks, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        client.Say("Hello there");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "hi", default));
+
+        Assert.Contains(events, e => e is TextDelta t && t.Text.Contains("Hello"));
+        var done = Assert.IsType<TurnCompleted>(events[^1]);
+        Assert.False(done.Cancelled);
+        Assert.Equal(1, hooks.Begin);
+        Assert.Equal(1, hooks.End);
+        var saved = Assert.Single(store.Items.Values);
+        Assert.Equal("cfg1", saved.Meta.ConfigHash);
+        Assert.Equal("hi", saved.Meta.Title);
+        Assert.Equal(session.Id, saved.Meta.Id);
+    }
+
+    [Fact]
+    public async Task Non_approval_tool_runs_without_asking_and_emits_tool_events()
+    {
+        var approvals = new ScriptedApprovals();
+        var (runner, client, _, _, _, dir) = Make(approvals);
+        using var _d = dir;
+        client.Call("read_file", new Dictionary<string, object?> { ["path"] = "a.cs" }, "c1").Say("done");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "read it", default));
+
+        Assert.Empty(approvals.Seen);
+        Assert.Contains(events, e => e is ToolCallStarted { ToolName: "read_file" });
+        Assert.Contains(events, e => e is ToolCallCompleted { ToolName: "read_file", Result: not null } c && c.Result!.Contains("content of a.cs"));
+    }
+
+    [Fact]
+    public async Task Approval_accepted_executes_tool()
+    {
+        var approvals = new ScriptedApprovals(ApprovalDecision.Approve);
+        var (runner, client, _, _, counter, dir) = Make(approvals);
+        using var _d = dir;
+        client.Call("write_file", new Dictionary<string, object?> { ["path"] = "x.cs" }, "c1").Say("all done");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "write", default));
+
+        var req = Assert.Single(approvals.Seen);
+        Assert.Equal("write_file", req.ToolName);
+        Assert.Equal("x.cs", req.Arguments!["path"]?.ToString());
+        Assert.Equal(1, counter.Writes);
+        Assert.Contains(events, e => e is ApprovalRequested);
+        Assert.Contains(events, e => e is ApprovalResolved { Decision: ApprovalDecision.Approve });
+        Assert.Contains(events, e => e is TextDelta t && t.Text.Contains("all done"));
+    }
+
+    [Fact]
+    public async Task Approval_rejected_does_not_execute_tool()
+    {
+        var approvals = new ScriptedApprovals(ApprovalDecision.Reject);
+        var (runner, client, _, _, counter, dir) = Make(approvals);
+        using var _d = dir;
+        client.Call("write_file", new Dictionary<string, object?> { ["path"] = "x.cs" }, "c1").Say("ok, skipped");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "write", default));
+
+        Assert.Equal(0, counter.Writes);
+        Assert.Single(approvals.Seen);
+        Assert.IsType<TurnCompleted>(events[^1]);
+        Assert.DoesNotContain(events, e => e is TurnError);
+    }
+
+    [Fact]
+    public async Task Always_allow_creates_standing_rule_so_next_call_is_not_asked()
+    {
+        var approvals = new ScriptedApprovals(ApprovalDecision.AlwaysApproveTool);
+        var (runner, client, _, _, counter, dir) = Make(approvals);
+        using var _d = dir;
+        client.Call("write_file", new Dictionary<string, object?> { ["path"] = "a.cs" }, "c1").Say("first done")
+              .Call("write_file", new Dictionary<string, object?> { ["path"] = "b.cs" }, "c2").Say("second done");
+        var session = await runner.NewSessionAsync(default);
+
+        await Harness.Collect(runner.RunTurnAsync(session, "one", default));
+        await Harness.Collect(runner.RunTurnAsync(session, "two", default));
+
+        Assert.Single(approvals.Seen);
+        Assert.Equal(2, counter.Writes);
+    }
+
+    [Fact]
+    public async Task Cancellation_yields_cancelled_turn_completed()
+    {
+        var (runner, client, store, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        using var cts = new CancellationTokenSource();
+        client.Enqueue(_ => { cts.Cancel(); throw new OperationCanceledException(cts.Token); });
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "go", cts.Token));
+
+        Assert.True(Assert.IsType<TurnCompleted>(events[^1]).Cancelled);
+        Assert.Single(store.Items);
+    }
+
+    [Fact]
+    public async Task Model_failure_yields_error_event_then_completed()
+    {
+        var (runner, client, _, hooks, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        client.Enqueue(_ => throw new InvalidOperationException("boom"));
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "go", default));
+
+        Assert.Contains(events, e => e is TurnError { Error.Code: "agent.turn_failed" });
+        Assert.IsType<TurnCompleted>(events[^1]);
+        Assert.Equal(1, hooks.End);
+    }
+
+    [Fact]
+    public async Task Resume_restores_conversation_history()
+    {
+        var (runner, client, store, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        client.Say("first answer").Say("second answer");
+        var session = await runner.NewSessionAsync(default);
+        await Harness.Collect(runner.RunTurnAsync(session, "question one", default));
+
+        var outcome = await runner.ResumeSessionAsync(session.Id, default);
+        var opened = Assert.IsType<SessionOpened>(outcome);
+        var ev2 = await Harness.Collect(runner.RunTurnAsync(opened.Handle, "question two", default));
+        Assert.DoesNotContain(ev2, e => e is TurnError);
+
+        var lastRequest = client.Requests[^1];
+        var texts = lastRequest.Select(m => m.Text).ToList();
+        Assert.Contains(texts, t => t.Contains("question one"));
+        Assert.Contains(texts, t => t.Contains("first answer"));
+        Assert.Contains(texts, t => t.Contains("question two"));
+    }
+
+    [Fact]
+    public async Task Plain_turns_with_unchanged_todo_list_keep_full_history()
+    {
+        // Regression guard for the MAF 1.29.0 compaction/todo interaction (see AgentFeatureOptions).
+        var (runner, client, _, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        client.Say("a1").Say("a2").Say("a3");
+        var session = await runner.NewSessionAsync(default);
+        foreach (var q in new[] { "q1", "q2", "q3" })
+            await Harness.Collect(runner.RunTurnAsync(session, q, default));
+
+        Assert.Contains("user:q1", client.Snapshots[2]);
+        Assert.Contains("assistant:a1", client.Snapshots[2]);
+        Assert.Contains("assistant:a2", client.Snapshots[2]);
+        Assert.Contains("user:q3", client.Snapshots[2]);
+    }
+
+    [Fact]
+    public async Task Resume_with_different_config_is_incompatible()
+    {
+        var (runner, client, store, _, _, dir) = Make(new ScriptedApprovals(), config: "cfg1");
+        using var _d = dir;
+        client.Say("x");
+        var session = await runner.NewSessionAsync(default);
+        await Harness.Collect(runner.RunTurnAsync(session, "hi", default));
+
+        var other = new AgentRunner(Harness.BuildAgent(client, dir.Path, []), "fake", "m", "cfg2", store, new ScriptedApprovals(), new RecordingHooks());
+        var outcome = await other.ResumeSessionAsync(session.Id, default);
+
+        var inc = Assert.IsType<SessionIncompatible>(outcome);
+        Assert.Equal("cfg1", inc.Stored.ConfigHash);
+        Assert.Equal("cfg2", inc.CurrentConfigHash);
+
+        var otherModel = new AgentRunner(Harness.BuildAgent(client, dir.Path, []), "fake", "other-model", "cfg1", store, new ScriptedApprovals(), new RecordingHooks());
+        Assert.IsType<SessionIncompatible>(await otherModel.ResumeSessionAsync(session.Id, default));
+    }
+
+    [Fact]
+    public async Task Resume_unknown_or_corrupt_session()
+    {
+        var (runner, _, store, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        Assert.IsType<SessionNotFound>(await runner.ResumeSessionAsync("nope", default));
+        store.Items["bad"] = (new SessionMeta("bad", DateTimeOffset.UtcNow, "fake", "m", "cfg1", null), "{ not json");
+        Assert.IsType<SessionCorrupt>(await runner.ResumeSessionAsync("bad", default));
+    }
+
+    [Fact]
+    public async Task Todo_tool_emits_TodoUpdated_and_mode_set_emits_ModeChanged()
+    {
+        var (runner, client, _, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        client.Call("todos_add", new Dictionary<string, object?> { ["todos"] = new[] { new Dictionary<string, object?> { ["title"] = "step 1" } } }, "t1")
+              .Call("mode_set", new Dictionary<string, object?> { ["mode"] = "execute" }, "m1")
+              .Say("ok");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "plan", default));
+
+        var todo = events.OfType<TodoUpdated>().FirstOrDefault();
+        Assert.NotNull(todo);
+        Assert.Contains(todo!.Items, i => i.Title == "step 1");
+        Assert.Contains(events, e => e is ModeChanged { Mode: "execute" });
+    }
+}

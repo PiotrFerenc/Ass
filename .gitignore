@@ -1,0 +1,16 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+TestResults/
+# agent local state
+.ass/sessions/
+.ass/memory/
+.ass/logs/
+# secrets
+.env
+.env.*
+*.pem
+*.key
+*.pfx

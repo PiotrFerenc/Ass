@@ -1,0 +1,187 @@
+using Ass.Application;
+using Ass.Application.Abstractions;
+using Ass.Application.Models;
+using Ass.Domain.Common;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Ass.Agent.Tools;
+
+namespace Ass.Agent.Tests;
+
+internal sealed class FakeFileSystem(string root) : IFileSystem
+{
+    public string Root { get; } = root;
+    private string Abs(string p) => Path.Combine(Root, p);
+    public Task<Result<FileContent>> ReadAsync(string path, int? offsetLine, int? maxLines, CancellationToken ct)
+    {
+        if (!File.Exists(Abs(path))) return Task.FromResult(Result<FileContent>.Fail("path.not_found", "No such file: " + path));
+        var all = File.ReadAllText(Abs(path));
+        var lines = all.Split('\n');
+        var skip = (offsetLine ?? 1) - 1;
+        var take = maxLines ?? 2000;
+        var text = string.Join("\n", lines.Skip(skip).Take(take));
+        return Task.FromResult(Result<FileContent>.Ok(new FileContent(path, text, lines.Length, skip + take < lines.Length)));
+    }
+    public Task<Result<FileDiff>> PreviewWriteAsync(string path, string newText, CancellationToken ct) =>
+        Task.FromResult(Result<FileDiff>.Ok(new FileDiff(path, $"--- {path}\n+++ {path}\n+{newText}", 1, 0)));
+    public Task<Result> WriteAsync(string path, string text, CancellationToken ct) { File.WriteAllText(Abs(path), text); return Task.FromResult(Result.Ok()); }
+    public Task<Result<FileDiff>> PreviewEditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct) =>
+        Task.FromResult(Result<FileDiff>.Ok(new FileDiff(path, $"--- {path}\n+++ {path}\n-{oldText}\n+{newText}", 1, 1)));
+    public Task<Result<FileDiff>> EditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct)
+    {
+        File.WriteAllText(Abs(path), File.ReadAllText(Abs(path)).Replace(oldText, newText));
+        return PreviewEditAsync(path, oldText, newText, replaceAll, ct);
+    }
+    public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Ok([new GlobMatch("a.cs"), new GlobMatch("b.cs")]));
+    public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Ok([new GrepMatch("a.cs", 3, "  hit")]));
+}
+
+internal sealed class FakePolicy : ICommandPolicy
+{
+    public Func<string, CommandDecision> Decide { get; set; } = _ => CommandDecision.RequireApproval;
+    public CommandEvaluation Evaluate(string command) => new(Decide(command), "policy");
+}
+
+internal sealed class FakeShell : IShellRunner
+{
+    public List<string> Ran { get; } = [];
+    public Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct)
+    {
+        Ran.Add(request.Command);
+        return Task.FromResult(Result<ShellResult>.Ok(new ShellResult(0, "out:" + request.Command, false, false, TimeSpan.Zero)));
+    }
+}
+
+/// <summary>Port fake via DispatchProxy so tests do not depend on result types of methods they never call (contract still evolving).</summary>
+internal class PortProxy : System.Reflection.DispatchProxy
+{
+    public Func<string, object?[]?, object?> Handler { get; set; } = (n, _) => throw new NotSupportedException(n);
+
+    protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) => Handler(targetMethod!.Name, args);
+
+    public static T Create<T>(Func<string, object?[]?, object?> handler) where T : class
+    {
+        var p = Create<T, PortProxy>();
+        ((PortProxy)(object)p).Handler = handler;
+        return p;
+    }
+}
+
+internal static class FakeGit
+{
+    public static IGitService Create() => PortProxy.Create<IGitService>((name, args) => name switch
+    {
+        "IsRepositoryAsync" => Task.FromResult(true),
+        "StatusAsync" => Task.FromResult(Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("a.cs", "M")]))),
+        "DiffAsync" => Task.FromResult(Result<string>.Ok((bool)args![1]! ? "STAGED-DIFF" : "WORKTREE-DIFF")),
+        "CommitAsync" => Task.FromResult(Result<string>.Ok("abc123")),
+        "CreateBranchAsync" => Task.FromResult(Result.Ok()),
+        _ => throw new NotSupportedException(name),
+    });
+}
+
+internal sealed class FakeCheckpoints
+{
+    public int Created;
+    public ICheckpointService Create() => PortProxy.Create<ICheckpointService>((name, _) =>
+    {
+        if (name != "CreateAsync") throw new NotSupportedException(name);
+        Created++;
+        return Task.FromResult(Result<Checkpoint>.Ok(new Checkpoint("c", "l", DateTimeOffset.UtcNow)));
+    });
+}
+
+internal sealed class FakeNav : ICodeNavigation
+{
+    public Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string query, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<SymbolInfo>>.Ok([
+            new SymbolInfo("Foo", "Class", "Ns", "public class Foo", new SourceLocation("Foo.cs", 3, 14, 3, 17)),
+            new SymbolInfo("...", "truncated", "", "Output truncated: showing 1 of 5 results. Narrow the query.", null)]));
+    public Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef symbol, CancellationToken ct) =>
+        Task.FromResult(Result<SymbolInfo>.Fail("symbol.not_found", "No symbol"));
+    public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef symbol, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<ReferenceInfo>>.Ok([
+            new ReferenceInfo(new SourceLocation("A.cs", 5, 2, 5, 5), "  new Foo();"),
+            new ReferenceInfo(new SourceLocation("", 0, 0, 0, 0), "Output truncated: showing 1 of 9 results. Narrow the query.")]));
+    public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string path, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<OutlineNode>>.Ok([new OutlineNode("Foo", "Class", 3, [new OutlineNode("Bar", "Method", 5, [])])]));
+    public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef type, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<SymbolInfo>>.Ok([]));
+}
+
+internal sealed class FakeDiagnostics : IDiagnosticsService
+{
+    public Task<Result<IReadOnlyList<DiagnosticInfo>>> GetDiagnosticsAsync(string? path, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<DiagnosticInfo>>.Ok([
+            new DiagnosticInfo("CS0168", DiagnosticSeverityLevel.Warning, "unused", new SourceLocation("A.cs", 7, 9, 7, 10)),
+            new DiagnosticInfo("ASS-TRUNCATED", DiagnosticSeverityLevel.Info, "Output truncated: showing 1 of 400 results. Narrow the query.", null)]));
+}
+
+internal sealed class FakeRefactoring : IRefactoringService
+{
+    private static RefactoringPreview P(string id) => new(id, "Rename Foo to Baz", [new FileDiff("Foo.cs", "--- Foo.cs\n+++ Foo.cs\n-Foo\n+Baz", 1, 1)]);
+    public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p1")));
+    public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.unsupported", "contains return"));
+    public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p2")));
+    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p3")));
+    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p4")));
+    public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
+}
+
+internal sealed class FakeSyntax : ISyntaxEditor
+{
+    public Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string path, string memberName, string newMemberSource, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(new("s1", "replace", [new FileDiff(path, "SYNTAX-DIFF", 1, 1)])));
+    public Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string path, string typeName, string memberSource, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("syntax.type_not_found", "x"));
+    public Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string path, string typeName, string memberName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("syntax.type_not_found", "x"));
+    public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
+}
+
+/// <summary>Real Mediator container (AddApplication) over fake ports, plus AddAgentTools.</summary>
+internal sealed class ToolHost : IDisposable
+{
+    public TempDir Dir { get; } = new();
+    public FakePolicy Policy { get; } = new();
+    public FakeShell Shell { get; } = new();
+    public FakeCheckpoints Checkpoints { get; } = new();
+    public ServiceProvider Services { get; }
+
+    public ToolHost(Action<IServiceCollection>? configure = null)
+    {
+        var s = new ServiceCollection();
+        s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        s.AddSingleton<IFileSystem>(new FakeFileSystem(Dir.Path));
+        s.AddSingleton<ICommandPolicy>(Policy);
+        s.AddSingleton<IShellRunner>(Shell);
+        s.AddSingleton(FakeGit.Create());
+        s.AddSingleton(Checkpoints.Create());
+        s.AddSingleton<ICodeNavigation, FakeNav>();
+        s.AddSingleton<IDiagnosticsService, FakeDiagnostics>();
+        s.AddSingleton<IRefactoringService, FakeRefactoring>();
+        s.AddSingleton<ISyntaxEditor, FakeSyntax>();
+        s.AddSingleton<ISessionStore>(new MemorySessionStore());
+        s.AddSingleton<IProjectMemory, NullProjectMemory>();
+        s.AddApplication();
+        s.AddAgentTools();
+        configure?.Invoke(s);
+        Services = s.BuildServiceProvider();
+    }
+
+    public IReadOnlyList<AITool> Tools => Services.GetServices<AITool>().ToList();
+
+    public async Task<string> Call(string name, params (string Key, object? Value)[] args)
+    {
+        var tool = Tools.Single(t => t.Name == name);
+        var a = new AIFunctionArguments();
+        foreach (var (k, v) in args) a[k] = v;
+        var r = await ((AIFunction)tool).InvokeAsync(a);
+        return r?.ToString() ?? "";
+    }
+
+    public void Dispose() { Services.Dispose(); Dir.Dispose(); }
+}
+
+internal sealed class NullProjectMemory : IProjectMemory { public Task<string?> LoadAsync(CancellationToken ct) => Task.FromResult<string?>(null); }

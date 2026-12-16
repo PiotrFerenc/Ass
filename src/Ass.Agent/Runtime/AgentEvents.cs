@@ -1,0 +1,47 @@
+using Ass.Domain.Common;
+
+namespace Ass.Agent.Runtime;
+
+/// <summary>UI-agnostic events of one turn.</summary>
+public abstract record AgentEvent;
+public sealed record TextDelta(string Text) : AgentEvent;
+public sealed record ToolCallStarted(string CallId, string ToolName, IReadOnlyDictionary<string, object?>? Arguments) : AgentEvent;
+public sealed record ToolCallCompleted(string CallId, string ToolName, string? Result, bool IsError) : AgentEvent;
+public sealed record TodoItemInfo(int Id, string Title, bool IsComplete);
+public sealed record TodoUpdated(IReadOnlyList<TodoItemInfo> Items) : AgentEvent;
+public sealed record ModeChanged(string Mode) : AgentEvent;
+public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
+public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
+public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens) : AgentEvent;
+public sealed record TurnError(Error Error) : AgentEvent;
+
+public sealed record ToolApprovalRequest(string RequestId, string ToolName, IReadOnlyDictionary<string, object?>? Arguments, string? DiffText);
+
+public enum ApprovalDecision
+{
+    Reject,
+    Approve,
+    /// <summary>Approve and add a standing rule for this tool name for the rest of the session.</summary>
+    AlwaysApproveTool,
+    /// <summary>Approve and add a standing rule for this tool name with exactly these arguments.</summary>
+    AlwaysApproveToolWithArguments,
+}
+
+/// <summary>UI abstraction asked once per approval request (FR-A2/A3).</summary>
+public interface IApprovalHandler
+{
+    ValueTask<ApprovalDecision> DecideAsync(ToolApprovalRequest request, CancellationToken ct);
+}
+
+/// <summary>Optional: computes a diff text to show in approval prompts (filled in by the tool layer).</summary>
+public interface IApprovalPreviewProvider
+{
+    Task<string?> GetDiffAsync(string toolName, IReadOnlyDictionary<string, object?>? arguments, CancellationToken ct);
+}
+
+/// <summary>Turn lifecycle hooks, e.g. reset the Roslyn workspace (AR-3: new workspace per call/turn).</summary>
+public interface IAgentTurnHooks
+{
+    ValueTask BeginTurnAsync(CancellationToken ct);
+    ValueTask EndTurnAsync(CancellationToken ct);
+}

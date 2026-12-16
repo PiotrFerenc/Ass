@@ -1,0 +1,112 @@
+using Ass.Application.Abstractions;
+using Ass.Application.Models;
+using Ass.Domain.Common;
+
+namespace Ass.Application.Tests;
+
+internal sealed class FakeFileSystem : IFileSystem
+{
+    public List<string> Calls { get; } = [];
+    public Error? Fail { get; set; }
+    public bool Throw { get; set; }
+    private Result<T> R<T>(string call, T value) { if (Throw) throw new InvalidOperationException("secret detail"); Calls.Add(call); return Fail is null ? Result<T>.Ok(value) : Result<T>.Fail(Fail); }
+    private static readonly FileDiff Diff = new("a.cs", "@@", 1, 0);
+    public Task<Result<FileContent>> ReadAsync(string path, int? o, int? m, CancellationToken ct) { ct.ThrowIfCancellationRequested(); return Task.FromResult(R("read:" + path, new FileContent(path, "x", 1, false))); }
+    public Task<Result<FileDiff>> PreviewWriteAsync(string path, string t, CancellationToken ct) => Task.FromResult(R("previewwrite", Diff));
+    public Task<Result> WriteAsync(string path, string t, CancellationToken ct) { Calls.Add("write"); return Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail)); }
+    public Task<Result<FileDiff>> PreviewEditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("previewedit", Diff));
+    public Task<Result<FileDiff>> EditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("edit", Diff));
+    public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<GlobMatch>>("glob", [new GlobMatch("a.cs")]));
+    public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions o, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<GrepMatch>>("grep", [new GrepMatch("a.cs", 1, "t")]));
+}
+
+internal sealed class FakePolicy(CommandDecision decision = CommandDecision.Allow) : ICommandPolicy
+{
+    public CommandEvaluation Evaluate(string command) => new(decision, decision == CommandDecision.Deny ? "nope" : null);
+}
+
+internal sealed class FakeShell : IShellRunner
+{
+    public int Runs { get; private set; }
+    public Task<Result<ShellResult>> RunAsync(ShellRequest r, CancellationToken ct)
+    { Runs++; return Task.FromResult(Result<ShellResult>.Ok(new ShellResult(0, "out", false, false, TimeSpan.Zero))); }
+}
+
+internal sealed class FakeGit : IGitService
+{
+    public Error? Fail { get; set; }
+    private Task<Result<T>> R<T>(T v) => Task.FromResult(Fail is null ? Result<T>.Ok(v) : Result<T>.Fail(Fail));
+    public Task<bool> IsRepositoryAsync(CancellationToken ct) => Task.FromResult(true);
+    public Task<Result<GitInitResult>> InitAsync(CancellationToken ct) => R(new GitInitResult(false, "abc123", ["secret.env"]));
+    public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => R(new GitStatus("main", []));
+    public Task<Result<string>> DiffAsync(string? p, bool s, CancellationToken ct) => R("diff");
+    public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => R("abc123");
+    public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail));
+}
+
+internal sealed class FakeCheckpoints : ICheckpointService
+{
+    public int Created { get; private set; }
+    public bool Fail { get; set; }
+    public bool Throw { get; set; }
+    public Task<Result<Checkpoint>> CreateAsync(string label, CancellationToken ct)
+    {
+        Created++;
+        if (Throw) throw new InvalidOperationException("boom");
+        return Task.FromResult(Fail ? Result<Checkpoint>.Fail("git.no_repo", "no repo") : Result<Checkpoint>.Ok(new Checkpoint("c1", label, DateTimeOffset.UnixEpoch)));
+    }
+    public Task<Result<IReadOnlyList<Checkpoint>>> ListAsync(CancellationToken ct) => Task.FromResult(Result<IReadOnlyList<Checkpoint>>.Ok([new Checkpoint("c1", "l", DateTimeOffset.UnixEpoch)]));
+    public Task<Result<RestoreReport>> RestoreAsync(string id, CancellationToken ct) => Task.FromResult(Fail ? Result<RestoreReport>.Fail("checkpoint.not_found", "x") : Result<RestoreReport>.Ok(new RestoreReport(1, 0, [])));
+}
+
+internal sealed class FakeNav : ICodeNavigation
+{
+    public Error? Fail { get; set; }
+    private Task<Result<T>> R<T>(T v) => Task.FromResult(Fail is null ? Result<T>.Ok(v) : Result<T>.Fail(Fail));
+    private static readonly SymbolInfo Sym = new("A", "Class", "N", null, null);
+    public Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string q, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);
+    public Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef s, CancellationToken ct) => R(Sym);
+    public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef s, CancellationToken ct) => R<IReadOnlyList<ReferenceInfo>>([]);
+    public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string p, CancellationToken ct) => R<IReadOnlyList<OutlineNode>>([]);
+    public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef t, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);
+}
+
+internal sealed class FakeDiagnostics : IDiagnosticsService
+{
+    public Error? Fail { get; set; }
+    public Task<Result<IReadOnlyList<DiagnosticInfo>>> GetDiagnosticsAsync(string? p, CancellationToken ct) =>
+        Task.FromResult(Fail is null ? Result<IReadOnlyList<DiagnosticInfo>>.Ok([new DiagnosticInfo("CS0", DiagnosticSeverityLevel.Error, "m", null)]) : Result<IReadOnlyList<DiagnosticInfo>>.Fail(Fail));
+}
+
+internal sealed class FakeRefactoring : IRefactoringService
+{
+    public Error? Fail { get; set; }
+    private Task<Result<RefactoringPreview>> P() => Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("p1", "d", [])) : Result<RefactoringPreview>.Fail(Fail));
+    public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef s, string n, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string p, int a, int b, string m, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef m, string s, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string p, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string p, string d, int l, CancellationToken ct) => P();
+    public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
+        Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
+}
+
+internal sealed class FakeSyntaxEditor : ISyntaxEditor
+{
+    public Error? Fail { get; set; }
+    private Task<Result<RefactoringPreview>> P() => Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("p2", "d", [])) : Result<RefactoringPreview>.Fail(Fail));
+    public Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string p, string m, string s, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string p, string t, string s, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string p, string t, string m, CancellationToken ct) => P();
+    public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
+        Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
+}
+
+internal sealed class FakeMemory(string? text) : IProjectMemory { public Task<string?> LoadAsync(CancellationToken ct) => Task.FromResult(text); }
+
+internal sealed class FakeSessions : ISessionStore
+{
+    public Task SaveAsync(SessionMeta m, string s, CancellationToken ct) => Task.CompletedTask;
+    public Task<(SessionMeta Meta, string Serialized)?> LoadAsync(string id, CancellationToken ct) => Task.FromResult<(SessionMeta, string)?>(null);
+    public Task<IReadOnlyList<SessionMeta>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<SessionMeta>>([new SessionMeta("s1", DateTimeOffset.UnixEpoch, "p", "m", "h", null)]);
+}

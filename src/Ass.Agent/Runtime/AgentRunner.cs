@@ -1,0 +1,198 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using Ass.Application.Abstractions;
+using Ass.Application.Models;
+using Ass.Domain.Common;
+using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
+
+namespace Ass.Agent.Runtime;
+
+public sealed class AgentSessionHandle
+{
+    internal AgentSessionHandle(string id, AgentSession session, string? title) { Id = id; Session = session; Title = title; }
+    public string Id { get; }
+    public string? Title { get; internal set; }
+    internal AgentSession Session { get; }
+}
+
+public abstract record SessionOpenOutcome;
+public sealed record SessionOpened(AgentSessionHandle Handle) : SessionOpenOutcome;
+public sealed record SessionNotFound(string Id) : SessionOpenOutcome;
+/// <summary>Stored session was created with a different provider/model/config; UI should offer a new session (FR-S2).</summary>
+public sealed record SessionIncompatible(SessionMeta Stored, string CurrentProvider, string CurrentModel, string CurrentConfigHash, string Reason) : SessionOpenOutcome;
+public sealed record SessionCorrupt(string Id, string Reason) : SessionOpenOutcome;
+
+public interface IAgentRunner
+{
+    string ConfigHash { get; }
+    Task<AgentSessionHandle> NewSessionAsync(CancellationToken ct);
+    Task<SessionOpenOutcome> ResumeSessionAsync(string sessionId, CancellationToken ct);
+    /// <summary>Runs one user turn including the approval loop; the session is persisted at the end.</summary>
+    IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct);
+}
+
+internal sealed class AgentRunner(
+    AIAgent agent,
+    string provider,
+    string model,
+    string configHash,
+    ISessionStore store,
+    IApprovalHandler approvals,
+    IAgentTurnHooks hooks,
+    IApprovalPreviewProvider? previews = null,
+    TimeProvider? clock = null,
+    Tools.IApprovalAutoResolver? autoResolver = null) : IAgentRunner
+{
+    private static readonly HashSet<string> TodoTools = new(StringComparer.Ordinal) { "todos_add", "todos_complete", "todos_remove" };
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    public string ConfigHash => configHash;
+
+    public async Task<AgentSessionHandle> NewSessionAsync(CancellationToken ct) =>
+        new(Guid.NewGuid().ToString("N"), await agent.CreateSessionAsync(ct).ConfigureAwait(false), null);
+
+    public async Task<SessionOpenOutcome> ResumeSessionAsync(string sessionId, CancellationToken ct)
+    {
+        var loaded = await store.LoadAsync(sessionId, ct).ConfigureAwait(false);
+        if (loaded is null) return new SessionNotFound(sessionId);
+        var (meta, serialized) = loaded.Value;
+        if (!string.Equals(meta.Provider, provider, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(meta.Model, model, StringComparison.Ordinal) ||
+            !string.Equals(meta.ConfigHash, configHash, StringComparison.Ordinal))
+            return new SessionIncompatible(meta, provider, model, configHash, "Session was created with a different provider, model or agent configuration.");
+        try
+        {
+            using var doc = JsonDocument.Parse(serialized);
+            var session = await agent.DeserializeSessionAsync(doc.RootElement.Clone(), null, ct).ConfigureAwait(false);
+            return new SessionOpened(new AgentSessionHandle(meta.Id, session, meta.Title));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            return new SessionCorrupt(sessionId, ex.Message);
+        }
+    }
+
+    public IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct)
+    {
+        var channel = Channel.CreateUnbounded<AgentEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        _ = PumpAsync(session, input, channel.Writer, ct);
+        return channel.Reader.ReadAllAsync(CancellationToken.None);
+    }
+
+    private async Task PumpAsync(AgentSessionHandle handle, string input, ChannelWriter<AgentEvent> writer, CancellationToken ct)
+    {
+        var cancelled = false;
+        long? inTok = null, outTok = null;
+        try
+        {
+            await hooks.BeginTurnAsync(ct).ConfigureAwait(false);
+            handle.Title ??= input.Length <= 60 ? input : input[..60];
+            var names = new Dictionary<string, string>();
+            var messages = new List<ChatMessage> { new(ChatRole.User, input) };
+
+            while (true)
+            {
+                var pending = new List<ToolApprovalRequestContent>();
+                await foreach (var update in agent.RunStreamingAsync(messages, handle.Session, null, ct).ConfigureAwait(false))
+                {
+                    foreach (var content in update.Contents)
+                    {
+                        switch (content)
+                        {
+                            case TextContent { Text.Length: > 0 } t:
+                                await writer.WriteAsync(new TextDelta(t.Text), CancellationToken.None).ConfigureAwait(false);
+                                break;
+                            case ToolApprovalRequestContent req:
+                                pending.Add(req);
+                                break;
+                            case FunctionCallContent call:
+                                names[call.CallId] = call.Name;
+                                await writer.WriteAsync(new ToolCallStarted(call.CallId, call.Name, call.Arguments as IReadOnlyDictionary<string, object?>
+                                    ?? call.Arguments?.ToDictionary(k => k.Key, k => k.Value)), CancellationToken.None).ConfigureAwait(false);
+                                break;
+                            case FunctionResultContent res:
+                                var name = names.GetValueOrDefault(res.CallId, "?");
+                                await writer.WriteAsync(new ToolCallCompleted(res.CallId, name, res.Result?.ToString(), res.Exception is not null), CancellationToken.None).ConfigureAwait(false);
+                                await EmitStateEventsAsync(name, handle, writer, ct).ConfigureAwait(false);
+                                break;
+                            case UsageContent u:
+                                inTok = (inTok ?? 0) + (u.Details.InputTokenCount ?? 0);
+                                outTok = (outTok ?? 0) + (u.Details.OutputTokenCount ?? 0);
+                                break;
+                        }
+                    }
+                }
+
+                if (pending.Count == 0) break;
+
+                var responses = new List<AIContent>();
+                foreach (var req in pending)
+                {
+                    var (toolName, args) = Describe(req);
+                    if (autoResolver?.ShouldSkipPrompt(toolName, args) == true)
+                    {
+                        // Per-call dynamic approval (e.g. allow-listed shell command): approve silently, no prompt event.
+                        responses.Add(req.CreateResponse(true));
+                        continue;
+                    }
+                    var diff = previews is null ? null : await previews.GetDiffAsync(toolName, args, ct).ConfigureAwait(false);
+                    var request = new ToolApprovalRequest(req.RequestId, toolName, args, diff);
+                    await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
+                    var decision = await approvals.DecideAsync(request, ct).ConfigureAwait(false);
+                    await writer.WriteAsync(new ApprovalResolved(req.RequestId, toolName, decision), CancellationToken.None).ConfigureAwait(false);
+                    responses.Add(decision switch
+                    {
+                        ApprovalDecision.Approve => req.CreateResponse(true),
+                        ApprovalDecision.AlwaysApproveTool => req.CreateAlwaysApproveToolResponse(),
+                        ApprovalDecision.AlwaysApproveToolWithArguments => req.CreateAlwaysApproveToolWithArgumentsResponse(),
+                        _ => req.CreateResponse(false, "Rejected by the user."),
+                    });
+                }
+                messages = [new ChatMessage(ChatRole.User, responses)];
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            cancelled = true;
+        }
+        catch (Exception ex)
+        {
+            await writer.WriteAsync(new TurnError(Error.Of("agent.turn_failed", ex.Message)), CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { await PersistAsync(handle).ConfigureAwait(false); }
+            catch (Exception ex) { await writer.WriteAsync(new TurnError(Error.Of("session.persist_failed", ex.Message)), CancellationToken.None).ConfigureAwait(false); }
+            try { await hooks.EndTurnAsync(CancellationToken.None).ConfigureAwait(false); } catch { /* hook failure must not break the stream */ }
+            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok), CancellationToken.None).ConfigureAwait(false);
+            writer.TryComplete();
+        }
+    }
+
+    private async Task EmitStateEventsAsync(string toolName, AgentSessionHandle handle, ChannelWriter<AgentEvent> writer, CancellationToken ct)
+    {
+        if (TodoTools.Contains(toolName) && agent.GetService<TodoProvider>() is { } todos)
+        {
+            var items = await todos.GetAllTodosAsync(handle.Session, ct).ConfigureAwait(false);
+            await writer.WriteAsync(new TodoUpdated(items.Select(i => new TodoItemInfo(i.Id, i.Title, i.IsComplete)).ToList()), CancellationToken.None).ConfigureAwait(false);
+        }
+        else if (toolName == "mode_set" && agent.GetService<AgentModeProvider>() is { } modes)
+        {
+            await writer.WriteAsync(new ModeChanged(await modes.GetModeAsync(handle.Session, ct).ConfigureAwait(false)), CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private static (string Name, IReadOnlyDictionary<string, object?>? Args) Describe(ToolApprovalRequestContent req)
+    {
+        var call = req.ToolCall as FunctionCallContent;
+        return (call?.Name ?? req.ToolCall.GetType().Name, call?.Arguments is null ? null : call.Arguments.ToDictionary(k => k.Key, k => k.Value));
+    }
+
+    private async Task PersistAsync(AgentSessionHandle handle)
+    {
+        var json = await agent.SerializeSessionAsync(handle.Session, null, CancellationToken.None).ConfigureAwait(false);
+        var meta = new SessionMeta(handle.Id, _clock.GetUtcNow(), provider, model, configHash, handle.Title);
+        await store.SaveAsync(meta, json.GetRawText(), CancellationToken.None).ConfigureAwait(false);
+    }
+}

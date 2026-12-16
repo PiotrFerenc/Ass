@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ass.Application\Ass.Application.csproj" />
+    <ProjectReference Include="..\Ass.Infrastructure.Roslyn\Ass.Infrastructure.Roslyn.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ass.Infrastructure.Refactoring.Tests" />
+  </ItemGroup>
+
+</Project>

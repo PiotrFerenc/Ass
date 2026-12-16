@@ -1,0 +1,107 @@
+using Ass.Application.Models;
+using Ass.Domain.Common;
+
+namespace Ass.Application.Abstractions;
+
+/// <summary>Root of the user's solution. All file access is confined under it (SEC-1).</summary>
+public interface IWorkspaceRoot
+{
+    string RootPath { get; }
+    /// <summary>Resolves a relative/absolute path, canonicalising symlinks and '..'. Fails with "path.outside_root".</summary>
+    Result<string> Resolve(string path);
+    string ToRelative(string absolutePath);
+}
+
+public interface IFileSystem
+{
+    Task<Result<FileContent>> ReadAsync(string path, int? offsetLine, int? maxLines, CancellationToken ct);
+    /// <summary>Computes diff for creating/overwriting a file without writing (for approval prompts).</summary>
+    Task<Result<FileDiff>> PreviewWriteAsync(string path, string newText, CancellationToken ct);
+    Task<Result> WriteAsync(string path, string text, CancellationToken ct);
+    /// <summary>Exact single-occurrence replacement unless replaceAll.</summary>
+    Task<Result<FileDiff>> PreviewEditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct);
+    Task<Result<FileDiff>> EditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct);
+    Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct);   // respects .gitignore
+    Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct);
+}
+
+public interface ICommandPolicy { CommandEvaluation Evaluate(string command); }
+
+public interface IShellRunner { Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct); }
+
+public interface IGitService
+{
+    Task<bool> IsRepositoryAsync(CancellationToken ct);
+    Task<Result<GitInitResult>> InitAsync(CancellationToken ct);                 // git init + baseline commit
+    Task<Result<GitStatus>> StatusAsync(CancellationToken ct);
+    Task<Result<string>> DiffAsync(string? path, bool staged, CancellationToken ct);
+    Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct);
+    Task<Result> CreateBranchAsync(string name, CancellationToken ct);
+}
+
+public interface ICheckpointService
+{
+    Task<Result<Checkpoint>> CreateAsync(string label, CancellationToken ct);   // hidden ref, does not touch the user's branch
+    Task<Result<IReadOnlyList<Checkpoint>>> ListAsync(CancellationToken ct);
+    Task<Result<RestoreReport>> RestoreAsync(string checkpointId, CancellationToken ct);       // used by /undo
+}
+
+public interface ICodeNavigation
+{
+    Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string query, CancellationToken ct);
+    Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef symbol, CancellationToken ct);
+    Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef symbol, CancellationToken ct);
+    Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string path, CancellationToken ct);
+    Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef type, CancellationToken ct);
+}
+
+public interface IDiagnosticsService
+{
+    /// <summary>Path = file, project (.csproj) or null for the entire solution.</summary>
+    Task<Result<IReadOnlyList<DiagnosticInfo>>> GetDiagnosticsAsync(string? path, CancellationToken ct);
+}
+
+/// <summary>Two-step refactorings (FR-R5): Preview* computes and stores changes (in-memory, per turn), Apply writes them.</summary>
+public interface IRefactoringService
+{
+    Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct);
+    /// <summary>Rejects with "refactoring.stale" when files changed after the preview.</summary>
+    Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
+}
+
+/// <summary>Syntax-tree based edits (FR-R4) that preserve formatting. Same preview/apply contract.</summary>
+public interface ISyntaxEditor
+{
+    Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string path, string memberName, string newMemberSource, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string path, string typeName, string memberSource, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string path, string typeName, string memberName, CancellationToken ct);
+    Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
+}
+
+public interface ISettingsProvider
+{
+    Task<AssSettings> LoadAsync(CancellationToken ct);
+    /// <summary>Persists a project-level flag, e.g. OfferGitInit=false. Never writes secrets to project file.</summary>
+    Task SaveProjectSettingAsync(string key, object? value, CancellationToken ct);
+    Task SaveUserSettingAsync(string key, object? value, CancellationToken ct);
+}
+
+public interface ISessionStore
+{
+    Task SaveAsync(SessionMeta meta, string serializedSession, CancellationToken ct);
+    Task<(SessionMeta Meta, string Serialized)?> LoadAsync(string id, CancellationToken ct);
+    Task<IReadOnlyList<SessionMeta>> ListAsync(CancellationToken ct);
+}
+
+/// <summary>Project memory file (CLAUDE.md-style) and trust store for skill sets.</summary>
+public interface IProjectMemory { Task<string?> LoadAsync(CancellationToken ct); }
+public interface ISkillTrustStore
+{
+    /// <summary>Key is "<dir>#<contentHash>"; changed content => untrusted.</summary>
+    Task<bool> IsTrustedAsync(string key, CancellationToken ct);
+    Task TrustAsync(string key, CancellationToken ct);
+}

@@ -1,0 +1,190 @@
+using System.Text.RegularExpressions;
+using Ass.Application.Abstractions;
+using Ass.Application.Models;
+
+namespace Ass.Infrastructure.Environment;
+
+/// <summary>
+/// SEC-2. Deny wins over allow; unknown commands require approval. Compound command lines are split into segments
+/// and EVERY segment (and every substitution) must be allowed; chaining, substitution, redirections and subshells
+/// can never be auto-allowed. This is a guard-rail: the approval prompt remains the real boundary.
+/// </summary>
+internal sealed class CommandPolicy : ICommandPolicy
+{
+    private const int MaxDepth = 5;
+
+    public static readonly IReadOnlyList<string> DefaultAllowed =
+    [
+        "dotnet build", "dotnet test", "dotnet --version", "dotnet --info", "dotnet list",
+        "git status", "git diff", "git log", "git show", "ls", "pwd",
+    ];
+
+    private static readonly HashSet<string> AlwaysDeniedCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sudo", "su", "doas", "pkexec", "shutdown", "reboot", "halt", "poweroff", "init", "mkfs", "fdisk", "parted", "wipefs",
+        "format", "diskpart", "shred",
+    };
+
+    private static readonly HashSet<string> ShellWrappers = new(StringComparer.OrdinalIgnoreCase)
+        { "bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "pwsh", "powershell", "cmd", "cmd.exe", "powershell.exe" };
+
+    private static readonly HashSet<string> Downloaders = new(StringComparer.OrdinalIgnoreCase) { "curl", "wget", "iwr", "invoke-webrequest", "fetch" };
+
+    private static readonly Regex ForkBomb = new(@":\s*\(\s*\)\s*\{", RegexOptions.Compiled);
+    private static readonly Regex DiskWrite = new(@"(>|of=)\s*/dev/(sd|hd|nvme|vd|disk)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private readonly string[] _allowed;
+    private readonly string[] _denied;
+
+    public CommandPolicy(AssSettings settings, bool useBuiltInAllowList = true)
+    {
+        _allowed = [.. (useBuiltInAllowList ? DefaultAllowed : []), .. settings.AllowedCommands.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize)];
+        _denied = [.. settings.DeniedCommands.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize)];
+    }
+
+    private static string Normalize(string s) => Regex.Replace(s.Trim(), @"\s+", " ");
+
+    public CommandEvaluation Evaluate(string command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return new(CommandDecision.Deny, "Empty command.");
+        if (command.Contains('\0')) return new(CommandDecision.Deny, "Command contains a NUL character.");
+        return Evaluate(command, 0);
+    }
+
+    private CommandEvaluation Evaluate(string command, int depth)
+    {
+        if (depth > MaxDepth) return new(CommandDecision.Deny, "Command nesting is too deep.");
+        if (ForkBomb.IsMatch(command)) return new(CommandDecision.Deny, "Fork bomb pattern.");
+        if (DiskWrite.IsMatch(command)) return new(CommandDecision.Deny, "Writes to a raw disk device.");
+
+        var parsed = ShellCommandParser.Parse(command);
+        if (parsed.Segments.Count == 0 && parsed.Substitutions.Count == 0) return new(CommandDecision.RequireApproval, "No command found.");
+
+        if (parsed.Segments.Any(sg => ShellWrappers.Contains(BaseName(sg.Tokens[0])))
+            && parsed.Substitutions.Any(sub => Regex.IsMatch(sub, @"\b(curl|wget)\b", RegexOptions.IgnoreCase)))
+            return new(CommandDecision.Deny, "Shell executes downloaded content.");
+
+        // 1. Deny pass over everything (segments, wrapped shell strings, substitutions).
+        CommandSegment? previous = null;
+        foreach (var seg in parsed.Segments)
+        {
+            var deny = DenyReason(seg, previous, depth);
+            if (deny is not null) return new(CommandDecision.Deny, deny);
+            previous = seg;
+        }
+        foreach (var sub in parsed.Substitutions)
+        {
+            var inner = Evaluate(sub, depth + 1);
+            if (inner.Decision == CommandDecision.Deny) return inner;
+        }
+
+        // 2. Allow only if nothing exotic is present and every segment matches an allow pattern.
+        if (parsed.HasUnsafeConstruct) return new(CommandDecision.RequireApproval, "Contains redirections, subshells or unbalanced quoting.");
+        if (parsed.HasSubstitution) return new(CommandDecision.RequireApproval, "Contains command substitution.");
+        foreach (var seg in parsed.Segments)
+        {
+            if (!IsAllowed(seg)) return new(CommandDecision.RequireApproval, $"'{Truncate(seg.Text)}' is not on the allow list.");
+        }
+        return new(CommandDecision.Allow);
+    }
+
+    private string? DenyReason(CommandSegment seg, CommandSegment? previous, int depth)
+    {
+        var first = seg.Tokens[0];
+        var name = BaseName(first);
+        var texts = new[] { seg.Text, name + (seg.Tokens.Count > 1 ? " " + string.Join(' ', seg.Tokens.Skip(1)) : string.Empty) };
+
+        foreach (var pattern in _denied)
+            foreach (var t in texts)
+                if (Matches(pattern, t, ignoreCase: true)) return $"Matches deny pattern '{pattern}'.";
+
+        var bare = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+        if (AlwaysDeniedCommands.Contains(bare) || bare.StartsWith("mkfs.", StringComparison.OrdinalIgnoreCase))
+            return $"'{bare}' is blocked by the built-in deny list.";
+        if (bare.Equals("rm", StringComparison.OrdinalIgnoreCase) && IsDangerousRm(seg.Tokens)) return "Recursive removal of a system or home directory.";
+        if (bare.Equals("dd", StringComparison.OrdinalIgnoreCase) && seg.Tokens.Any(t => t.StartsWith("of=/dev/"))) return "dd to a device.";
+        if ((bare.Equals("chmod", StringComparison.OrdinalIgnoreCase) || bare.Equals("chown", StringComparison.OrdinalIgnoreCase))
+            && seg.Tokens.Any(t => t is "-R" or "-r" or "--recursive") && seg.Tokens.Any(t => t is "/" or "/*" or "~"))
+            return "Recursive permission change on a system directory.";
+        if (bare.Equals("del", StringComparison.OrdinalIgnoreCase) && seg.Tokens.Any(t => t.Equals("/s", StringComparison.OrdinalIgnoreCase)) && seg.Tokens.Any(IsWindowsRoot))
+            return "Recursive deletion of a drive root.";
+        if (bare.Equals("remove-item", StringComparison.OrdinalIgnoreCase) && seg.Tokens.Any(t => t.StartsWith("-r", StringComparison.OrdinalIgnoreCase)) && seg.Tokens.Any(IsWindowsRoot))
+            return "Recursive deletion of a drive root.";
+
+        // curl ... | sh  /  wget -O- | bash
+        if (previous is not null && seg.PrecededBy == "|" && ShellWrappers.Contains(bare) && Downloaders.Contains(BaseName(previous.Tokens[0])))
+            return "Piping a download into a shell.";
+
+        // bash -c "<inner>" / eval "<inner>": evaluate the wrapped command.
+        if (ShellWrappers.Contains(bare))
+        {
+            var inner = ExtractWrapped(seg.Tokens, bare);
+            if (inner is not null)
+            {
+                if (Regex.IsMatch(inner, @"\b(curl|wget)\b", RegexOptions.IgnoreCase)) return "Shell executes downloaded content.";
+                var e = Evaluate(inner, depth + 1);
+                if (e.Decision == CommandDecision.Deny) return e.Reason;
+            }
+        }
+        return null;
+    }
+
+    private static string? ExtractWrapped(List<string> tokens, string name)
+    {
+        if (name.Equals("eval", StringComparison.OrdinalIgnoreCase)) return string.Join(' ', tokens.Skip(1));
+        for (var i = 1; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.StartsWith('-') && !t.StartsWith("--") && (t.Contains('c') || t.Equals("-Command", StringComparison.OrdinalIgnoreCase)) && i + 1 < tokens.Count)
+                return string.Join(' ', tokens.Skip(i + 1));
+            if (t.Equals("-Command", StringComparison.OrdinalIgnoreCase) || t.Equals("/c", StringComparison.OrdinalIgnoreCase) || t.Equals("/k", StringComparison.OrdinalIgnoreCase))
+                return string.Join(' ', tokens.Skip(i + 1));
+        }
+        return null;
+    }
+
+    private static bool IsWindowsRoot(string t) => Regex.IsMatch(t, @"^[A-Za-z]:[\\/]?\*?$");
+
+    private static bool IsDangerousRm(List<string> tokens)
+    {
+        var recursive = tokens.Skip(1).Any(t => t is "--recursive" || (t.StartsWith('-') && !t.StartsWith("--") && (t.Contains('r') || t.Contains('R'))));
+        if (!recursive) return false;
+        foreach (var t in tokens.Skip(1).Where(t => !t.StartsWith('-') || t == "-"))
+        {
+            var p = t.TrimEnd('/');
+            if (t is "/" or "/*" or "~" or "~/" or "~/*" or "*" or ".." or "../*" or "$HOME" or "${HOME}" or "$SUBST") return true;
+            if (t.StartsWith('/') && t.Count(c => c == '/') <= 1 + (t.EndsWith("/*") ? 1 : 0) && p.Length >= 0 && !t.StartsWith("/tmp/")) return true;
+            if (t.StartsWith("~/") && t.Count(c => c == '/') == 1) return true;
+        }
+        return false;
+    }
+
+    private bool IsAllowed(CommandSegment seg)
+    {
+        var first = seg.Tokens[0];
+        // Never auto-allow commands whose name is computed or addressed by path/expansion.
+        if (first.IndexOfAny(['$', '*', '?', '[', '{', '~', '=', '\\', '/']) >= 0) return false;
+        if (seg.Tokens.Any(t => t.Contains("$SUBST"))) return false;
+        var text = seg.Text;
+        foreach (var p in _allowed) if (Matches(p, text, ignoreCase: false)) return true;
+        return false;
+    }
+
+    private static string BaseName(string token)
+    {
+        var t = token.TrimStart('\\');
+        var idx = t.LastIndexOfAny(['/', '\\']);
+        return idx >= 0 ? t[(idx + 1)..] : t;
+    }
+
+    internal static bool Matches(string pattern, string text, bool ignoreCase)
+    {
+        var cmp = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!pattern.Contains('*'))
+            return text.Equals(pattern, cmp) || text.StartsWith(pattern + " ", cmp);
+        var rx = "^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$";
+        return Regex.IsMatch(text, rx, (ignoreCase ? RegexOptions.IgnoreCase : 0) | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+    }
+
+    private static string Truncate(string s) => s.Length <= 80 ? s : s[..80] + "...";
+}

@@ -1,0 +1,26 @@
+using Ass.Application.Abstractions;
+using Ass.Infrastructure.Roslyn.Diagnostics;
+using Ass.Infrastructure.Roslyn.Navigation;
+using Ass.Infrastructure.Roslyn.Workspace;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Ass.Infrastructure.Roslyn;
+
+public static class RoslynServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers workspace service, code navigation and diagnostics. Requires <see cref="IWorkspaceRoot"/> to be registered.
+    /// The workspace service is a singleton (so Prefetch can run at startup); per-turn lifetime is driven by BeginTurn (AR-3a).
+    /// </summary>
+    public static IServiceCollection AddRoslynInfrastructure(this IServiceCollection services)
+    {
+        services.TryAddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.TryAddSingleton<IWorkspaceService, RoslynWorkspaceService>();
+        services.TryAddSingleton<ICodeNavigation, RoslynCodeNavigation>();
+        services.TryAddSingleton<IDiagnosticsService, RoslynDiagnosticsService>();
+        return services;
+    }
+}
