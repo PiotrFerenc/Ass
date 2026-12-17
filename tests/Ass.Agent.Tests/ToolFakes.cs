@@ -166,6 +166,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<IDiagnosticsService, FakeDiagnostics>();
         s.AddSingleton<IRefactoringService, FakeRefactoring>();
         s.AddSingleton<ISyntaxEditor, FakeSyntax>();
+        s.AddSingleton<IProjectService, FakeProjectService>();
         s.AddSingleton<ISessionStore>(new MemorySessionStore());
         s.AddSingleton<IProjectMemory, NullProjectMemory>();
         s.AddSingleton<ISettingsProvider, StaticSettingsProvider>();

@@ -15,6 +15,7 @@ public static class EnvironmentInfrastructureExtensions
         services.TryAddSingleton<IWorkspaceRoot>(sp => sp.GetRequiredService<WorkspaceRoot>());
         services.TryAddSingleton<IFileSystem, FileSystemService>();
         services.TryAddSingleton<IShellRunner, ShellRunner>();
+        services.TryAddSingleton<IProjectService, ProjectService>();
         services.TryAddSingleton<ICommandPolicy>(sp =>
         {
             // Settings are loaded once; the policy is rebuilt only on process restart.
