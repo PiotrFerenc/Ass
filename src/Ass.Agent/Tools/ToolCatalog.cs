@@ -15,7 +15,7 @@ using Microsoft.Extensions.AI;
 namespace Ass.Agent.Tools;
 
 /// <summary>Names of agent-facing tools (stable API towards the model).</summary>
-public static class ToolNames
+public static partial class ToolNames
 {
     public const string ReadFile = "read_file", WriteFile = "write_file", EditFile = "edit_file", Glob = "glob", Grep = "grep", RunShell = "run_shell";
     public const string GitStatus = "git_status", GitDiff = "git_diff", GitCommit = "git_commit", GitCreateBranch = "git_create_branch";
@@ -37,18 +37,19 @@ public static class ToolNames
         PreviewExtractInterface, PreviewMoveTypeToFile, PreviewRenameFileToType, PreviewGenerateTestSkeleton,
         PreviewReplaceMember, PreviewInsertMember, PreviewRemoveMember, ApplySyntaxEdit,
         BuildProject, RunTests,
+        .. NuGetAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
-    public static readonly IReadOnlySet<string> AlwaysApproval = new HashSet<string>(StringComparer.Ordinal)
-        { WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit };
+    public static readonly IReadOnlySet<string> AlwaysApproval = new HashSet<string>(
+        [WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit, .. NuGetApproval], StringComparer.Ordinal);
 }
 
 /// <summary>
 /// Thin adapters (AR-1): every tool sends one Mediator request and turns the <c>Result&lt;T&gt;</c> into bounded plain text.
 /// Failures are returned as "ERROR [code]: message" text (never thrown) so the model can react to them.
 /// </summary>
-internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
+internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews)
 {
     private const string Pos = "Line and column numbers are 1-based.";
 
@@ -95,6 +96,7 @@ internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
             Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution path inside it and returns 'Build succeeded' or the error/warning counts plus a structured list of MSBuild diagnostics (code, workspace-relative file(line,col), message), errors first, de-duplicated, capped at 50. Fix errors with edit_file, then call again.", BuildProject),
             Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project path inside it, optionally with a VSTest filter such as 'FullyQualifiedName~MyClass'. Returns passed/failed/skipped counts and the failed tests (name, short message, first stack-frame file:line), capped at 30. If the build fails, returns the build diagnostics instead.", RunTests),
         };
+        tools.AddRange(NuGetTools());
         return tools.Select(Wrap).ToList();
     }
 
