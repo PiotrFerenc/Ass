@@ -49,3 +49,34 @@ public class NuGetCommandPolicyTests
         Assert.NotEqual(CommandDecision.Allow, Policy.Evaluate("dotnet package search Foo; rm x").Decision);
     }
 }
+
+public class EfCommandPolicyTests
+{
+    private static readonly CommandPolicy Policy = new(new AssSettings());
+
+    [Theory]
+    [InlineData("dotnet ef migrations list --no-color")]
+    [InlineData("dotnet ef migrations list --project src/Data --startup-project src/Web --context App.Ctx --no-connect")]
+    [InlineData("dotnet ef migrations script 0 Init --idempotent --no-color")]
+    [InlineData("dotnet ef dbcontext info --project src/Data")]
+    public void Read_only_ef_commands_are_allowed(string command) =>
+        Assert.Equal(CommandDecision.Allow, Policy.Evaluate(command).Decision);
+
+    [Theory]
+    [InlineData("dotnet ef migrations add Init --verbose")]
+    [InlineData("dotnet ef migrations remove")]
+    [InlineData("dotnet ef database update")]
+    [InlineData("dotnet ef database drop --force")]
+    [InlineData("dotnet ef dbcontext scaffold x y")]
+    public void Mutating_ef_commands_require_approval(string command) =>
+        Assert.Equal(CommandDecision.RequireApproval, Policy.Evaluate(command).Decision);
+
+    [Theory]
+    [InlineData("dotnet ef migrations script --output out.sql")]
+    [InlineData("dotnet ef migrations script -o out.sql")]
+    [InlineData("dotnet ef migrations list --connection Server=x")]
+    [InlineData("dotnet ef migrations list --project ../x")]
+    [InlineData("dotnet ef migrations list; dotnet ef database update")]
+    public void Risky_ef_arguments_are_not_auto_allowed(string command) =>
+        Assert.NotEqual(CommandDecision.Allow, Policy.Evaluate(command).Decision);
+}
