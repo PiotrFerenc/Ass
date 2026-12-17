@@ -155,3 +155,26 @@ public class CommandPolicyHardeningTests
     public void Ordinary_arguments_stay_allowed(string cmd) =>
         Assert.Equal(CommandDecision.Allow, Policy().Evaluate(cmd).Decision);
 }
+
+public class TestingCommandPolicyTests
+{
+    private static CommandPolicy Policy() => new(new AssSettings());
+
+    [Theory]
+    [InlineData("dotnet test --list-tests --nologo")]
+    [InlineData("dotnet test tests/A.Tests/A.Tests.csproj --list-tests --nologo")]
+    [InlineData("dotnet test tests/A.Tests/A.Tests.csproj --nologo --filter \"FullyQualifiedName~Order|FullyQualifiedName~Cart\"")]
+    [InlineData("dotnet format --verify-no-changes src/A/A.csproj --no-restore --include src/A/Order.cs src/A/Cart.cs")]
+    public void Testing_commands_are_allowed(string cmd) => Assert.Equal(CommandDecision.Allow, Policy().Evaluate(cmd).Decision);
+
+    [Theory]
+    [InlineData("dotnet format")]
+    [InlineData("dotnet format src/A/A.csproj --no-restore --include src/A/Order.cs")]
+    [InlineData("dotnet format --verify-no-changes --report out")]
+    [InlineData("dotnet format --verify-no-changes --report /tmp/out")]
+    [InlineData("dotnet format --verify-no-changes --binarylog x.binlog")]
+    [InlineData("dotnet format --verify-no-changes --include ../x.cs")]
+    [InlineData("dotnet format --verify-no-changes --include /etc/x.cs")]
+    [InlineData("dotnet format --verify-no-changes && rm x")]
+    public void Writing_or_risky_format_commands_need_approval(string cmd) => Assert.NotEqual(CommandDecision.Allow, Policy().Evaluate(cmd).Decision);
+}

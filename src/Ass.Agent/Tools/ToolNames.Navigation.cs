@@ -7,4 +7,5 @@ public static partial class ToolNames
 
     // Property (not a field) so that the initialization order across partial files does not matter.
     public static IReadOnlyList<string> NavigationAll => [FindImplementations, GetCallHierarchy, GetSymbolInfo, GetTypeMembers];
+    internal static IReadOnlyList<string> NavigationApproval => [];
 }
