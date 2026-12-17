@@ -173,6 +173,8 @@ public class TestingHandlerTests
         s.AddSingleton<IDiagnosticsService>(new FakeDiagnostics());
         s.AddSingleton<IRefactoringService>(new FakeRefactoring());
         s.AddSingleton<ISyntaxEditor>(new FakeSyntaxEditor());
+        s.AddSingleton<ICodeGenerators, FakeCodeGenerators>();
+        s.AddSingleton<IProjectService>(new FakeProjectService());
         s.AddSingleton<IProjectMemory>(new FakeMemory("mem"));
         s.AddSingleton<ISessionStore>(new FakeSessions());
         s.AddApplication();
