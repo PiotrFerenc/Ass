@@ -30,6 +30,9 @@ public sealed class WorkspaceInvalidator
         {
             ToolNames.RunShell => ShellMutationClassifier.MayMutateSources(ToolArguments.GetString(args, "command")),
             ToolNames.GitCreateBranch => true, // switches the working tree
+            // project files, packages, formatting and generated migrations change what the solution compiles
+            ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode
+                or ToolNames.EfAddMigration or ToolNames.EfRemoveMigration => true,
             _ => false,
         };
         if (mutates) workspace.Invalidate();
