@@ -41,9 +41,9 @@ public sealed class StatusBar
     {
         if (!_active || _enabled || _height() < 8) return;
         var h = _height();
-        // make sure the cursor line is above the reserved row, then restrict scrolling to rows 1..h-1
+        // make sure the cursor line is above the reserved row, then restrict scrolling to rows 1..h-2 (row h-1 stays blank as a gap above the bar)
         _out.Write("\n");
-        _out.Write($"{Esc}7{Esc}[1;{h - 1}r{Esc}8{Esc}[{h - 1};1H");
+        _out.Write($"{Esc}7{Esc}[1;{h - 2}r{Esc}8{Esc}[{h - 2};1H");
         _out.Flush();
         _enabled = true;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Disable();
@@ -56,7 +56,7 @@ public sealed class StatusBar
         var h = _height();
         var width = Math.Max(20, _width());
         var sb = new StringBuilder();
-        sb.Append($"{Esc}7{Esc}[1;{h - 1}r{Esc}[{h};1H{Esc}[2K");
+        sb.Append($"{Esc}7{Esc}[1;{h - 2}r{Esc}[{h};1H{Esc}[2K");
 
         var chip = mode == AgentMode.Plan ? " PLAN " : " EXECUTE ";
         var left = $" {model} ";

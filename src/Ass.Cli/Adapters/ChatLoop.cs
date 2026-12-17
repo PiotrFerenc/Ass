@@ -25,14 +25,17 @@ public sealed class ChatLoop(
     SlashServices? services = null,
     ISettingsProvider? settings = null)
 {
+    private bool _gapWritten;
+
     /// <summary>One dim line above the input: "── model · mode ────". Replaces the old [MODE] > prompt prefix.</summary>
     private void WriteRule()
     {
         // with the pinned status bar the model and mode are shown there; the rule stays a plain separator
         var label = statusBar is { IsEnabled: true } ? " " : $" {session.Model} · {session.Mode.ToString().ToLowerInvariant()} ";
-        var width = Math.Clamp(console.Profile.Width - 2, 20, 100);
+        var width = Math.Max(console.Profile.Width, 20);
         var tail = Math.Max(2, width - label.Length - 2);
-        console.WriteLine();
+        if (!_gapWritten) console.WriteLine();
+        _gapWritten = false;
         console.Write(new Text($"{new string(theme.Rule[0], 2)}{label}{new string(theme.Rule[0], tail)}", theme.Dim));
         console.WriteLine();
     }
@@ -111,6 +114,7 @@ public sealed class ChatLoop(
     {
         using var scope = cancellation.BeginTurn(ct);
         events.BeginTurn();
+        using (gate.Enter()) console.WriteLine();   // gap between the user's input and the response
         try
         {
             await foreach (var ev in turns.RunTurnAsync(prompt, scope.Token).ConfigureAwait(false))
@@ -128,5 +132,7 @@ public sealed class ChatLoop(
             console.Write(new Text($"{theme.Cross} Turn failed: {ex.Message}", theme.Error));
             console.WriteLine();
         }
+        using (gate.Enter()) console.WriteLine();   // gap below the response
+        _gapWritten = true;
     }
 }

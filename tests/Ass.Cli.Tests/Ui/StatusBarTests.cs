@@ -16,7 +16,7 @@ public class StatusBarTests
         var (bar, o) = Make(height: 30);
         bar.Enable();
         Assert.True(bar.IsEnabled);
-        Assert.Contains("\u001b[1;29r", o.ToString());
+        Assert.Contains("\u001b[1;28r", o.ToString());
     }
 
     [Fact]
