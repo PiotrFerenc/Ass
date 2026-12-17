@@ -2,7 +2,11 @@ namespace Ass.Agent.Tools;
 
 public static partial class ToolNames
 {
-    // Add the tool-name constants of this group here and list them in GeneratorsAll (and in GeneratorsApproval if they need approval).
-    internal static IReadOnlyList<string> GeneratorsAll => [];
+    public const string PreviewImplementInterface = "preview_implement_interface", PreviewGenerateConstructor = "preview_generate_constructor",
+        PreviewAddNullChecks = "preview_add_null_checks", PreviewConvertToPrimaryConstructor = "preview_convert_to_primary_constructor";
+
+    /// <summary>Generator previews (applied with apply_refactoring).</summary>
+    public static IReadOnlyList<string> GeneratorsAll =>
+        [PreviewImplementInterface, PreviewGenerateConstructor, PreviewAddNullChecks, PreviewConvertToPrimaryConstructor];
     internal static IReadOnlyList<string> GeneratorsApproval => [];
 }

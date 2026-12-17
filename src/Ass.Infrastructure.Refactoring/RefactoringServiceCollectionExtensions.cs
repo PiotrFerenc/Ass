@@ -17,6 +17,7 @@ public static class RefactoringServiceCollectionExtensions
         services.TryAddSingleton<ChangeApplier>();
         services.TryAddSingleton<IRefactoringService, RefactoringService>();
         services.TryAddSingleton<ISyntaxEditor, SyntaxEditorService>();
+        services.TryAddSingleton<ICodeGenerators, GeneratorService>();
         return services;
     }
 }
