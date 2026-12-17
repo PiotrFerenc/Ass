@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Ass.Infrastructure.Roslyn.Navigation;
 
-internal sealed class RoslynCodeNavigation(IWorkspaceService workspace, IWorkspaceRoot root, ILogger<RoslynCodeNavigation> log) : ICodeNavigation
+internal sealed partial class RoslynCodeNavigation(IWorkspaceService workspace, IWorkspaceRoot root, ILogger<RoslynCodeNavigation> log) : ICodeNavigation
 {
     public async Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string query, CancellationToken ct)
     {

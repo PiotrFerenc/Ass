@@ -70,6 +70,11 @@ internal sealed class FakeNav : ICodeNavigation
     public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef s, CancellationToken ct) => R<IReadOnlyList<ReferenceInfo>>([]);
     public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string p, CancellationToken ct) => R<IReadOnlyList<OutlineNode>>([]);
     public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef t, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);
+    public Task<Result<IReadOnlyList<SymbolInfo>>> FindImplementationsAsync(SymbolRef s, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);
+    public int LastDepth { get; private set; }
+    public Task<Result<CallHierarchy>> GetCallHierarchyAsync(SymbolRef m, int depth, bool callees, CancellationToken ct) { LastDepth = depth; return R(new CallHierarchy("A.M()", [], 0)); }
+    public Task<Result<SymbolDetails>> GetSymbolDetailsAsync(SymbolRef s, CancellationToken ct) => R(new SymbolDetails("A", "Class", "class A", "Public", [], [], null, null, "N", null, null));
+    public Task<Result<TypeMembers>> GetTypeMembersAsync(string t, bool inh, bool nonPublic, CancellationToken ct) => R(new TypeMembers(t, "Class", null, [], 0));
 }
 
 internal sealed class FakeDiagnostics : IDiagnosticsService

@@ -111,6 +111,16 @@ internal sealed class FakeNav : ICodeNavigation
         Task.FromResult(Result<IReadOnlyList<OutlineNode>>.Ok([new OutlineNode("Foo", "Class", 3, [new OutlineNode("Bar", "Method", 5, [])])]));
     public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef type, CancellationToken ct) =>
         Task.FromResult(Result<IReadOnlyList<SymbolInfo>>.Ok([]));
+    public Task<Result<IReadOnlyList<SymbolInfo>>> FindImplementationsAsync(SymbolRef symbol, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<SymbolInfo>>.Ok([new SymbolInfo("Impl", "Class", "Ns", "Class: Ns.Impl", new SourceLocation("Impl.cs", 4, 14, 4, 18))]));
+    public Task<Result<CallHierarchy>> GetCallHierarchyAsync(SymbolRef method, int depth, bool includeCallees, CancellationToken ct) =>
+        Task.FromResult(Result<CallHierarchy>.Ok(new CallHierarchy("Ns.Foo.Bar()",
+            [new CallEntry(1, "caller", "Ns.Baz.Run()", new SourceLocation("Baz.cs", 9, 5, 9, 8)), new CallEntry(2, "caller", "Ns.Main()", null)], 5)));
+    public Task<Result<SymbolDetails>> GetSymbolDetailsAsync(SymbolRef symbol, CancellationToken ct) =>
+        Task.FromResult(Result<SymbolDetails>.Ok(new SymbolDetails("Bar", "Method", "public int Bar()", "Public", ["static"], ["Obsolete"], "Does bar.", "Foo", "Ns", "App", new SourceLocation("Foo.cs", 5, 16, 5, 19))));
+    public Task<Result<TypeMembers>> GetTypeMembersAsync(string qualifiedTypeName, bool includeInherited, bool includeNonPublic, CancellationToken ct) =>
+        Task.FromResult(Result<TypeMembers>.Ok(new TypeMembers(qualifiedTypeName, "Class", "App",
+            [new MemberEntry("Method", "public int Bar()", "Public", qualifiedTypeName)], 3)));
 }
 
 internal sealed class FakeDiagnostics : IDiagnosticsService
