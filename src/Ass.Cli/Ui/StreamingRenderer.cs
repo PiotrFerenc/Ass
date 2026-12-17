@@ -22,6 +22,9 @@ public sealed partial class StreamingRenderer
     private bool _inFence;
     private bool _fenceLine;
     private bool _decided;
+    private bool _prefixDone;
+    private bool _bold, _italic, _code;
+    private Style? _base;
 
     public StreamingRenderer(IAnsiConsole console, Theme theme)
     {
@@ -57,17 +60,66 @@ public sealed partial class StreamingRenderer
         if (t.Length == 0) return;
         if (t.StartsWith("```", StringComparison.Ordinal)) { _decided = true; _fenceLine = true; return; }
         if ("```".StartsWith(t, StringComparison.Ordinal)) return; // still ambiguous: hold back
+        if (t is "-" or "*" || (t.Length <= 6 && t.All(ch => ch == '#'))) return; // bullet / heading marker: wait for next char
         _decided = true;
     }
 
-    private void Flush()
+    private void Flush(bool final = false)
     {
         var text = _line.ToString();
-        if (_emitted >= text.Length) return;
-        var part = text[_emitted..];
-        _emitted = text.Length;
-        var style = text.StartsWith('#') ? _theme.Heading : _theme.Plain;
-        _console.Write(new Text(part, style));
+        var i = _emitted;
+        if (!_prefixDone)
+        {
+            _prefixDone = true;
+            var n = text.Length - text.TrimStart().Length;
+            var rest = text[n..];
+            if (rest.Length >= 2 && (rest[0] is '-' or '*') && rest[1] == ' ')
+            {
+                _console.Write(new Text(new string(' ', n) + (_theme.Unicode ? "•" : "-") + " ", _theme.Accent));
+                i = n + 2;
+            }
+            else if (rest.StartsWith('#'))
+            {
+                var h = 0;
+                while (h < rest.Length && rest[h] == '#') h++;
+                _base = _theme.Heading;
+                if (h <= 6 && h < rest.Length && rest[h] == ' ') i = n + h + 1;
+            }
+            else if (rest.StartsWith("> ", StringComparison.Ordinal))
+            {
+                _base = _theme.Dim;
+            }
+        }
+        var buf = new StringBuilder();
+        void Emit()
+        {
+            if (buf.Length == 0) return;
+            _console.Write(new Text(buf.ToString(), CurrentStyle()));
+            buf.Clear();
+        }
+        while (i < text.Length)
+        {
+            var ch = text[i];
+            if (ch == '`') { Emit(); _code = !_code; i++; continue; }
+            if (ch == '*' && !_code)
+            {
+                if (i + 1 >= text.Length && !final) break; // could be the start of "**"
+                if (i + 1 < text.Length && text[i + 1] == '*') { Emit(); _bold = !_bold; i += 2; continue; }
+                var next = i + 1 < text.Length ? text[i + 1] : ' ';
+                if (_italic || !char.IsWhiteSpace(next)) { Emit(); _italic = !_italic; i++; continue; }
+            }
+            buf.Append(ch);
+            i++;
+        }
+        Emit();
+        _emitted = i;
+    }
+
+    private Style CurrentStyle()
+    {
+        var style = _code ? _theme.Accent : _base ?? _theme.Plain;
+        var deco = (_bold ? Decoration.Bold : Decoration.None) | (_italic ? Decoration.Italic : Decoration.None);
+        return deco == Decoration.None ? style : style.Combine(new Style(decoration: deco));
     }
 
     private void EndLine()
@@ -85,11 +137,14 @@ public sealed partial class StreamingRenderer
         }
         else
         {
-            Flush();
+            Flush(final: true);
         }
         _console.WriteLine();
         _line.Clear();
         _emitted = 0;
+        _prefixDone = false;
+        _bold = _italic = _code = false;
+        _base = null;
         _decided = false;
         _fenceLine = false;
     }

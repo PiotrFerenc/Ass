@@ -24,6 +24,23 @@ public class RendererTests
     }
 
     [Fact]
+    public void Streaming_renders_inline_markdown_and_strips_markers()
+    {
+        var c = T.Console();
+        var r = new StreamingRenderer(c, T.Theme(c));
+        r.Append("# Title\nsome **bo");
+        r.Append("ld** and *it* and `co*de` ok\n- item\n* two\n2 * 3 * 4");
+        r.Complete();
+        var o = c.Output;
+        Assert.Contains("Title", o);
+        Assert.DoesNotContain("# ", o);
+        Assert.Contains("some bold and it and co*de ok", o);
+        Assert.Contains("- item", o.Replace("•", "-"));
+        Assert.Contains("- two", o.Replace("•", "-"));
+        Assert.Contains("2 * 3 * 4", o);
+    }
+
+    [Fact]
     public void Streaming_partial_line_is_written_immediately()
     {
         var c = T.Console();
