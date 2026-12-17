@@ -85,6 +85,7 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                 }
                 case ToolNames.ApplyRefactoring:
                 case ToolNames.ApplySyntaxEdit:
+                case ToolNames.ApplyProjectEdit:
                 {
                     var id = ToolArgs.Str(arguments, "preview_id");
                     return id is null ? null : cache.Get(id) ?? "(no stored preview for this id; it may belong to an earlier turn)";
