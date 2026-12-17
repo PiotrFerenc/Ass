@@ -15,7 +15,7 @@ internal sealed class CommandPolicy : ICommandPolicy
 
     public static readonly IReadOnlyList<string> DefaultAllowed =
     [
-        "dotnet build", "dotnet test", "dotnet --version", "dotnet --info", "dotnet list",
+        "dotnet build", "dotnet test", "dotnet --version", "dotnet --info", "dotnet list", "dotnet package search",
         "git status", "git diff", "git log", "git show", "ls", "pwd",
     ];
 
