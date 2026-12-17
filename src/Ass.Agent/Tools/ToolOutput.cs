@@ -5,7 +5,7 @@ using Ass.Domain.Common;
 namespace Ass.Agent.Tools;
 
 /// <summary>Formats Application results as bounded, model-friendly plain text. Line/column numbers are always 1-based.</summary>
-internal static class ToolOutput
+internal static partial class ToolOutput
 {
     public const int MaxChars = 30_000;
     public const int MaxListLines = 500;
