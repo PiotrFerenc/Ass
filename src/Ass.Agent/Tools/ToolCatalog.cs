@@ -15,7 +15,7 @@ using Microsoft.Extensions.AI;
 namespace Ass.Agent.Tools;
 
 /// <summary>Names of agent-facing tools (stable API towards the model).</summary>
-public static class ToolNames
+public static partial class ToolNames
 {
     public const string ReadFile = "read_file", WriteFile = "write_file", EditFile = "edit_file", Glob = "glob", Grep = "grep", RunShell = "run_shell";
     public const string GitStatus = "git_status", GitDiff = "git_diff", GitCommit = "git_commit", GitCreateBranch = "git_create_branch";
@@ -29,7 +29,10 @@ public static class ToolNames
         PreviewRemoveMember = "preview_remove_member", ApplySyntaxEdit = "apply_syntax_edit";
     public const string BuildProject = "build_project", RunTests = "run_tests";
 
-    public static IReadOnlyList<string> All { get; } =
+    private static IReadOnlyList<string>? _all;
+    private static IReadOnlySet<string>? _approval;
+
+    private static readonly string[] CoreNames =
     [
         ReadFile, WriteFile, EditFile, Glob, Grep, RunShell, GitStatus, GitDiff, GitCommit, GitCreateBranch,
         FindSymbols, GoToDefinition, FindReferences, GetOutline, GetTypeHierarchy, GetDiagnostics,
@@ -39,16 +42,24 @@ public static class ToolNames
         BuildProject, RunTests,
     ];
 
+    /// <summary>All tool names. Tool groups live in their own partial files (ToolNames.*.cs) to keep additions merge-friendly.</summary>
+    public static IReadOnlyList<string> All => _all ??=
+    [
+        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll,
+    ];
+
     /// <summary>Tools that always require user approval.</summary>
-    public static readonly IReadOnlySet<string> AlwaysApproval = new HashSet<string>(StringComparer.Ordinal)
-        { WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit };
+    public static IReadOnlySet<string> AlwaysApproval => _approval ??= new HashSet<string>(StringComparer.Ordinal)
+        { WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
+        .Concat(NavigationApproval).Concat(TestingApproval).Concat(ProjectApproval).Concat(NuGetApproval)
+        .Concat(GeneratorsApproval).Concat(EfApproval).ToHashSet(StringComparer.Ordinal);
 }
 
 /// <summary>
 /// Thin adapters (AR-1): every tool sends one Mediator request and turns the <c>Result&lt;T&gt;</c> into bounded plain text.
 /// Failures are returned as "ERROR [code]: message" text (never thrown) so the model can react to them.
 /// </summary>
-internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
+internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews)
 {
     private const string Pos = "Line and column numbers are 1-based.";
 
@@ -95,6 +106,12 @@ internal sealed class ToolCatalog(IMediator mediator, PreviewCache previews)
             Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution path inside it and returns 'Build succeeded' or the error/warning counts plus a structured list of MSBuild diagnostics (code, workspace-relative file(line,col), message), errors first, de-duplicated, capped at 50. Fix errors with edit_file, then call again.", BuildProject),
             Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project path inside it, optionally with a VSTest filter such as 'FullyQualifiedName~MyClass'. Returns passed/failed/skipped counts and the failed tests (name, short message, first stack-frame file:line), capped at 30. If the build fails, returns the build diagnostics instead.", RunTests),
         };
+        tools.AddRange(NavigationTools());
+        tools.AddRange(TestingTools());
+        tools.AddRange(ProjectTools());
+        tools.AddRange(NuGetTools());
+        tools.AddRange(GeneratorTools());
+        tools.AddRange(EfTools());
         return tools.Select(Wrap).ToList();
     }
 
