@@ -16,6 +16,7 @@ internal sealed class CommandPolicy : ICommandPolicy
     public static readonly IReadOnlyList<string> DefaultAllowed =
     [
         "dotnet build", "dotnet test", "dotnet --version", "dotnet --info", "dotnet list",
+        "dotnet ef migrations list", "dotnet ef migrations script", "dotnet ef dbcontext info",
         "git status", "git diff", "git log", "git show", "ls", "pwd",
     ];
 
@@ -186,10 +187,14 @@ internal sealed class CommandPolicy : ICommandPolicy
         "s", "settings", "test-adapter-path", "diag", "d", "results-directory", "pp", "preprocess", "getproperty", "getitem", "gettargetresult",
     };
 
+    // dotnet ef (read-only subcommands only): --output writes a file, --connection targets an arbitrary database.
+    private static readonly HashSet<string> RiskyEfFlags = new(RiskyDotnetFlags.Concat(["o", "output", "connection", "msbuildprojectextensionspath"]), StringComparer.OrdinalIgnoreCase);
+
     private static bool HasRiskyArguments(CommandSegment seg)
     {
+        var isEf = seg.Tokens.Count > 1 && seg.Tokens[1].Equals("ef", StringComparison.OrdinalIgnoreCase);
         var risky = BaseName(seg.Tokens[0]).Equals("git", StringComparison.OrdinalIgnoreCase) ? RiskyGitFlags
-            : BaseName(seg.Tokens[0]).Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? RiskyDotnetFlags : [];
+            : BaseName(seg.Tokens[0]).Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? (isEf ? RiskyEfFlags : RiskyDotnetFlags) : [];
         for (var idx = 1; idx < seg.Tokens.Count; idx++)
         {
             var t = seg.Tokens[idx];
