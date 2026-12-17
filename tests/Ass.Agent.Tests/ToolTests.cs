@@ -16,7 +16,8 @@ public class ToolCatalogTests
         using var host = new ToolHost();
         var tools = host.Tools;
         Assert.Equal(ToolNames.All.Order(), tools.Select(t => t.Name).Order());
-        Assert.Equal(32, tools.Count);
+        Assert.Equal(ToolNames.All.Count, tools.Count);
+        Assert.Equal(ToolNames.All.Count, ToolNames.All.Distinct().Count());
         foreach (var t in tools)
         {
             Assert.Matches("^[a-z]+(_[a-z]+)*$", t.Name);
@@ -30,7 +31,7 @@ public class ToolCatalogTests
     {
         using var host = new ToolHost();
         var wrapped = host.Tools.Where(t => t is ApprovalRequiredAIFunction).Select(t => t.Name).Order().ToList();
-        var expected = new[] { "write_file", "edit_file", "git_commit", "git_create_branch", "apply_refactoring", "apply_syntax_edit", "run_shell" }.Order().ToList();
+        var expected = new[] { "write_file", "edit_file", "git_commit", "git_create_branch", "apply_refactoring", "apply_syntax_edit", "run_shell" }.Concat(ToolNames.TestingApproval).Order().ToList();
         Assert.Equal(expected, wrapped);
     }
 

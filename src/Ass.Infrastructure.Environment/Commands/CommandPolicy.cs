@@ -15,7 +15,7 @@ internal sealed class CommandPolicy : ICommandPolicy
 
     public static readonly IReadOnlyList<string> DefaultAllowed =
     [
-        "dotnet build", "dotnet test", "dotnet --version", "dotnet --info", "dotnet list",
+        "dotnet build", "dotnet test", "dotnet format --verify-no-changes", "dotnet --version", "dotnet --info", "dotnet list",
         "git status", "git diff", "git log", "git show", "ls", "pwd",
     ];
 
@@ -183,7 +183,7 @@ internal sealed class CommandPolicy : ICommandPolicy
     private static readonly HashSet<string> RiskyDotnetFlags = new(StringComparer.OrdinalIgnoreCase)
     {
         "p", "property", "t", "target", "l", "logger", "fl", "filelogger", "flp", "fileloggerparameters", "bl", "binarylogger",
-        "s", "settings", "test-adapter-path", "diag", "d", "results-directory", "pp", "preprocess", "getproperty", "getitem", "gettargetresult",
+        "s", "settings", "test-adapter-path", "diag", "d", "results-directory", "pp", "preprocess", "report", "binarylog", "getproperty", "getitem", "gettargetresult",
     };
 
     private static bool HasRiskyArguments(CommandSegment seg)
