@@ -36,6 +36,7 @@ internal sealed class TestHost
         s.AddSingleton<ICodeNavigation>(Nav);
         s.AddSingleton<IDiagnosticsService>(Diagnostics);
         s.AddSingleton<IRefactoringService>(Refactoring);
+        s.AddSingleton<ICodeGenerators, FakeCodeGenerators>();
         s.AddSingleton<ISyntaxEditor>(Syntax);
         s.AddSingleton<IProjectMemory>(new FakeMemory(memory));
         s.AddSingleton<ISessionStore>(new FakeSessions());

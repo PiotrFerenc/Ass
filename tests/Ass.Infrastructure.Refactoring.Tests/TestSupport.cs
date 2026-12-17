@@ -97,6 +97,7 @@ internal sealed class Fixture : IDisposable
     public TestRoot Root { get; }
     public IRefactoringService Refactoring { get; }
     public ISyntaxEditor Syntax { get; }
+    public ICodeGenerators Generators { get; }
     public IRefactoringTurnReset Reset { get; }
 
     public Fixture()
@@ -112,6 +113,7 @@ internal sealed class Fixture : IDisposable
         Refactoring = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<IRefactoringService>(provider);
         Reset = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<IRefactoringTurnReset>(provider);
         Syntax = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<ISyntaxEditor>(provider);
+        Generators = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<ICodeGenerators>(provider);
     }
 
     public string Write(string name, string text, Encoding? enc = null)

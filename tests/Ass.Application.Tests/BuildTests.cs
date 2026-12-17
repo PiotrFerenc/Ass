@@ -227,6 +227,7 @@ public class BuildHandlerTests
         s.AddSingleton<ICodeNavigation>(new FakeNav());
         s.AddSingleton<IDiagnosticsService>(new FakeDiagnostics());
         s.AddSingleton<IRefactoringService>(new FakeRefactoring());
+        s.AddSingleton<ICodeGenerators, FakeCodeGenerators>();
         s.AddSingleton<ISyntaxEditor>(new FakeSyntaxEditor());
         s.AddSingleton<IProjectMemory>(new FakeMemory("mem"));
         s.AddSingleton<ISessionStore>(new FakeSessions());

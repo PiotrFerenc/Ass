@@ -16,7 +16,7 @@ public class ToolCatalogTests
         using var host = new ToolHost();
         var tools = host.Tools;
         Assert.Equal(ToolNames.All.Order(), tools.Select(t => t.Name).Order());
-        Assert.Equal(32, tools.Count);
+        Assert.Equal(ToolNames.All.Count, tools.Count);
         foreach (var t in tools)
         {
             Assert.Matches("^[a-z]+(_[a-z]+)*$", t.Name);
