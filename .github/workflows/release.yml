@@ -1,6 +1,6 @@
 name: Release source zip
 
-# Publishes a GitHub release containing only the source code (no build output, no docs).
+# Publishes a GitHub release containing only the source code (no tests, no build output, no docs).
 on:
   push:
     tags: ["v*"]
@@ -29,11 +29,14 @@ jobs:
           if ! [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]*$ ]]; then echo "Invalid tag: $TAG" >&2; exit 1; fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-      - name: Create source zip (tracked files only, no docs, no build output)
+      - name: Create source zip (tracked files only, no tests, no docs, no build output)
         run: |
-          git archive --format=zip --prefix="ass-${TAG}/" -o "ass-${TAG}-src.zip" HEAD -- \
-            src tests Ass.slnx Directory.Build.props \
-            ':(exclude)*/bin/*' ':(exclude)*/obj/*'
+          rm -rf stage && mkdir -p "stage/ass-${TAG}"
+          git archive HEAD -- src Ass.slnx Directory.Build.props \
+            ':(exclude)*/bin/*' ':(exclude)*/obj/*' | tar -x -C "stage/ass-${TAG}"
+          # the solution must not reference the tests that are left out of the zip
+          sed -i '/<Folder Name="\/tests\/">/,/<\/Folder>/d' "stage/ass-${TAG}/Ass.slnx"
+          (cd stage && zip -qr -9 "../ass-${TAG}-src.zip" "ass-${TAG}")
           unzip -l "ass-${TAG}-src.zip" | tail -n 3
 
       - name: Publish release
