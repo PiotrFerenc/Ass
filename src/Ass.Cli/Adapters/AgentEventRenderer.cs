@@ -13,28 +13,55 @@ public sealed class AgentEventRenderer(
     ISessionStateSink state,
     WorkspaceInvalidator invalidator,
     TimeProvider? time = null,
-    SessionUsage? usage = null)
+    SessionUsage? usage = null,
+    bool? animate = null)   // null = animate only on an interactive ANSI terminal; tests force it
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Dictionary<string, (DateTimeOffset Start, string? Summary)> _calls = new();
     private StreamingRenderer _stream = new(console, theme);
-    private readonly bool _animate = !Console.IsOutputRedirected
-        && console.Profile.Capabilities is { Ansi: true, Interactive: true };
+    private readonly bool _animate = animate ?? (!Console.IsOutputRedirected
+        && console.Profile.Capabilities is { Ansi: true, Interactive: true });
     private Timer? _spinner;
     private bool _spinCurrent;
     private long _spinVersion;
     private int _spinFrame;
     private string? _spinCallId;
     private ToolCallStatus? _spinStatus;
+    private bool _spinThinking;                 // the spinner line is "Thinking…" (waiting for the model), not a running tool
+    private DateTimeOffset _thinkingStart;
 
     /// <summary>Last error seen in the stream (null when the turn ended cleanly).</summary>
     public string? LastError { get; private set; }
 
+    /// <summary>Starts a turn and shows the "Thinking…" animation until the model produces its first event.</summary>
     public void BeginTurn()
     {
+        using var _ = gate.Enter();
+        if (_spinCurrent) StopSpinner(clear: true);
         _stream = new StreamingRenderer(console, theme);
         _calls.Clear();
         LastError = null;
+        StartThinking();
+    }
+
+    /// <summary>Stops any running animation (turn finished, cancelled or failed) so no spinner line is left behind.</summary>
+    public void EndTurn()
+    {
+        using var _ = gate.Enter();
+        if (_spinCurrent) StopSpinner(clear: true);
+    }
+
+    /// <summary>Caller holds the gate.</summary>
+    private void StartThinking()
+    {
+        if (!_animate) return;
+        _spinThinking = true;
+        _thinkingStart = _time.GetUtcNow();
+        _spinFrame = 0;
+        _stream.RenderThinking(0, TimeSpan.Zero);
+        _spinVersion = gate.Version;
+        _spinCurrent = true;
+        _spinner = new Timer(_ => Tick(), null, 100, 100);
     }
 
     private void StopSpinner(bool clear)
@@ -42,21 +69,24 @@ public sealed class AgentEventRenderer(
         _spinner?.Dispose();
         _spinner = null;
         // the spinner line is only ours to touch if nobody else wrote since its last frame (+1 = this Enter)
-        if (_spinCurrent && gate.Version == _spinVersion + 1 && _spinStatus is { } st)
+        if (_spinCurrent && gate.Version == _spinVersion + 1)
         {
-            if (clear) _stream.ClearLine();
-            else { _stream.RenderToolRunning(st, null); console.WriteLine(); }
+            if (_spinThinking || clear) _stream.ClearLine();   // a "Thinking…" line never stays on screen
+            else if (_spinStatus is { } st) { _stream.RenderToolRunning(st, null); console.WriteLine(); }
         }
         _spinCurrent = false;
+        _spinThinking = false;
         _spinCallId = null;
     }
 
     private void Tick()
     {
         using var entered = gate.TryEnter();
-        if (entered is null || !_spinCurrent || _spinStatus is not { } st) return;
+        if (entered is null || !_spinCurrent) return;
         if (gate.Version != _spinVersion + 1) { _spinCurrent = false; return; } // someone else wrote: leave the line alone
-        _stream.RenderToolRunning(st, ++_spinFrame);
+        if (_spinThinking) _stream.RenderThinking(++_spinFrame, _time.GetUtcNow() - _thinkingStart);
+        else if (_spinStatus is { } st) _stream.RenderToolRunning(st, ++_spinFrame);
+        else return;
         _spinVersion = gate.Version;
     }
 
@@ -98,6 +128,7 @@ public sealed class AgentEventRenderer(
                     failed ? ToolCallState.Failed : ToolCallState.Completed, dur, failed ? c.Result : null));
                 if (invalidator.OnToolCompleted(c.CallId, c.ToolName))
                     Dim("  workspace will be reloaded on next use");
+                if (_calls.Count == 0) StartThinking();   // the model now reads the tool result: waiting again
                 break;
             }
             case TodoUpdated td:

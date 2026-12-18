@@ -113,8 +113,8 @@ public sealed class ChatLoop(
     private async Task RunTurnAsync(string prompt, CancellationToken ct)
     {
         using var scope = cancellation.BeginTurn(ct);
-        events.BeginTurn();
         using (gate.Enter()) console.WriteLine();   // gap between the user's input and the response
+        events.BeginTurn();                          // also starts the "Thinking…" animation
         try
         {
             await foreach (var ev in turns.RunTurnAsync(prompt, scope.Token).ConfigureAwait(false))
@@ -132,6 +132,7 @@ public sealed class ChatLoop(
             console.Write(new Text($"{theme.Cross} Turn failed: {ex.Message}", theme.Error));
             console.WriteLine();
         }
+        events.EndTurn();
         using (gate.Enter()) console.WriteLine();   // gap below the response
         _gapWritten = true;
     }

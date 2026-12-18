@@ -204,6 +204,17 @@ public sealed partial class StreamingRenderer
         _console.Write(new Text(body, _theme.Dim));
     }
 
+    /// <summary>Redraws the in-place "waiting for the model" line: spinner frame, label and, from one second on, the elapsed time.</summary>
+    public void RenderThinking(int frame, TimeSpan elapsed)
+    {
+        var frames = _theme.Unicode ? "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" : "|/-\\";
+        var time = elapsed.TotalSeconds >= 1 ? $" {FormatDuration(TimeSpan.FromSeconds(Math.Floor(elapsed.TotalSeconds)))}" : "";
+        var body = Truncate($" Thinking{_theme.Ellipsis}{time}", Math.Max(10, _console.Profile.Width - 3));
+        _console.Profile.Out.Writer.Write("\r\u001b[2K");
+        _console.Write(new Text(frames[frame % frames.Length].ToString(), _theme.Accent));
+        _console.Write(new Text(body, _theme.Dim));
+    }
+
     /// <summary>Removes the in-place tool line so the final status can take its place.</summary>
     public void ClearLine() => _console.Profile.Out.Writer.Write("\r\u001b[2K");
 
