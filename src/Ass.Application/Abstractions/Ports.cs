@@ -25,6 +25,19 @@ public interface IFileSystem
     Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct);
 }
 
+/// <summary>
+/// Read-only access to the knowledge-base directory configured in Ass:KnowledgeBasePath. Independent of the workspace:
+/// paths are confined under the knowledge-base root (symlinks and '..' resolved), nothing is ever written.
+/// </summary>
+public interface IKnowledgeBase
+{
+    /// <summary>Keyword search (case- and diacritics-insensitive, any term matches, files with more distinct terms rank first).</summary>
+    Task<Result<KnowledgeSearchResult>> SearchAsync(string query, string? glob, int maxResults, CancellationToken ct);
+    Task<Result<FileContent>> ReadAsync(string path, int? offsetLine, int? maxLines, CancellationToken ct);
+    /// <summary>Lists files under <paramref name="path"/> (knowledge-base relative; null = root), capped.</summary>
+    Task<Result<IReadOnlyList<KnowledgeEntry>>> ListAsync(string? path, CancellationToken ct);
+}
+
 public interface ICommandPolicy { CommandEvaluation Evaluate(string command); }
 
 public interface IShellRunner { Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct); }

@@ -219,6 +219,7 @@ public class BuildHandlerTests
         s.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IShellRunner>(shell);
+        s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<ICommandPolicy>(new Policy(d));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(new FakeFileSystem());

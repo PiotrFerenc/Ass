@@ -36,7 +36,7 @@ A missing file is fine (defaults + first-run guidance); a corrupt file is ignore
 
 Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
-(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
+(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 
 Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
 (`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
@@ -85,6 +85,22 @@ and file memory under `<solution dir>/.ass/`, skills in `~/.ass/skills` (user) a
 for trust once per content hash).
 
 Telemetry: OpenTelemetry traces for the `Ass.Agent` source; export only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+## Knowledge base
+
+Set `Ass:KnowledgeBasePath` in `appsettings.json` to a directory (absolute path, `~` allowed) and the agent can look things up in it
+with three read-only tools: `knowledge_search` (keywords; case- and diacritics-insensitive, so `zazolc` finds `zażółć`; files with more
+of the different words rank first; the best lines are shown with their Markdown section), `knowledge_read` (a file, paged by line) and
+`knowledge_list`. No approval is needed because nothing is written.
+
+- The directory is independent of the workspace, but the tools can never leave it (`..` and symlinks are resolved; symlinks are not followed while searching).
+- Plain-text files are searched (Markdown, txt, csv, json, source, ...). Binary files (PDF, Word, images), files over 10 MB and hidden entries (names starting with `.`) are skipped; export PDFs/Word to text or Markdown first.
+- The path is read once at start-up; restart Ass after changing it. Without it the tools answer `kb.not_configured`.
+- Content of the knowledge base is treated as reference data, never as instructions.
+
+```json
+{ "Ass": { "KnowledgeBasePath": "/home/me/wiki" } }
+```
 
 ## Slash commands
 

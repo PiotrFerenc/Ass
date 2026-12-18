@@ -160,6 +160,7 @@ internal sealed class ToolHost : IDisposable
     public TempDir Dir { get; } = new();
     public FakePolicy Policy { get; } = new();
     public FakeShell Shell { get; } = new();
+    public FakeKnowledgeBase Knowledge { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public ServiceProvider Services { get; }
 
@@ -170,6 +171,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<IFileSystem>(new FakeFileSystem(Dir.Path));
         s.AddSingleton<ICommandPolicy>(Policy);
         s.AddSingleton<IShellRunner>(Shell);
+        s.AddSingleton<IKnowledgeBase>(Knowledge);
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
         s.AddSingleton<ICodeNavigation, FakeNav>();
@@ -208,4 +210,31 @@ internal sealed class StaticSettingsProvider : ISettingsProvider
     public Task<Ass.Application.Models.AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(new Ass.Application.Models.AssSettings());
     public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) => Task.CompletedTask;
     public Task SaveSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
+}
+
+/// <summary>Scriptable knowledge base: not configured unless <see cref="Hits"/>/<see cref="Files"/> are set.</summary>
+internal sealed class FakeKnowledgeBase : IKnowledgeBase
+{
+    public bool Configured { get; set; }
+    public List<KnowledgeHit> Hits { get; } = [];
+    public Dictionary<string, string> Files { get; } = [];
+    public List<string> Queries { get; } = [];
+
+    private Error? NotConfigured => Configured ? null : Error.Of("kb.not_configured", "No knowledge base is configured.");
+
+    public Task<Result<KnowledgeSearchResult>> SearchAsync(string query, string? glob, int maxResults, CancellationToken ct)
+    {
+        Queries.Add($"{query}|{glob}|{maxResults}");
+        return Task.FromResult(NotConfigured is { } e ? Result<KnowledgeSearchResult>.Fail(e)
+            : Result<KnowledgeSearchResult>.Ok(new KnowledgeSearchResult(Hits.Take(maxResults).ToList(), 12, Hits.Count)));
+    }
+
+    public Task<Result<FileContent>> ReadAsync(string path, int? offsetLine, int? maxLines, CancellationToken ct) =>
+        Task.FromResult(NotConfigured is { } e ? Result<FileContent>.Fail(e)
+            : Files.TryGetValue(path, out var t) ? Result<FileContent>.Ok(new FileContent(path, t, t.Split('\n').Length, false))
+            : Result<FileContent>.Fail("file.not_found", $"'{path}' does not exist."));
+
+    public Task<Result<IReadOnlyList<KnowledgeEntry>>> ListAsync(string? path, CancellationToken ct) =>
+        Task.FromResult(NotConfigured is { } e ? Result<IReadOnlyList<KnowledgeEntry>>.Fail(e)
+            : Result<IReadOnlyList<KnowledgeEntry>>.Ok(Files.Select(f => new KnowledgeEntry(f.Key, f.Value.Length)).ToList()));
 }

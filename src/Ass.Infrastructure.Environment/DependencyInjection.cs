@@ -15,6 +15,12 @@ public static class EnvironmentInfrastructureExtensions
         services.TryAddSingleton<IWorkspaceRoot>(sp => sp.GetRequiredService<WorkspaceRoot>());
         services.TryAddSingleton<IFileSystem, FileSystemService>();
         services.TryAddSingleton<IShellRunner, ShellRunner>();
+        services.TryAddSingleton<IKnowledgeBase>(sp =>
+        {
+            // Read-only, optional. Settings are loaded once; changing Ass:KnowledgeBasePath needs a restart (like the command policy).
+            var settings = sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+            return new KnowledgeBaseService(settings.KnowledgeBasePath);
+        });
         services.TryAddSingleton<IProjectService, ProjectService>();
         services.TryAddSingleton<ICommandPolicy>(sp =>
         {

@@ -164,6 +164,7 @@ public class TestingHandlerTests
         s.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IShellRunner>(shell);
+        s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<ICommandPolicy>(new Policy(decide ?? (_ => CommandDecision.Allow)));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(fs);
