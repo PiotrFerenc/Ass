@@ -38,10 +38,13 @@ jobs:
           sed -i '/<Folder Name="\/tests\/">/,/<\/Folder>/d' "stage/ass-${TAG}/Ass.slnx"
           (cd stage && zip -qr -9 "../ass-${TAG}-src.zip" "ass-${TAG}")
           unzip -l "ass-${TAG}-src.zip" | tail -n 3
+          # wrap the source zip in an outer zip: the release asset is ass-<tag>.zip containing ass-<tag>-src.zip
+          zip -q -0 "ass-${TAG}.zip" "ass-${TAG}-src.zip"
+          unzip -l "ass-${TAG}.zip"
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${TAG}" "ass-${TAG}-src.zip" \
+          gh release create "${TAG}" "ass-${TAG}.zip" \
             --target "${GITHUB_SHA}" --title "${TAG}" --generate-notes
