@@ -130,6 +130,9 @@ public interface IApprovalAutoResolver
 {
     /// <summary>True when the pending approval request must be approved silently (no prompt).</summary>
     bool ShouldSkipPrompt(string toolName, IReadOnlyDictionary<string, object?>? arguments);
+
+    /// <summary>Same, for plan mode: only the built-in read-only allow-list is auto-approved (user-added AllowedCommands may mutate the workspace).</summary>
+    bool ShouldSkipPromptInPlanMode(string toolName, IReadOnlyDictionary<string, object?>? arguments);
 }
 
 internal sealed class ShellApprovalAutoResolver(ICommandPolicy policy) : IApprovalAutoResolver
@@ -140,6 +143,17 @@ internal sealed class ShellApprovalAutoResolver(ICommandPolicy policy) : IApprov
         var command = ToolArgs.Str(arguments, "command");
         if (string.IsNullOrWhiteSpace(command)) return false;
         return policy.Evaluate(command).Decision != CommandDecision.RequireApproval;
+    }
+
+    public bool ShouldSkipPromptInPlanMode(string toolName, IReadOnlyDictionary<string, object?>? arguments)
+    {
+        if (toolName != ToolNames.RunShell) return false;
+        var command = ToolArgs.Str(arguments, "command");
+        if (string.IsNullOrWhiteSpace(command)) return false;
+        var decision = policy.Evaluate(command).Decision;
+        if (decision == CommandDecision.Deny) return true; // rejected by the pipeline anyway
+        if (decision != CommandDecision.Allow) return false;
+        return policy is not IBuiltInCommandCheck builtIn || builtIn.IsAllowedByBuiltInList(command);
     }
 }
 

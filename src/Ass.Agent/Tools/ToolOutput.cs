@@ -7,7 +7,7 @@ namespace Ass.Agent.Tools;
 /// <summary>Formats Application results as bounded, model-friendly plain text. Line/column numbers are always 1-based.</summary>
 internal static partial class ToolOutput
 {
-    public const int MaxChars = 30_000;
+    public const int MaxChars = 12_000;
     public const int MaxListLines = 500;
     private const string TruncatedSymbolKind = "truncated";   // mirrors Ass.Infrastructure.Roslyn.TruncationMarker.Kind
     private const string TruncatedDiagnosticId = "ASS-TRUNCATED";

@@ -90,4 +90,19 @@ public class OptionsAndPromptTests
         Assert.NotEqual(a, HarnessAgentFactory.ComputeConfigHash(new AssSettings { Provider = "a", Model = "m2" }, [t1]));
         Assert.NotEqual(a, HarnessAgentFactory.ComputeConfigHash(new AssSettings { Provider = "a", Model = "m" }, []));
     }
+
+    [Fact]
+    public void Config_hash_changes_with_content_of_any_prompt()
+    {
+        var t = new[] { Harness.ReadTool() };
+        var st = new AssSettings { Provider = "a", Model = "m" };
+        string H(string a, string b, string c) => HarnessAgentFactory.ComputeConfigHash(st, t, SystemPromptBuilder.Fingerprint(a, b, c));
+        var h = H("sys", "plan", "exec");
+        Assert.Equal(h, H("sys", "plan", "exec"));
+        Assert.NotEqual(h, H("sys2", "plan", "exec"));
+        Assert.NotEqual(h, H("sys", "plan2", "exec"));
+        Assert.NotEqual(h, H("sys", "plan", "exec2"));
+        Assert.NotEqual(H("ab", "c", "d"), H("a", "bc", "d"));
+        Assert.Equal(HarnessAgentFactory.ComputeConfigHash(st, t), HarnessAgentFactory.ComputeConfigHash(st, t));
+    }
 }

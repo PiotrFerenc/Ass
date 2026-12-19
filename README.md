@@ -50,7 +50,7 @@ the project's `.ass/` is never read. Trust is bound to the skills' content hash,
 With `dotnet run`, the file that is read (and written) is the copy in the **build output** (`bin/.../appsettings.json`), which is
 re-copied from `src/Ass.Cli/appsettings.json` on rebuild only if the source is newer. During development prefer the `ASS_API_KEY`
 environment variable so the key never lands in a tracked file; never put a key in `src/Ass.Cli/appsettings.json`.
-An API key in the installed `appsettings.json` is allowed and is never logged.
+An API key in the installed `appsettings.json` is allowed and is never logged. Supply the key through the `ASS_API_KEY` (or `OPENAI_API_KEY`) environment variable; never commit it to the repository `appsettings.json`.
 
 Ass talks to one LLM through an **OpenAI-compatible endpoint** (Chat Completions); other providers are not supported.
 `Endpoint` must be an absolute http(s) URL (plain `http` works but logs a warning). `ApiKey` is optional: credentials may come

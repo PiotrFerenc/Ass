@@ -54,6 +54,9 @@ public interface IOpenSpec
 
 public interface ICommandPolicy { CommandEvaluation Evaluate(string command); }
 
+/// <summary>Optional capability of a command policy: true when the command is allowed by the built-in read-only list alone (ignoring user-added allow patterns).</summary>
+public interface IBuiltInCommandCheck { bool IsAllowedByBuiltInList(string command); }
+
 public interface IShellRunner { Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct); }
 
 public interface IGitService

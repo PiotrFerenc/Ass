@@ -82,6 +82,7 @@ public sealed class ChatLoop(
                 }
                 await RunTurnAsync(line, ct).ConfigureAwait(false);
                 await CheckBudgetAsync(ct).ConfigureAwait(false);
+                WarnContext();
             }
         }
         finally
@@ -89,6 +90,14 @@ public sealed class ChatLoop(
             input.SaveHistory();
             statusBar?.Disable();
         }
+    }
+
+    /// <summary>After a turn: once the context window is about 75% full, suggest starting a new session (compaction is off by default).</summary>
+    private void WarnContext()
+    {
+        if (usage?.TakeContextWarning() is not { } pct) return;
+        using var _ = gate.Enter();
+        KeyPrompt.Band(console, theme, $"{theme.Bullet} context  about {pct}% of the context window is used; consider /clear to start a new session");
     }
 
     /// <summary>After a turn: when the session budget is exceeded, warn and ask (y/n) whether to continue. n blocks further turns.</summary>

@@ -79,10 +79,10 @@ internal sealed class HarnessAgentFactory(
         return options;
     }
 
-    internal static string ComputeConfigHash(AssSettings settings, IEnumerable<AITool> tools)
+    internal static string ComputeConfigHash(AssSettings settings, IEnumerable<AITool> tools, string? promptFingerprint = null)
     {
         var names = string.Join(",", tools.Select(t => t.Name).Order(StringComparer.Ordinal));
-        var raw = $"{settings.EffectiveProvider}|{settings.Model}|{settings.MaxContextWindowTokens}|{names}|prompt:{SystemPromptBuilder.Version}";
+        var raw = $"{settings.EffectiveProvider}|{settings.Model}|{settings.MaxContextWindowTokens}|{names}|prompt:{promptFingerprint ?? SystemPromptBuilder.ContentFingerprint}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)))[..16].ToLowerInvariant();
     }
 }

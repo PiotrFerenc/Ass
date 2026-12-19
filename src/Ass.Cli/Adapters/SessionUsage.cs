@@ -18,6 +18,9 @@ public sealed class SessionUsage
     private decimal? _inPrice;
     private decimal? _outPrice;
     private long? _budget;
+    private long _lastIn;
+    private int _contextWindow;
+    private bool _contextWarned;
 
     public long InputTokens { get { lock (_lock) return _in; } }
     public long OutputTokens { get { lock (_lock) return _out; } }
@@ -46,10 +49,11 @@ public sealed class SessionUsage
         }
     }
 
-    public void Add(long? input, long? output)
+    public void Add(long? input, long? output, long? lastCallInput = null)
     {
         lock (_lock)
         {
+            if ((lastCallInput ?? input) is > 0) _lastIn = (lastCallInput ?? input)!.Value;
             _in += Math.Max(0, input ?? 0);
             _out += Math.Max(0, output ?? 0);
             _turns++;
@@ -59,7 +63,7 @@ public sealed class SessionUsage
     /// <summary>New session (/clear, /resume, model change): totals, budget window and the block are cleared.</summary>
     public void Reset()
     {
-        lock (_lock) { _in = _out = 0; _turns = 0; _budgetBaseline = 0; _blocked = false; }
+        lock (_lock) { _in = _out = 0; _lastIn = 0; _contextWarned = false; _turns = 0; _budgetBaseline = 0; _blocked = false; }
     }
 
     /// <summary>Starts a fresh budget window from the current total and lifts the block (/budget reset, or the user chose to continue).</summary>
@@ -67,6 +71,24 @@ public sealed class SessionUsage
     {
         lock (_lock) { _budgetBaseline = _in + _out; _blocked = false; }
     }
+
+    /// <summary>
+    /// Returns the context fill percentage (input tokens of the last turn vs the context window) once, when it first reaches
+    /// <see cref="ContextWarnPercent"/>; null otherwise. Re-arms after <see cref="Reset"/>.
+    /// </summary>
+    public int? TakeContextWarning()
+    {
+        lock (_lock)
+        {
+            if (_contextWarned || _contextWindow <= 0) return null;
+            var pct = (int)(_lastIn * 100 / _contextWindow);
+            if (pct < ContextWarnPercent) return null;
+            _contextWarned = true;
+            return pct;
+        }
+    }
+
+    public const int ContextWarnPercent = 75;
 
     public void Block() { lock (_lock) _blocked = true; }
 
@@ -76,6 +98,7 @@ public sealed class SessionUsage
         {
             _inPrice = settings.InputPricePerMillionTokens;
             _outPrice = settings.OutputPricePerMillionTokens;
+            _contextWindow = settings.MaxContextWindowTokens;
             _budget = settings.SessionTokenBudget is > 0 ? settings.SessionTokenBudget : null;
         }
     }

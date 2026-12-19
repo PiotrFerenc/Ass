@@ -12,7 +12,7 @@ public sealed record TodoUpdated(IReadOnlyList<TodoItemInfo> Items) : AgentEvent
 public sealed record ModeChanged(string Mode) : AgentEvent;
 public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
 public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
-public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens) : AgentEvent;
+public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null) : AgentEvent;
 public sealed record TurnError(Error Error) : AgentEvent;
 
 public sealed record ToolApprovalRequest(string RequestId, string ToolName, IReadOnlyDictionary<string, object?>? Arguments, string? DiffText);

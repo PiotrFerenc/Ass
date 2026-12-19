@@ -224,7 +224,7 @@ public class RunnerTests
     [Fact]
     public async Task Todo_tool_emits_TodoUpdated_and_mode_set_emits_ModeChanged()
     {
-        var (runner, client, _, _, _, dir) = Make(new ScriptedApprovals());
+        var (runner, client, _, _, _, dir) = Make(new ScriptedApprovals(ApprovalDecision.Approve)); // mode_set to execute now needs the user's approval
         using var _d = dir;
         client.Call("todos_add", new Dictionary<string, object?> { ["todos"] = new[] { new Dictionary<string, object?> { ["title"] = "step 1" } } }, "t1")
               .Call("mode_set", new Dictionary<string, object?> { ["mode"] = "execute" }, "m1")

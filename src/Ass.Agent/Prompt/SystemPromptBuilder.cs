@@ -5,9 +5,6 @@ namespace Ass.Agent.Prompt;
 
 internal static class SystemPromptBuilder
 {
-    /// <summary>Bump when the prompt changes materially; it is part of the session config hash.</summary>
-    public const string Version = "2";
-
     private static readonly Lazy<string> Template = new(() => Load("SystemPrompt.md"));
     private static readonly Lazy<string> Plan = new(() => Load("PlanMode.md"));
     private static readonly Lazy<string> Execute = new(() => Load("ExecuteMode.md"));
@@ -17,6 +14,17 @@ internal static class SystemPromptBuilder
 
     /// <summary>Instructions of the EXECUTE mode, see <see cref="PlanMode"/>.</summary>
     public static string ExecuteMode => Execute.Value;
+
+    /// <summary>Fingerprint of the prompt contents (system template + both mode prompts); part of the session config hash.</summary>
+    internal static string ContentFingerprint => Fingerprint(Template.Value, Plan.Value, Execute.Value);
+
+    internal static string Fingerprint(string template, string plan, string execute)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var part in new[] { template, plan, execute })
+            sb.Append(part.Length).Append(':').Append(part).Append('\n');
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sb.ToString())));
+    }
 
     private static string Load(string file)
     {

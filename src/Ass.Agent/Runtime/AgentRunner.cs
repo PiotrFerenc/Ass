@@ -56,6 +56,10 @@ internal sealed class AgentRunner(
     private static readonly HashSet<string> TodoTools = new(StringComparer.Ordinal) { "todos_add", "todos_complete", "todos_remove" };
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
+    /// <summary>Same tool + identical arguments + failing/identical result this many times in a row aborts the turn (the "5 fix rounds" rule of the prompt, enforced).</summary>
+    internal const int LoopThreshold = 4;
+    private sealed class LoopDetectedException(string message) : Exception(message);
+
     public string ConfigHash => configHash;
 
     public async Task<AgentSessionHandle> NewSessionAsync(CancellationToken ct) =>
@@ -104,7 +108,7 @@ internal sealed class AgentRunner(
     private async Task PumpAsync(AgentSessionHandle handle, string input, ChannelWriter<AgentEvent> writer, CancellationToken ct)
     {
         var cancelled = false;
-        long? inTok = null, outTok = null;
+        long? inTok = null, outTok = null, lastInTok = null;
         try
         {
             await hooks.BeginTurnAsync(ct).ConfigureAwait(false);
@@ -116,6 +120,10 @@ internal sealed class AgentRunner(
                 handle.Title = typed.Length <= 60 ? typed : typed[..60];
             }
             var names = new Dictionary<string, string>();
+            var callKeys = new Dictionary<string, string>();
+            var modeBefore = new Dictionary<string, string?>();
+            string? lastKey = null, lastResult = null;
+            var repeats = 0;
             var messages = new List<ChatMessage> { new(ChatRole.User, input) };
 
             while (true)
@@ -135,16 +143,31 @@ internal sealed class AgentRunner(
                                 break;
                             case FunctionCallContent call:
                                 names[call.CallId] = call.Name;
+                                callKeys[call.CallId] = CallKey(call);
+                                if (call.Name == ModeSetTool) modeBefore[call.CallId] = await GetModeAsync(handle, ct).ConfigureAwait(false);
                                 await writer.WriteAsync(new ToolCallStarted(call.CallId, call.Name, call.Arguments as IReadOnlyDictionary<string, object?>
                                     ?? call.Arguments?.ToDictionary(k => k.Key, k => k.Value)), CancellationToken.None).ConfigureAwait(false);
                                 break;
                             case FunctionResultContent res:
                                 var name = names.GetValueOrDefault(res.CallId, "?");
                                 await writer.WriteAsync(new ToolCallCompleted(res.CallId, name, res.Result?.ToString(), res.Exception is not null), CancellationToken.None).ConfigureAwait(false);
+                                if (name == ModeSetTool)
+                                    await GateModeSwitchAsync(res.CallId, modeBefore.GetValueOrDefault(res.CallId), handle, writer, ct).ConfigureAwait(false);
                                 await EmitStateEventsAsync(name, handle, writer, ct).ConfigureAwait(false);
+                                if (callKeys.TryGetValue(res.CallId, out var key))
+                                {
+                                    var resultText = res.Result?.ToString();
+                                    var same = key == lastKey && (res.Exception is not null || resultText == lastResult);
+                                    repeats = same ? repeats + 1 : 1;
+                                    lastKey = key; lastResult = resultText;
+                                    if (repeats >= LoopThreshold)
+                                        throw new LoopDetectedException($"Stopped: '{name}' was called {repeats} times in a row with identical arguments and the same failing/identical result. " +
+                                            "Change the approach or ask the user for guidance.");
+                                }
                                 break;
                             case UsageContent u:
                                 inTok = (inTok ?? 0) + (u.Details.InputTokenCount ?? 0);
+                                if (u.Details.InputTokenCount is > 0) lastInTok = u.Details.InputTokenCount; // last model call = current context size
                                 outTok = (outTok ?? 0) + (u.Details.OutputTokenCount ?? 0);
                                 break;
                         }
@@ -157,13 +180,17 @@ internal sealed class AgentRunner(
                 foreach (var req in pending)
                 {
                     var (toolName, args) = Describe(req);
-                    if (AutoApprovedSkillTools.Contains(toolName) || autoResolver?.ShouldSkipPrompt(toolName, args) == true)
+                    // Plan mode is checked BEFORE the silent shell allow-list: user-added AllowedCommands may mutate the workspace,
+                    // so in plan mode only the built-in read-only allow-list is auto-approved.
+                    var plan = await IsPlanModeAsync(handle, ct).ConfigureAwait(false);
+                    var skip = autoResolver is not null && (plan ? autoResolver.ShouldSkipPromptInPlanMode(toolName, args) : autoResolver.ShouldSkipPrompt(toolName, args));
+                    if (AutoApprovedSkillTools.Contains(toolName) || skip)
                     {
                         // Per-call dynamic approval (e.g. allow-listed shell command): approve silently, no prompt event.
                         responses.Add(req.CreateResponse(true));
                         continue;
                     }
-                    if (planGuard?.Reject(toolName, args) is { } blocked && await IsPlanModeAsync(handle, ct).ConfigureAwait(false))
+                    if (plan && planGuard?.Reject(toolName, args) is { } blocked)
                     {
                         // Plan mode is read-only: no prompt, the model is told why and what to do instead.
                         responses.Add(req.CreateResponse(false, blocked));
@@ -189,6 +216,10 @@ internal sealed class AgentRunner(
         {
             cancelled = true;
         }
+        catch (LoopDetectedException ex)
+        {
+            await writer.WriteAsync(new TurnError(Error.Of("agent.loop_detected", ex.Message)), CancellationToken.None).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             await writer.WriteAsync(new TurnError(Error.Of("agent.turn_failed", ex.Message)), CancellationToken.None).ConfigureAwait(false);
@@ -198,14 +229,46 @@ internal sealed class AgentRunner(
             try { await PersistAsync(handle).ConfigureAwait(false); }
             catch (Exception ex) { await writer.WriteAsync(new TurnError(Error.Of("session.persist_failed", ex.Message)), CancellationToken.None).ConfigureAwait(false); }
             try { await hooks.EndTurnAsync(CancellationToken.None).ConfigureAwait(false); } catch { /* hook failure must not break the stream */ }
-            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok), CancellationToken.None).ConfigureAwait(false);
+            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok), CancellationToken.None).ConfigureAwait(false);
             writer.TryComplete();
         }
     }
 
+    private const string ModeSetTool = "mode_set";
+
     private async Task<bool> IsPlanModeAsync(AgentSessionHandle handle, CancellationToken ct) =>
-        agent.GetService<AgentModeProvider>() is { } modes &&
-        string.Equals(await modes.GetModeAsync(handle.Session, ct).ConfigureAwait(false), "plan", StringComparison.OrdinalIgnoreCase);
+        string.Equals(await GetModeAsync(handle, ct).ConfigureAwait(false), "plan", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<string?> GetModeAsync(AgentSessionHandle handle, CancellationToken ct) =>
+        agent.GetService<AgentModeProvider>() is { } modes ? await modes.GetModeAsync(handle.Session, ct).ConfigureAwait(false) : null;
+
+    private static string CallKey(FunctionCallContent call)
+    {
+        try
+        {
+            var args = call.Arguments is null ? "" : JsonSerializer.Serialize(call.Arguments.OrderBy(k => k.Key, StringComparer.Ordinal).ToDictionary(k => k.Key, k => k.Value));
+            return call.Name + "\n" + args;
+        }
+        catch (Exception ex) when (ex is NotSupportedException or JsonException) { return call.Name + "\n" + call.Arguments?.Count; }
+    }
+
+    /// <summary>
+    /// The harness' own mode_set tool is injected per invocation and cannot be wrapped in an approval-required function, so the switch is
+    /// gated here: a model-initiated change away from plan mode must be confirmed by the user, otherwise it is reverted (the model gets the
+    /// harness' mode-change notification). The user's /mode command goes through SetModeAsync and is never gated.
+    /// </summary>
+    private async Task GateModeSwitchAsync(string callId, string? before, AgentSessionHandle handle, ChannelWriter<AgentEvent> writer, CancellationToken ct)
+    {
+        if (before is null || agent.GetService<AgentModeProvider>() is not { } modes) return;
+        var after = await modes.GetModeAsync(handle.Session, ct).ConfigureAwait(false);
+        if (string.Equals(before, after, StringComparison.OrdinalIgnoreCase) || string.Equals(after, "plan", StringComparison.OrdinalIgnoreCase)) return;
+        var request = new ToolApprovalRequest(callId, ModeSetTool, new Dictionary<string, object?> { ["mode"] = after }, $"Switch the agent from '{before}' to '{after}' mode (allows changing files and running commands).");
+        await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
+        var decision = await approvals.DecideAsync(request, ct).ConfigureAwait(false);
+        await writer.WriteAsync(new ApprovalResolved(callId, ModeSetTool, decision), CancellationToken.None).ConfigureAwait(false);
+        if (decision != ApprovalDecision.Reject) return;
+        await modes.SetModeAsync(handle.Session, before, false, ct).ConfigureAwait(false);
+    }
 
     private async Task EmitStateEventsAsync(string toolName, AgentSessionHandle handle, ChannelWriter<AgentEvent> writer, CancellationToken ct)
     {

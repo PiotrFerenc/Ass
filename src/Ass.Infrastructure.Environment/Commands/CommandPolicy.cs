@@ -9,7 +9,7 @@ namespace Ass.Infrastructure.Environment;
 /// and EVERY segment (and every substitution) must be allowed; chaining, substitution, redirections and subshells
 /// can never be auto-allowed. This is a guard-rail: the approval prompt remains the real boundary.
 /// </summary>
-internal sealed class CommandPolicy : ICommandPolicy
+internal sealed class CommandPolicy : ICommandPolicy, IBuiltInCommandCheck
 {
     private const int MaxDepth = 5;
 
@@ -38,8 +38,15 @@ internal sealed class CommandPolicy : ICommandPolicy
     private readonly string[] _allowed;
     private readonly string[] _denied;
 
+    private readonly AssSettings _settings;
+    private CommandPolicy? _builtInOnly;
+
+    public bool IsAllowedByBuiltInList(string command) =>
+        _useBuiltIn && (_builtInOnly ??= new CommandPolicy(_settings with { AllowedCommands = [] })).Evaluate(command).Decision == CommandDecision.Allow;
+
     public CommandPolicy(AssSettings settings, bool useBuiltInAllowList = true)
     {
+        _settings = settings;
         _useBuiltIn = useBuiltInAllowList;
         _allowed = [.. (useBuiltInAllowList ? DefaultAllowed : []), .. settings.AllowedCommands.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize)];
         _denied = [.. settings.DeniedCommands.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize)];
