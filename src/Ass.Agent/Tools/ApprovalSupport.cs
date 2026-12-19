@@ -143,6 +143,41 @@ internal sealed class ShellApprovalAutoResolver(ICommandPolicy policy) : IApprov
     }
 }
 
+/// <summary>
+/// Plan mode is read-only: every tool call that would reach the user's approval prompt (write/edit, refactoring and project edits, git,
+/// packages, EF, openspec_archive, shell commands needing approval, skill scripts) is rejected up front, except writing files that belong
+/// to planning: the OpenSpec change under openspec/changes (not the archive) and saved plans/notes under .ass/plans.
+/// Tools that never prompt (reads, previews, todos, file memory) are not affected.
+/// </summary>
+public interface IPlanModeGuard
+{
+    /// <summary>Null when the call may go on to the normal approval flow; otherwise the reason it is rejected (shown to the model).</summary>
+    string? Reject(string toolName, IReadOnlyDictionary<string, object?>? arguments);
+}
+
+internal sealed class PlanModeGuard(IWorkspaceRoot root) : IPlanModeGuard
+{
+    private static readonly string[] AllowedPrefixes = ["openspec/changes/", ".ass/plans/"];
+
+    public string? Reject(string toolName, IReadOnlyDictionary<string, object?>? arguments)
+    {
+        if (toolName is ToolNames.WriteFile or ToolNames.EditFile && IsPlanningFile(ToolArgs.Str(arguments, "path"))) return null;
+        return $"Blocked: '{toolName}' changes the workspace and plan mode is read-only. In plan mode you may only write the OpenSpec change files under " +
+               "openspec/changes/<id>/ (not archive/), a saved plan or notes under .ass/plans/, and file memory. Put this action in the plan instead; " +
+               "after the user approves the plan, switch to execute mode (mode_set) and do it there.";
+    }
+
+    private bool IsPlanningFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var resolved = root.Resolve(path); // symlinks and '..' resolved, must stay inside the workspace
+        if (resolved.IsFailure) return false;
+        var rel = root.ToRelative(resolved.Value);
+        if (rel.StartsWith("openspec/changes/archive/", StringComparison.OrdinalIgnoreCase)) return false;
+        return AllowedPrefixes.Any(p => rel.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
 /// <summary>Resets turn state at turn start: ITurnContext.BeginTurn (checkpoint flag) and the refactoring preview cache.</summary>
 internal sealed class BuiltInTurnHook(ITurnContext turn, PreviewCache cache) : IAgentTurnHooks
 {

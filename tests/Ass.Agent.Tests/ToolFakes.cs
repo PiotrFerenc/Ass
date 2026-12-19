@@ -161,6 +161,7 @@ internal sealed class ToolHost : IDisposable
     public FakePolicy Policy { get; } = new();
     public FakeShell Shell { get; } = new();
     public FakeKnowledgeBase Knowledge { get; } = new();
+    public FakeOpenSpec OpenSpec { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public ServiceProvider Services { get; }
 
@@ -172,6 +173,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<ICommandPolicy>(Policy);
         s.AddSingleton<IShellRunner>(Shell);
         s.AddSingleton<IKnowledgeBase>(Knowledge);
+        s.AddSingleton<IOpenSpec>(OpenSpec);
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
         s.AddSingleton<ICodeNavigation, FakeNav>();
@@ -237,4 +239,23 @@ internal sealed class FakeKnowledgeBase : IKnowledgeBase
     public Task<Result<IReadOnlyList<KnowledgeEntry>>> ListAsync(string? path, CancellationToken ct) =>
         Task.FromResult(NotConfigured is { } e ? Result<IReadOnlyList<KnowledgeEntry>>.Fail(e)
             : Result<IReadOnlyList<KnowledgeEntry>>.Ok(Files.Select(f => new KnowledgeEntry(f.Key, f.Value.Length)).ToList()));
+}
+
+/// <summary>Scriptable OpenSpec port.</summary>
+internal sealed class FakeOpenSpec : IOpenSpec
+{
+    public OpenSpecOverview Overview { get; set; } = new([], []);
+    public List<OpenSpecValidation> Validations { get; } = [];
+    public List<string> Archived { get; } = [];
+
+    public Task<Result<OpenSpecOverview>> ListAsync(CancellationToken ct) => Task.FromResult(Result<OpenSpecOverview>.Ok(Overview));
+
+    public Task<Result<IReadOnlyList<OpenSpecValidation>>> ValidateAsync(string? changeId, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<OpenSpecValidation>>.Ok(Validations.Where(v => changeId is null || v.ChangeId == changeId).ToList()));
+
+    public Task<Result<OpenSpecArchiveResult>> ArchiveAsync(string changeId, bool allowOpenTasks, CancellationToken ct)
+    {
+        Archived.Add($"{changeId}|{allowOpenTasks}");
+        return Task.FromResult(Result<OpenSpecArchiveResult>.Ok(new OpenSpecArchiveResult($"openspec/changes/archive/2026-12-19-{changeId}", ["openspec/specs/auth/spec.md"], 1, 2, 0, 0)));
+    }
 }

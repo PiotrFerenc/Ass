@@ -38,6 +38,20 @@ public interface IKnowledgeBase
     Task<Result<IReadOnlyList<KnowledgeEntry>>> ListAsync(string? path, CancellationToken ct);
 }
 
+/// <summary>
+/// OpenSpec spec-driven workflow in the workspace: current specs in openspec/specs/&lt;capability&gt;/spec.md, active changes in
+/// openspec/changes/&lt;id&gt;/ (proposal.md, tasks.md, design.md, specs/&lt;capability&gt;/spec.md with ADDED/MODIFIED/REMOVED/RENAMED deltas).
+/// Authoring happens with the ordinary file tools; this port does the deterministic parts.
+/// </summary>
+public interface IOpenSpec
+{
+    Task<Result<OpenSpecOverview>> ListAsync(CancellationToken ct);
+    /// <summary>Validates one change (null = all active changes), including a dry-run of merging its deltas into the current specs.</summary>
+    Task<Result<IReadOnlyList<OpenSpecValidation>>> ValidateAsync(string? changeId, CancellationToken ct);
+    /// <summary>Validates, merges the deltas into the specs and moves the change to openspec/changes/archive/yyyy-MM-dd-&lt;id&gt;.</summary>
+    Task<Result<OpenSpecArchiveResult>> ArchiveAsync(string changeId, bool allowOpenTasks, CancellationToken ct);
+}
+
 public interface ICommandPolicy { CommandEvaluation Evaluate(string command); }
 
 public interface IShellRunner { Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct); }

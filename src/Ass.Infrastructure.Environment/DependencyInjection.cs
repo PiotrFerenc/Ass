@@ -21,6 +21,7 @@ public static class EnvironmentInfrastructureExtensions
             var settings = sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
             return new KnowledgeBaseService(settings.KnowledgeBasePath);
         });
+        services.TryAddSingleton<IOpenSpec>(sp => new OpenSpecService(sp.GetRequiredService<WorkspaceRoot>()));
         services.TryAddSingleton<IProjectService, ProjectService>();
         services.TryAddSingleton<ICommandPolicy>(sp =>
         {

@@ -32,6 +32,7 @@ internal sealed class TestHost
         s.AddSingleton<ICommandPolicy>(new FakePolicy(decision));
         s.AddSingleton<IShellRunner>(Shell);
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
+        s.AddSingleton<IOpenSpec>(new NoOpenSpec());
         s.AddSingleton<IGitService>(Git);
         s.AddSingleton<ICheckpointService>(Checkpoints);
         s.AddSingleton<ICodeNavigation>(Nav);

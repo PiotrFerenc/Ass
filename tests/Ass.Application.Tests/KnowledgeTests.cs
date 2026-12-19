@@ -16,6 +16,16 @@ internal sealed class NoKnowledgeBase : IKnowledgeBase
         Task.FromResult(Result<IReadOnlyList<KnowledgeEntry>>.Ok([]));
 }
 
+/// <summary>Port stub for containers that only need the handlers to resolve.</summary>
+internal sealed class NoOpenSpec : IOpenSpec
+{
+    public Task<Result<OpenSpecOverview>> ListAsync(CancellationToken ct) => Task.FromResult(Result<OpenSpecOverview>.Ok(new OpenSpecOverview([], [])));
+    public Task<Result<IReadOnlyList<OpenSpecValidation>>> ValidateAsync(string? changeId, CancellationToken ct) =>
+        Task.FromResult(Result<IReadOnlyList<OpenSpecValidation>>.Ok([]));
+    public Task<Result<OpenSpecArchiveResult>> ArchiveAsync(string changeId, bool allowOpenTasks, CancellationToken ct) =>
+        Task.FromResult(Result<OpenSpecArchiveResult>.Ok(new OpenSpecArchiveResult("a", [], 0, 0, 0, 0)));
+}
+
 public class KnowledgeTests
 {
     [Theory]

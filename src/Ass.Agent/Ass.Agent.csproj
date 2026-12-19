@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Prompt\SystemPrompt.md" />
+    <EmbeddedResource Include="Prompt\PlanMode.md" />
+    <EmbeddedResource Include="Prompt\ExecuteMode.md" />
     <InternalsVisibleTo Include="Ass.Agent.Tests" />
   </ItemGroup>
 

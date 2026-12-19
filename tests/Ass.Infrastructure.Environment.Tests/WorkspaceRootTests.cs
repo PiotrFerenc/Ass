@@ -112,6 +112,27 @@ public class WorkspaceRootTests
         Assert.True(ws.Resolve(p).IsSuccess);
     }
 
+    [Theory]
+    [InlineData(".ass/plans/plan.md")]
+    [InlineData(".ass/plans/sub/notes.md")]
+    public void The_plans_folder_under_ass_is_writable(string p)
+    {
+        using var d = new TestDir(); var ws = d.Workspace();
+        Assert.True(ws.ResolveForWrite(p).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData(".ass/plans")]                     // the folder itself is not a file target
+    [InlineData(".ass/planss/x.md")]
+    [InlineData(".ass/plans/../memory/x.md")]
+    [InlineData(".ass/plans/.git/config")]
+    [InlineData(".ass/memory/x.md")]
+    public void Nothing_else_under_ass_becomes_writable(string p)
+    {
+        using var d = new TestDir(); var ws = d.Workspace();
+        Assert.Equal("path.protected", ws.ResolveForWrite(p).Error?.Code);
+    }
+
     [Fact]
     public void Empty_and_nul_paths_are_invalid()
     {

@@ -47,7 +47,8 @@ internal sealed class AgentRunner(
     IAgentTurnHooks hooks,
     IApprovalPreviewProvider? previews = null,
     TimeProvider? clock = null,
-    Tools.IApprovalAutoResolver? autoResolver = null) : IAgentRunner
+    Tools.IApprovalAutoResolver? autoResolver = null,
+    Tools.IPlanModeGuard? planGuard = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -162,6 +163,12 @@ internal sealed class AgentRunner(
                         responses.Add(req.CreateResponse(true));
                         continue;
                     }
+                    if (planGuard?.Reject(toolName, args) is { } blocked && await IsPlanModeAsync(handle, ct).ConfigureAwait(false))
+                    {
+                        // Plan mode is read-only: no prompt, the model is told why and what to do instead.
+                        responses.Add(req.CreateResponse(false, blocked));
+                        continue;
+                    }
                     var diff = previews is null ? null : await previews.GetDiffAsync(toolName, args, ct).ConfigureAwait(false);
                     var request = new ToolApprovalRequest(req.RequestId, toolName, args, diff);
                     await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
@@ -195,6 +202,10 @@ internal sealed class AgentRunner(
             writer.TryComplete();
         }
     }
+
+    private async Task<bool> IsPlanModeAsync(AgentSessionHandle handle, CancellationToken ct) =>
+        agent.GetService<AgentModeProvider>() is { } modes &&
+        string.Equals(await modes.GetModeAsync(handle.Session, ct).ConfigureAwait(false), "plan", StringComparison.OrdinalIgnoreCase);
 
     private async Task EmitStateEventsAsync(string toolName, AgentSessionHandle handle, ChannelWriter<AgentEvent> writer, CancellationToken ct)
     {

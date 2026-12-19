@@ -13,6 +13,9 @@ internal sealed class WorkspaceRoot : IWorkspaceRoot
     private const int MaxLinkHops = 40;
     private static readonly string[] ProtectedWriteSegments = [".git", ".ass"];
 
+    /// <summary>The one place under .ass the agent may write: plans and notes saved from plan mode (never state, sessions or memory).</summary>
+    public const string PlansDirectory = ".ass/plans";
+
     private readonly StringComparison _comparison;
 
     public WorkspaceRoot(IOptions<WorkspaceOptions> options) : this(options.Value.RootPath) { }
@@ -46,6 +49,7 @@ internal sealed class WorkspaceRoot : IWorkspaceRoot
         var resolved = Resolve(path);
         if (resolved.IsFailure) return resolved;
         var rel = ToRelative(resolved.Value);
+        if (rel.StartsWith(PlansDirectory + "/", _comparison) && !rel.Split('/').Skip(2).Any(seg => seg is ".git" or ".ass")) return resolved;
         foreach (var segment in rel.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             foreach (var protectedName in ProtectedWriteSegments)

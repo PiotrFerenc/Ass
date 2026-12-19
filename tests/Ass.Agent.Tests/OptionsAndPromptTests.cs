@@ -51,6 +51,24 @@ public class OptionsAndPromptTests
     }
 
     [Fact]
+    public void Each_mode_has_its_own_prompt_and_the_system_prompt_is_mode_neutral()
+    {
+        var o = HarnessAgentFactory.BuildOptions(new Ass.Application.Models.AssSettings(), Path.GetTempPath(), null, [], null).AgentModeProviderOptions!;
+        Assert.Equal(["plan", "execute"], o.Modes!.Select(m => m.Name));
+        var plan = o.Modes![0].Instructions;
+        var exec = o.Modes![1].Instructions;
+        Assert.Contains("Nothing in the workspace changes", plan);
+        Assert.Contains("openspec_validate", plan);
+        Assert.DoesNotContain("Work loop", plan);
+        Assert.Contains("Work loop", exec);
+        Assert.Contains("build_project", exec);
+        Assert.DoesNotContain("What you must not do", exec);
+        var system = SystemPromptBuilder.Build("/repo", null, "x");
+        Assert.DoesNotContain("Work loop", system);
+        Assert.DoesNotContain("What you must not do", system);
+    }
+
+    [Fact]
     public void Prompt_contains_environment_guidance_and_memory_only_when_present()
     {
         var p = SystemPromptBuilder.Build("/repo", "Always run tests.", "TestOS");

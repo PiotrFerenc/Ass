@@ -57,7 +57,16 @@ internal sealed class HarnessAgentFactory(
             MaxContextWindowTokens = settings.MaxContextWindowTokens,
             MaxOutputTokens = settings.MaxOutputTokens,
             MaximumIterationsPerRequest = settings.MaximumIterationsPerRequest,
-            AgentModeProviderOptions = new AgentModeProviderOptions { DefaultMode = "plan" },
+            AgentModeProviderOptions = new AgentModeProviderOptions
+            {
+                // One prompt per mode, delivered by the mode provider so the system prompt (and its cache) stays identical in both modes.
+                Modes =
+                [
+                    new AgentModeProviderOptions.AgentMode("plan", SystemPromptBuilder.PlanMode),
+                    new AgentModeProviderOptions.AgentMode("execute", SystemPromptBuilder.ExecuteMode),
+                ],
+                DefaultMode = "plan",
+            },
             FileMemoryStore = new FileSystemAgentFileStore(memoryDir),
             // See AgentFeatureOptions.EnableCompaction: MAF 1.29.0 compaction + TodoProvider loses history, so it is opt-in for now.
             DisableCompaction = !enableCompaction,

@@ -102,6 +102,19 @@ of the different words rank first; the best lines are shown with their Markdown 
 { "Ass": { "KnowledgeBasePath": "/home/me/wiki" } }
 ```
 
+## OpenSpec
+
+Ass has built-in support for [OpenSpec](https://github.com/Fission-AI/OpenSpec)-style spec-driven development in the workspace's `openspec/` directory
+(`specs/<capability>/spec.md` = current specs, `changes/<id>/` = proposals with `proposal.md`, `tasks.md`, optional `design.md` and spec deltas,
+`changes/archive/` = finished changes). The system prompt teaches the agent the propose → apply → archive flow; it writes proposals with the ordinary
+file tools (so you approve them as usual) and uses three tools for the mechanical parts:
+
+- `openspec_list` – specs and active changes with task progress (read-only).
+- `openspec_validate` – checks a change (or all): `proposal.md`, deltas under `## ADDED/MODIFIED/REMOVED/RENAMED Requirements`, SHALL/MUST and at least one `#### Scenario:` per requirement, and a dry-run merge into the current specs (read-only).
+- `openspec_archive` – merges the deltas into `openspec/specs/` and moves the change to `changes/archive/<date>-<id>`; nothing is written when validation fails, and it refuses open tasks unless told otherwise. Requires approval.
+
+The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CLI: there is no `openspec init`/`update`, and archiving covers the delta format above only.
+
 ## Slash commands
 
 `/help`, `/exit`, `/clear` (fresh conversation), `/todos`, `/mode [plan|execute]`, `/resume [id]`, `/model [name]`,

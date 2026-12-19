@@ -45,14 +45,14 @@ public static partial class ToolNames
     /// <summary>All tool names. Tool groups live in their own partial files (ToolNames.*.cs) to keep additions merge-friendly.</summary>
     public static IReadOnlyList<string> All => _all ??=
     [
-        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll,
+        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..OpenSpecAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
     public static IReadOnlySet<string> AlwaysApproval => _approval ??= new HashSet<string>(StringComparer.Ordinal)
         { WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
         .Concat(NavigationApproval).Concat(TestingApproval).Concat(ProjectApproval).Concat(NuGetApproval)
-        .Concat(GeneratorsApproval).Concat(EfApproval).ToHashSet(StringComparer.Ordinal);
+        .Concat(GeneratorsApproval).Concat(EfApproval).Concat(OpenSpecApproval).ToHashSet(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -74,7 +74,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         var tools = new List<AIFunction>
         {
             Fn(ToolNames.ReadFile, "Reads a text file inside the workspace. Returns numbered lines (the numbers are not part of the file). Large files are truncated: use offset_line (1-based) and max_lines to page.", ReadFile),
-            Fn(ToolNames.WriteFile, "Creates or overwrites a whole file inside the workspace. Requires user approval. Prefer edit_file for small changes; never write under .ass/.", WriteFile),
+            Fn(ToolNames.WriteFile, "Creates or overwrites a whole file inside the workspace. Requires user approval. Prefer edit_file for small changes; never write under .ass/ (except .ass/plans/ for saved plans and notes).", WriteFile),
             Fn(ToolNames.EditFile, "Replaces exact text in a file. old_text must match exactly once (including whitespace) unless replace_all is true. Requires user approval. Returns the applied diff.", EditFile),
             Fn(ToolNames.Glob, "Lists files matching a glob pattern (e.g. 'src/**/*.cs'). Respects .gitignore. Output is capped.", Glob),
             Fn(ToolNames.Grep, "Searches file contents with a regular expression. Optional glob filter limits the files searched. Returns 'path:line: text' (line is 1-based). Output is capped.", Grep),
@@ -113,6 +113,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(GeneratorTools());
         tools.AddRange(EfTools());
         tools.AddRange(KnowledgeTools());
+        tools.AddRange(OpenSpecTools());
         return tools.Select(Wrap).ToList();
     }
 
