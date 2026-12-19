@@ -113,7 +113,52 @@ file tools (so you approve them as usual) and uses three tools for the mechanica
 - `openspec_validate` – checks a change (or all): `proposal.md`, deltas under `## ADDED/MODIFIED/REMOVED/RENAMED Requirements`, SHALL/MUST and at least one `#### Scenario:` per requirement, and a dry-run merge into the current specs (read-only).
 - `openspec_archive` – merges the deltas into `openspec/specs/` and moves the change to `changes/archive/<date>-<id>`; nothing is written when validation fails, and it refuses open tasks unless told otherwise. Requires approval.
 
+### Using it
+
+1. **Set up.** Ass never creates `openspec/` on its own; ask for it ("set up openspec in this project"). Layout:
+   ```
+   openspec/
+     specs/<capability>/spec.md     current specs (source of truth)
+     changes/<id>/                  a proposed change: proposal.md, tasks.md, design.md (optional)
+       specs/<capability>/spec.md   deltas
+     changes/archive/               finished changes
+   ```
+2. **Plan (PLAN mode, the default).** Describe the feature, e.g. "add two-factor login, use OpenSpec". The agent reads the code and specs, writes the
+   proposal under `openspec/changes/<id>/` (you approve the writes), runs `openspec_validate`, fixes the issues and asks you to approve the plan.
+   Nothing else is writable in plan mode (see below).
+3. **Implement (EXECUTE mode).** After approving, switch with `/mode execute`. The agent works through `tasks.md`, builds and tests after each step and ticks `- [x]`.
+4. **Archive.** When every task is done and you agree, the agent calls `openspec_archive` (asks for approval): the deltas are merged into
+   `openspec/specs/` and the change moves to `changes/archive/<date>-<id>`.
+
+A delta file groups requirements under `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements` and `## RENAMED Requirements`
+(renames as two lines: ``- FROM: `### Requirement: Old` `` then ``- TO: `### Requirement: New` ``):
+
+```markdown
+## ADDED Requirements
+### Requirement: Two factor
+The system SHALL ask for a code after the password.
+
+#### Scenario: Valid code
+- **WHEN** the user enters a valid code
+- **THEN** the session starts
+```
+
+Every added or modified requirement needs SHALL or MUST and at least one `#### Scenario:`; a MODIFIED requirement carries its complete new text and the
+exact current name. Useful prompts: "show the openspec status" (`openspec_list`), "validate change add-2fa" (`openspec_validate`). Bug fixes, typos and
+changes without behavior impact need no proposal. Specs change only through archiving, never by hand while a change is in progress.
+
 The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CLI: there is no `openspec init`/`update`, and archiving covers the delta format above only.
+
+## Plan and execute modes
+
+Sessions start in PLAN mode; switch with `/mode plan|execute` (the agent can also switch itself with `mode_set`). Each mode has its own prompt
+(`Prompt/PlanMode.md`, `Prompt/ExecuteMode.md`), delivered next to the shared system prompt so prompt caching keeps working.
+
+- **PLAN** is read-only: explore, then a plan with steps, tests and risks (mirrored in the todo list), ending with a request for your approval.
+  Any tool call that would need approval is rejected up front without a prompt, with a message telling the agent to put it in the plan instead.
+  Exceptions: writing `openspec/changes/**` (not `archive/`), plans and notes under `.ass/plans/` (the only part of `.ass` the agent may write) and file memory.
+- **EXECUTE** carries out the plan one todo item at a time: smallest change, build and tests after each step, no scope creep. If the code contradicts
+  the plan it stops and goes back to plan mode. It ends with an honest report of build and test results. Nothing is blocked beyond the usual approvals.
 
 ## Slash commands
 
