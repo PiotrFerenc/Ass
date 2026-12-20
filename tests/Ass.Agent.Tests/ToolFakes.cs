@@ -163,6 +163,7 @@ internal sealed class ToolHost : IDisposable
     public FakeKnowledgeBase Knowledge { get; } = new();
     public FakeOpenSpec OpenSpec { get; } = new();
     public FakeLessonStore Lessons { get; } = new();
+    public FakeRepoMapSource RepoMapSource { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public ServiceProvider Services { get; }
 
@@ -179,6 +180,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
         s.AddSingleton<ICodeNavigation, FakeNav>();
+        s.AddSingleton<IRepoMapSource>(RepoMapSource);
         s.AddSingleton<IDiagnosticsService, FakeDiagnostics>();
         s.AddSingleton<IRefactoringService, FakeRefactoring>();
         s.AddSingleton<ICodeGenerators, FakeCodeGenerators>();
@@ -296,4 +298,12 @@ internal class FakeLessonStoreBase : Ass.Application.Abstractions.ILessonStore
     public Task MarkUsedAsync(IEnumerable<string> ids, CancellationToken ct) => throw new IOException("disk");
     public Task<Result> RetireAsync(string id, CancellationToken ct) => throw new IOException("disk");
     public Task<Result<Lesson>> RateAsync(string id, LessonVerdict verdict, CancellationToken ct) => throw new IOException("disk");
+}
+
+internal sealed class FakeRepoMapSource : IRepoMapSource
+{
+    public Ass.Application.Models.RepoMap? Map { get; set; }
+    public Error? Failure { get; set; }
+    public Task<Result<Ass.Application.Models.RepoMap>> GetAsync(CancellationToken ct) =>
+        Task.FromResult(Failure is { } e ? Result<Ass.Application.Models.RepoMap>.Fail(e) : Result<Ass.Application.Models.RepoMap>.Ok(Map ?? new Ass.Application.Models.RepoMap([])));
 }
