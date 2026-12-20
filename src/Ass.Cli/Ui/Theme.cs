@@ -25,7 +25,7 @@ public sealed class Theme
     public Style Code { get; }
     public Style AddedLine { get; }
     public Style RemovedLine { get; }
-    /// <summary>Banner for an approval request: warm text on a tinted band.</summary>
+    /// <summary>Banner for an approval request: inverted, bold band (text on the accent colour), distinct from PLAN mode text.</summary>
     public Style Alert { get; }
     public bool Light { get; }
 
@@ -46,7 +46,7 @@ public sealed class Theme
         {
             // Minimal palette (design variant E): terminal-default text, grey secondary text, one warm accent.
             // Colours are true-colour values; Spectre downgrades them on 256/16-colour terminals.
-            var dim = light ? new Color(0x6B, 0x6B, 0x73) : new Color(0x8A, 0x8A, 0x93);
+            var dim = light ? new Color(0x55, 0x55, 0x5D) : new Color(0xA3, 0xA3, 0xAB);
             var acc = light ? new Color(0x9A, 0x5B, 0x00) : new Color(0xE8, 0xB8, 0x6B);
             var ok = light ? new Color(0x1F, 0x7A, 0x45) : new Color(0x8F, 0xC9, 0xA0);
             var err = light ? new Color(0xB3, 0x26, 0x1E) : new Color(0xE8, 0x8A, 0x8A);
@@ -61,13 +61,14 @@ public sealed class Theme
             Removed = new Style(err);
             AddedLine = new Style(ok, addBg);
             RemovedLine = new Style(err, delBg);
-            Alert = new Style(acc, light ? new Color(0xFF, 0xEF, 0xCC) : new Color(0x3A, 0x30, 0x1C), Decoration.Bold);
+            // Inverted band: light text on the accent (light theme) / dark text on the accent (dark theme).
+            Alert = new Style(light ? new Color(0xFF, 0xFF, 0xFF) : new Color(0x1A, 0x1A, 0x1A), acc, Decoration.Bold);
             Hunk = new Style(dim);
             Heading = new Style(decoration: Decoration.Bold);
             Keyword = new Style(light ? new Color(0x6A, 0x4C, 0xC4) : new Color(0xB9, 0xA3, 0xFF));
             StringLiteral = new Style(light ? new Color(0xA0, 0x4A, 0x10) : new Color(0xF2, 0xB3, 0x8A));
             Comment = new Style(dim);
-            Number = new Style(acc);
+            Number = new Style(light ? new Color(0x1F, 0x6F, 0x8B) : new Color(0x7D, 0xB8, 0xC4));
             Code = Plain;
         }
         else
@@ -98,7 +99,18 @@ public sealed class Theme
         var noColorEnv = !string.IsNullOrEmpty(getEnv("NO_COLOR"));
         var caps = console.Profile.Capabilities;
         var color = !noColorEnv && caps.ColorSystem != ColorSystem.NoColors;
-        var light = string.Equals(getEnv("ASS_THEME"), "light", StringComparison.OrdinalIgnoreCase);
-        return new Theme(color, caps.Unicode, light);
+        return new Theme(color, caps.Unicode, DetectLight(getEnv));
+    }
+
+    /// <summary>ASS_THEME=light|dark|auto (default auto). Auto reads COLORFGBG ("fg;bg" or "fg;default;bg"); unknown means dark.</summary>
+    internal static bool DetectLight(Func<string, string?> getEnv)
+    {
+        var mode = getEnv("ASS_THEME")?.Trim();
+        if (string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase)) return false;
+        var fgbg = getEnv("COLORFGBG");
+        if (string.IsNullOrWhiteSpace(fgbg)) return false;
+        var parts = fgbg.Split(';');
+        return int.TryParse(parts[^1], out var bg) && bg is 7 or 15;
     }
 }

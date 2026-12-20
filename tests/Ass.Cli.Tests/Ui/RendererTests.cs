@@ -59,7 +59,9 @@ public class RendererTests
         r.RenderToolCall(new ToolCallStatus("shell", null, ToolCallState.Failed, TimeSpan.FromMilliseconds(30), "boom"));
         var o = c.Output;
         Assert.Contains("read_file(a.cs)", o);
-        Assert.Contains("completed 1.5s", o);
+        Assert.Contains("read_file(a.cs) 1.5s", o);
+        Assert.DoesNotContain("completed", o);
+        Assert.Contains("v read_file(a.cs) 1.5s", o);
         Assert.Contains("shell failed: boom", o);
         Assert.Contains("30ms", o);
     }
@@ -72,8 +74,8 @@ public class RendererTests
         r.RenderTodos([new("one", TodoStatus.Done), new("two", TodoStatus.InProgress), new("three", TodoStatus.Pending)]);
         r.RenderMode(AgentMode.Plan);
         var o = c.Output;
-        Assert.Contains("[x] one", o);
-        Assert.Contains("[~] two", o);
+        Assert.Contains("v one", o);
+        Assert.Contains("> two", o);
         Assert.Contains("[ ] three", o);
         Assert.Contains("1/3", o);
         Assert.Contains("[PLAN]", o);
@@ -125,5 +127,149 @@ public class RendererTests
         Assert.Contains("gpt-x", c.Output);
         Assert.Contains("[EXECUTE]", c.Output);
         Assert.Contains("/ws", c.Output);
+    }
+
+    private static (Spectre.Console.IAnsiConsole C, StringWriter Sw) ColorConsole()
+    {
+        var sw = new StringWriter();
+        var c = Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings
+        {
+            Ansi = Spectre.Console.AnsiSupport.Yes,
+            ColorSystem = Spectre.Console.ColorSystemSupport.TrueColor,
+            Out = new Spectre.Console.AnsiConsoleOutput(sw),
+        });
+        return (c, sw);
+    }
+
+    private static string Render(string md, Action<StreamingRenderer>? post = null)
+    {
+        var c = T.Console();
+        var r = new StreamingRenderer(c, T.Theme(c));
+        r.Append(md);
+        r.Complete();
+        return c.Output;
+    }
+
+    [Fact]
+    public void Table_is_rendered_as_aligned_columns()
+    {
+        var o = Render("intro\n| Name | Qty |\n|---|---|\n| apple | 10 |\n| kiwi | 2 |\nafter\n");
+        Assert.DoesNotContain("|---|", o);
+        Assert.Contains("Name  | Qty", o);
+        Assert.Contains("apple | 10", o);
+        Assert.Contains("kiwi  | 2", o);
+        Assert.Contains("------+---", o);
+        Assert.Contains("after", o);
+    }
+
+    [Fact]
+    public void Table_streamed_char_by_char_and_truncated()
+    {
+        var c = T.Console(width: 30);
+        var r = new StreamingRenderer(c, T.Theme(c));
+        foreach (var ch in "| A | B |\n|--|--|\n| " + new string('x', 80) + " | y |\n") r.Append(ch.ToString());
+        r.Complete();
+        Assert.Contains("…", c.Output);
+        Assert.All(c.Output.Split('\n'), l => Assert.True(l.TrimEnd().Length <= 30));
+    }
+
+    [Fact]
+    public void Headings_horizontal_rule_numbered_list_and_links()
+    {
+        var o = Render("## Two\n### Three\n---\n***\n1. first\n12. twelfth\nsee [docs](http://x.io/a) now\n3.14 pi\n");
+        Assert.Contains("Two", o);
+        Assert.DoesNotContain("##", o);
+        Assert.Contains(new string('-', 60), o);
+        Assert.Contains("1. first", o);
+        Assert.Contains("12. twelfth", o);
+        Assert.Contains("see docs (http://x.io/a) now", o);
+        Assert.DoesNotContain("[docs]", o);
+        Assert.Contains("3.14 pi", o);
+    }
+
+    [Fact]
+    public void Link_split_across_deltas()
+    {
+        var c = T.Console();
+        var r = new StreamingRenderer(c, T.Theme(c));
+        foreach (var part in new[] { "go [te", "xt](ht", "tp://a) ok" }) r.Append(part);
+        r.Complete();
+        Assert.Contains("go text (http://a) ok", c.Output);
+    }
+
+    [Fact]
+    public void Heading_levels_use_different_styles()
+    {
+        var (c, sw) = ColorConsole();
+        var r = new StreamingRenderer(c, Theme.For(c, _ => null));
+        r.Append("# a\n## b\n### c\n");
+        r.Complete();
+        var lines = sw.ToString().Split('\n');
+        Assert.NotEqual(lines[0], lines[1].Replace("b", "a"));
+        Assert.NotEqual(lines[1], lines[2].Replace("c", "b"));
+    }
+
+    [Fact]
+    public void Diff_block_lines_are_colored_by_kind()
+    {
+        var (c, sw) = ColorConsole();
+        var r = new StreamingRenderer(c, Theme.For(c, _ => null));
+        r.Append("```diff\n@@ -1 +1 @@\n-old\n+new\n ctx\n```\n");
+        r.Complete();
+        var l = sw.ToString().Split('\n');
+        Assert.Contains("-old", l[2]);
+        Assert.Contains("+new", l[3]);
+        Assert.NotEqual(l[2].Replace("-old", "X"), l[3].Replace("+new", "X")); // different SGR for removed vs added
+        Assert.NotEqual(l[1].Replace("@@ -1 +1 @@", "X"), l[3].Replace("+new", "X"));
+    }
+
+    [Fact]
+    public void Non_code_languages_do_not_highlight_keywords()
+    {
+        var (c, sw) = ColorConsole();
+        var r = new StreamingRenderer(c, Theme.For(c, _ => null));
+        r.Append("```text\nreturn if class\n```\n```csharp\nreturn if class\n```\n");
+        r.Complete();
+        var l = sw.ToString().Split('\n');
+        Assert.Contains("return if class", l[1]);          // plain: one unbroken run
+        Assert.DoesNotContain("return if class", l[4]);    // csharp: split into keyword tokens
+    }
+
+    [Fact]
+    public void Empty_tag_prose_is_plain_but_code_like_lines_highlight()
+    {
+        var (c, sw) = ColorConsole();
+        var r = new StreamingRenderer(c, Theme.For(c, _ => null));
+        r.Append("```\nreturn if class\nreturn x;\n```\n");
+        r.Complete();
+        var l = sw.ToString().Split('\n');
+        Assert.Contains("return if class", l[1]);
+        Assert.DoesNotContain("return x;", l[2]);
+    }
+
+    [Fact]
+    public void Hex_literal_is_a_single_number_token()
+    {
+        var (c, sw) = ColorConsole();
+        var r = new StreamingRenderer(c, Theme.For(c, _ => null));
+        r.Append("```csharp\nx = 0x1F;\n```\n");
+        r.Complete();
+        Assert.Contains("0x1F", sw.ToString());
+    }
+
+    [Fact]
+    public void Todo_change_prints_single_line()
+    {
+        var c = T.Console();
+        new StreamingRenderer(c, T.Theme(c)).RenderTodoChange(new("write tests", TodoStatus.Done), 3, 7);
+        Assert.Contains("v write tests (3/7)", c.Output);
+    }
+
+    [Fact]
+    public void Tool_group_line_and_ascii_glyphs()
+    {
+        var c = T.Console();
+        new StreamingRenderer(c, T.Theme(c)).RenderToolGroup("read_file", 5);
+        Assert.Contains("v read_file x5", c.Output);
     }
 }

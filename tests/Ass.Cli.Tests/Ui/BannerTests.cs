@@ -1,0 +1,46 @@
+using Ass.Cli.Ui;
+
+namespace Ass.Cli.Tests.Ui;
+
+public class BannerTests
+{
+    [Fact]
+    public void Banner_shows_model_mode_workspace_and_hints_without_colour()
+    {
+        var c = T.Console();
+        Banner.Render(c, new Theme(useColor: false, unicode: true), "gpt-x", AgentMode.Plan, "/home/u/Shop");
+        var o = c.Output;
+        Assert.Contains("ass", o);
+        Assert.Contains("gpt-x", o);
+        Assert.Contains("[PLAN]", o);
+        Assert.Contains("/home/u/Shop", o);
+        Assert.Contains("/help for commands", o);
+        Assert.Contains("/mode plan|execute", o);
+        Assert.Contains("Ctrl+C", o);
+    }
+
+    [Fact]
+    public void Version_has_no_commit_suffix_and_is_shown_when_known()
+    {
+        var v = Banner.Version();
+        Assert.DoesNotContain("+", v);
+        var c = T.Console();
+        Banner.Render(c, new Theme(useColor: false, unicode: false), "m", AgentMode.Execute, "/w");
+        if (v.Length > 0) Assert.Contains($"ass v{v}", c.Output);
+        Assert.Contains("[EXECUTE]", c.Output);
+        Assert.Contains("/help for commands - /mode", c.Output);
+    }
+
+    [Fact]
+    public void Logo_uses_block_letters_with_unicode_and_ascii_art_without()
+    {
+        var u = T.Console();
+        Banner.Render(u, new Theme(useColor: false, unicode: true), "m", AgentMode.Execute, "/w");
+        Assert.Contains("███████╗", u.Output);
+
+        var a = T.Console();
+        Banner.Render(a, new Theme(useColor: false, unicode: false), "m", AgentMode.Execute, "/w");
+        Assert.Contains("/_/   \\_\\", a.Output);
+        Assert.DoesNotContain("█", a.Output);
+    }
+}

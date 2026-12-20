@@ -1,5 +1,6 @@
 using Ass.Agent.Runtime;
 using Ass.Cli.Ui;
+using Ass.Cli.Ui.Commands;
 using Spectre.Console;
 using AgentDecision = Ass.Agent.Runtime.ApprovalDecision;
 
@@ -13,13 +14,20 @@ public sealed class AgentEventRenderer(
     ISessionStateSink state,
     WorkspaceInvalidator invalidator,
     TimeProvider? time = null,
-    SessionUsage? usage = null)
+    SessionUsage? usage = null,
+    bool? animate = null,
+    StatusBar? statusBar = null,
+    ISessionControl? session = null)
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Dictionary<string, (DateTimeOffset Start, string? Summary)> _calls = new();
     private StreamingRenderer _stream = new(console, theme);
-    private readonly bool _animate = !Console.IsOutputRedirected
-        && console.Profile.Capabilities is { Ansi: true, Interactive: true };
+    private readonly bool _animate = animate ?? (!Console.IsOutputRedirected
+        && console.Profile.Capabilities is { Ansi: true, Interactive: true });
+    private sealed record Group(string Name, int Count, int Rows);
+    private Group? _group;
+    private AgentMode? _lastMode;
+    private IReadOnlyList<TodoItem>? _lastTodos;
     private Timer? _spinner;
     private bool _spinCurrent;
     private long _spinVersion;
@@ -34,6 +42,7 @@ public sealed class AgentEventRenderer(
     {
         _stream = new StreamingRenderer(console, theme);
         _calls.Clear();
+        _group = null;
         LastError = null;
     }
 
@@ -64,7 +73,11 @@ public sealed class AgentEventRenderer(
     {
         using var _ = gate.Enter();
         if (_spinCurrent && !(ev is ToolCallCompleted done0 && done0.CallId == _spinCallId))
+        {
             StopSpinner(clear: false);
+            _group = null; // the stopped spinner left an extra line behind: rows can no longer be rewound reliably
+        }
+        if (ev is not (ToolCallStarted or ToolCallCompleted)) _group = null;
         switch (ev)
         {
             case TextDelta t:
@@ -89,15 +102,20 @@ public sealed class AgentEventRenderer(
             }
             case ToolCallCompleted c:
             {
-                if (_spinCurrent && c.CallId == _spinCallId) StopSpinner(clear: true);
+                var cleanSlot = _animate && _spinCurrent && c.CallId == _spinCallId;
+                if (cleanSlot) StopSpinner(clear: true);
                 _stream.Complete();
                 _calls.Remove(c.CallId, out var call);
                 TimeSpan? dur = call.Start == default ? null : _time.GetUtcNow() - call.Start;
                 var failed = c.IsError || (c.Result?.StartsWith("ERROR", StringComparison.Ordinal) ?? false);
-                _stream.RenderToolCall(new ToolCallStatus(c.ToolName, call.Summary,
-                    failed ? ToolCallState.Failed : ToolCallState.Completed, dur, failed ? c.Result : null));
+                var status = new ToolCallStatus(c.ToolName, call.Summary,
+                    failed ? ToolCallState.Failed : ToolCallState.Completed, dur, failed ? c.Result : null);
+                RenderCompleted(status, cleanSlot);
                 if (invalidator.OnToolCompleted(c.CallId, c.ToolName))
+                {
                     Dim("  workspace will be reloaded on next use");
+                    _group = null;
+                }
                 break;
             }
             case TodoUpdated td:
@@ -105,15 +123,17 @@ public sealed class AgentEventRenderer(
                 _stream.Complete();
                 var items = td.Items.Select(i => new TodoItem(i.Title, i.IsComplete ? TodoStatus.Done : TodoStatus.Pending)).ToList();
                 state.TodosChanged(items);
-                _stream.RenderTodos(items);
+                RenderTodoUpdate(items);
                 break;
             }
             case ModeChanged m:
                 _stream.Complete();
                 if (Enum.TryParse<AgentMode>(m.Mode, ignoreCase: true, out var mode) && Enum.IsDefined(mode))
                 {
+                    var known = session?.Mode ?? _lastMode; // read before the sink updates it
                     state.ModeChanged(mode);
-                    _stream.RenderMode(mode);
+                    _lastMode = mode;
+                    if (known != mode) _stream.RenderMode(mode);
                 }
                 break;
             case LessonsRecalled lr:
@@ -137,10 +157,51 @@ public sealed class AgentEventRenderer(
                 _stream.Complete();
                 if (done.InputTokens is not null || done.OutputTokens is not null) usage?.Add(done.InputTokens, done.OutputTokens, done.LastInputTokens);
                 if (done.Cancelled) Dim("Turn cancelled.");
-                else if (done.InputTokens is not null || done.OutputTokens is not null)
+                else if ((done.InputTokens ?? 0) + (done.OutputTokens ?? 0) > 0 && statusBar is not { IsEnabled: true })
                     Dim($"{done.InputTokens ?? 0} in · {done.OutputTokens ?? 0} out tokens", rightAlign: true);
                 break;
         }
+    }
+
+    private void RenderCompleted(ToolCallStatus status, bool cleanSlot)
+    {
+        if (status.State != ToolCallState.Completed || !_animate || !cleanSlot)
+        {
+            _group = null;
+            _stream.RenderToolCall(status);
+            return;
+        }
+        var fits = _stream.CompletedLineWidth(status) < console.Profile.Width;
+        if (_group is { } g && g.Name == status.ToolName)
+        {
+            var count = g.Count + 1;
+            if (count >= 3)
+            {
+                _stream.RewindLines(g.Rows);
+                _stream.RenderToolGroup(status.ToolName, count);
+                _group = g with { Count = count, Rows = 1 };
+                return;
+            }
+            _stream.RenderToolCall(status);
+            _group = fits ? g with { Count = count, Rows = g.Rows + 1 } : null;
+            return;
+        }
+        _stream.RenderToolCall(status);
+        _group = fits ? new Group(status.ToolName, 1, 1) : null;
+    }
+
+    private void RenderTodoUpdate(IReadOnlyList<TodoItem> items)
+    {
+        var prev = _lastTodos;
+        _lastTodos = items;
+        var done = items.Count(t => t.Status == TodoStatus.Done);
+        if (prev is not null && prev.Count == items.Count && items.Count > 0 && prev.Zip(items).All(p => p.First.Text == p.Second.Text))
+        {
+            var changed = items.Where((t, i) => t.Status != prev[i].Status).ToList();
+            if (changed.Count == 0) return;
+            if (changed.Count == 1) { _stream.RenderTodoChange(changed[0], done, items.Count); return; }
+        }
+        _stream.RenderTodos(items);
     }
 
     private void Dim(string text, bool rightAlign = false)

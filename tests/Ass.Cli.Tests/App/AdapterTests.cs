@@ -185,7 +185,8 @@ public class AdapterTests
         var o = c.Output;
         Assert.Contains("Hello world", o);
         Assert.Contains("run_shell(command=rm x.cs)", o);
-        Assert.Contains("completed", o);
+        Assert.Contains("v run_shell(command=rm x.cs)", o);
+        Assert.DoesNotContain("completed", o);
         Assert.Contains("read_file", o);
         Assert.Contains("failed", o);
         Assert.Contains("write tests", o);

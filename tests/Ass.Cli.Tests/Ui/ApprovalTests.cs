@@ -74,4 +74,16 @@ public class ApprovalTests
         Assert.Equal(ApprovalChoice.Accept, d.Choice);
         Assert.Contains("l79", c.Output);
     }
+
+    [Fact]
+    public async Task Long_title_is_truncated_to_width_and_keeps_counters()
+    {
+        var c = T.Console(width: 60);
+        var req = new ApprovalRequest("run_command", new string('x', 300), "@@ -1 +1 @@\n-a\n+b");
+        await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(req);
+        var first = c.Output.Split('\n')[0].TrimEnd('\r');
+        Assert.True(first.Length <= 59, first.Length.ToString());
+        Assert.EndsWith("+1 -1", first.TrimEnd());
+        Assert.Contains("...", first);
+    }
 }

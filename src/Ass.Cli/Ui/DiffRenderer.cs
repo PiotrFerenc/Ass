@@ -9,6 +9,9 @@ public sealed partial class DiffRenderer
 {
     public const int DefaultMaxLines = 60;
 
+    /// <summary>Shared width of the approval banner and the tinted diff lines, so their edges line up.</summary>
+    public static int ContentWidth(IAnsiConsole console) => Math.Clamp(console.Profile.Width - 1, 20, 110);
+
     private readonly IAnsiConsole _console;
     private readonly Theme _theme;
 
@@ -44,8 +47,12 @@ public sealed partial class DiffRenderer
                 newNo = int.Parse(h.Groups[2].Value, CultureInfo.InvariantCulture);
                 Write(line, _theme.Hunk);
             }
+            else if (line.StartsWith("index ", StringComparison.Ordinal))
+            {
+                Write(line, _theme.Dim);
+            }
             else if (line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal)
-                     || line.StartsWith("diff ", StringComparison.Ordinal) || line.StartsWith("index ", StringComparison.Ordinal))
+                     || line.StartsWith("diff ", StringComparison.Ordinal))
             {
                 Write(line, _theme.Heading);
             }
@@ -65,7 +72,9 @@ public sealed partial class DiffRenderer
             }
             else
             {
-                Write($"{oldNo,5} {newNo,5} {line}", _theme.Plain);
+                _console.Write(new Text($"{oldNo,5} {newNo,5} ", _theme.Dim));
+                _console.Write(new Text(line, _theme.Plain));
+                _console.WriteLine();
                 oldNo++;
                 newNo++;
             }
@@ -76,7 +85,7 @@ public sealed partial class DiffRenderer
     /// <summary>Gutter in the dim style, then the changed line padded to a fixed width so its background reads as a band.</summary>
     private void WriteTinted(string gutter, string line, Style style)
     {
-        var width = Math.Clamp(_console.Profile.Width - gutter.Length - 2, 20, 110);
+        var width = Math.Max(1, ContentWidth(_console) - gutter.Length);
         _console.Write(new Text(gutter, _theme.Dim));
         _console.Write(new Text(_theme.UseColor && line.Length < width ? line.PadRight(width) : line, style));
         _console.WriteLine();

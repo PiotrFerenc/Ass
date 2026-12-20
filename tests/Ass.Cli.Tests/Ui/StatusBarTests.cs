@@ -1,13 +1,89 @@
+using System.Text.RegularExpressions;
 using Ass.Cli.Ui;
+using Spectre.Console;
 
 namespace Ass.Cli.Tests.Ui;
 
 public class StatusBarTests
 {
-    private static (StatusBar Bar, StringWriter Out) Make(bool active = true, bool color = true, int height = 24, int width = 80)
+    private static (StatusBar Bar, StringWriter Out) Make(bool active = true, bool color = true, int height = 24, int width = 80, bool unicode = true)
     {
         var o = new StringWriter();
-        return (new StatusBar(o, new Theme(color, unicode: true), active, () => height, () => width), o);
+        return (new StatusBar(o, new Theme(color, unicode), active, () => height, () => width), o);
+    }
+
+    private static double Lum(Color c)
+    {
+        static double Ch(byte v) { var x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
+        return 0.2126 * Ch(c.R) + 0.7152 * Ch(c.G) + 0.0722 * Ch(c.B);
+    }
+
+    private static double Contrast(Color a, Color b)
+    {
+        var (l1, l2) = (Lum(a), Lum(b));
+        return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    private static string Visible(string s)
+    {
+        // drop everything up to and including the row-select, then CSI/ESC sequences
+        var idx = s.IndexOf("[2K", StringComparison.Ordinal);
+        s = s[(idx + 3)..];
+        return Regex.Replace(s, "\u001b(\\[[0-9;]*[A-Za-z]|[78])", "");
+    }
+
+    [Theory]
+    [InlineData(20, true, true)]
+    [InlineData(40, true, true)]
+    [InlineData(80, true, true)]
+    [InlineData(20, false, false)]
+    [InlineData(40, true, false)]
+    [InlineData(80, false, true)]
+    public void Visible_line_never_exceeds_the_width_even_with_a_long_model(int width, bool color, bool unicode)
+    {
+        foreach (var mode in new[] { AgentMode.Plan, AgentMode.Execute })
+        foreach (var usage in new[] { null, "12.3k tok $0.42" })
+        {
+            var (bar, o) = Make(width: width, color: color, unicode: unicode);
+            bar.Enable();
+            o.GetStringBuilder().Clear();
+            bar.Render("anthropic/claude-sonnet-4-5-20250929-extended-thinking-preview", mode, "/home/u/some-quite-long-project-name", usage);
+            var vis = Visible(o.ToString());
+            Assert.True(vis.Length <= width, $"{vis.Length} > {width}: '{vis}'");
+            Assert.Contains(mode == AgentMode.Plan ? " PLAN " : " EXECUTE ", vis);
+        }
+    }
+
+    [Fact]
+    public void Long_model_is_cut_with_an_ellipsis_ascii_when_unicode_is_off()
+    {
+        var (bar, o) = Make(width: 40, unicode: false);
+        bar.Enable();
+        o.GetStringBuilder().Clear();
+        bar.Render("anthropic/claude-sonnet-4-5-20250929-extended", AgentMode.Plan, "/w/proj");
+        Assert.Contains("...", Visible(o.ToString()));
+    }
+
+    [Fact]
+    public void Wide_terminal_keeps_everything()
+    {
+        var (bar, o) = Make(width: 120);
+        bar.Enable();
+        o.GetStringBuilder().Clear();
+        bar.Render("gpt-x", AgentMode.Plan, "/w/proj", "1k tok");
+        var vis = Visible(o.ToString());
+        Assert.Contains(" gpt-x ", vis);
+        Assert.Contains("1k tok", vis);
+        Assert.Contains("proj", vis);
+        Assert.Contains("/help", vis);
+        Assert.Equal(120, vis.Length);
+    }
+
+    [Fact]
+    public void Bar_text_has_wcag_AA_contrast_in_both_themes()
+    {
+        Assert.True(Contrast(StatusBar.DarkBarFg, StatusBar.DarkBarBg) >= 4.5);
+        Assert.True(Contrast(StatusBar.LightBarFg, StatusBar.LightBarBg) >= 4.5);
     }
 
     [Fact]
