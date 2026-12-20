@@ -8,6 +8,7 @@ public sealed record AssSettings
     public string? Model { get; init; }
     public string? ApiKey { get; init; }                      // optional (credentials may come from Headers); never logged
     public string? KnowledgeBasePath { get; init; }           // optional; directory the agent may search and read (read-only) with the knowledge_* tools
+    public string? SharedLessonsPath { get; init; }           // optional; directory of lessons shared between repositories (read-only for the agent; /learn share writes to it)
     public string? Endpoint { get; init; }                    // base URL of the OpenAI-compatible API, default https://api.openai.com/v1
     public Dictionary<string, string> Headers { get; init; } = new(StringComparer.OrdinalIgnoreCase); // extra HTTP headers for every request; VALUES ARE SECRETS
     public int MaxContextWindowTokens { get; init; } = 200_000;

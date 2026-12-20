@@ -43,29 +43,55 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
 
     public async Task<IReadOnlyList<LessonMatch>> SearchAsync(string query, int max, int minScore, CancellationToken ct)
     {
-        var terms = Tokens(query).Select(Stem).Distinct(StringComparer.Ordinal).ToList();
+        var terms = QueryTerms(query);
         if (terms.Count == 0 || max <= 0) return [];
         var active = (await LoadAllAsync(ct).ConfigureAwait(false)).Where(l => !l.Retired);
         var matches = new List<LessonMatch>();
         foreach (var l in active)
         {
-            var tags = Tokens(string.Join(' ', l.Tags)).Select(Stem).ToHashSet(StringComparer.Ordinal);
-            var title = Tokens(l.Title).Select(Stem).ToHashSet(StringComparer.Ordinal);
-            var body = Tokens(l.Situation + " " + l.Rule).Select(Stem).ToHashSet(StringComparer.Ordinal);
-            var paths = Normalize(string.Join(' ', l.Paths));
-            var score = 0;
-            foreach (var t in terms)
-            {
-                if (tags.Contains(t)) score += 3;
-                if (title.Contains(t)) score += 2;
-                if (body.Contains(t)) score += 1;
-                if (t.Length >= 4 && paths.Contains(t, StringComparison.Ordinal)) score += 1;
-            }
+            var score = Score(l, terms);
             if (score >= Math.Max(1, minScore)) matches.Add(new LessonMatch(l, score));
         }
         return matches.OrderByDescending(m => m.Score).ThenByDescending(m => m.Lesson.Confirmations + m.Lesson.Hits)
             .ThenByDescending(m => m.Lesson.Created).ThenBy(m => m.Lesson.Id, StringComparer.Ordinal).Take(max).ToList();
     }
+
+    internal static List<string> QueryTerms(string query) => Tokens(query).Select(Stem).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>Keyword score of a lesson for the (stemmed) query terms; shared with the shared-lessons source so both rank alike.</summary>
+    internal static int Score(Lesson l, IReadOnlyList<string> terms)
+    {
+        var tags = Tokens(string.Join(' ', l.Tags)).Select(Stem).ToHashSet(StringComparer.Ordinal);
+        var title = Tokens(l.Title).Select(Stem).ToHashSet(StringComparer.Ordinal);
+        var body = Tokens(l.Situation + " " + l.Rule).Select(Stem).ToHashSet(StringComparer.Ordinal);
+        var paths = Normalize(string.Join(' ', l.Paths));
+        var score = 0;
+        foreach (var t in terms)
+        {
+            if (tags.Contains(t)) score += 3;
+            if (title.Contains(t)) score += 2;
+            if (body.Contains(t)) score += 1;
+            if (t.Length >= 4 && paths.Contains(t, StringComparison.Ordinal)) score += 1;
+        }
+        return score;
+    }
+
+    /// <summary>Writes a retired copy of <paramref name="shared"/> as .ass/lessons/&lt;id&gt;.md: the local tombstone that hides a shared lesson in this repository.</summary>
+    internal async Task<Result> WriteTombstoneAsync(Lesson shared, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var dir = WriteDirectory();
+            if (dir.IsFailure) return Result.Fail(dir.Error!);
+            return await WriteAsync(dir.Value, shared with { Shared = false, Retired = true, Hits = 0, Helped = 0, Misled = 0, LastUsed = null }, ct).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>Ids of every lesson file in this repository, retired ones included (they shadow shared lessons of the same id).</summary>
+    internal async Task<HashSet<string>> LocalIdsAsync(CancellationToken ct) =>
+        (await LoadAllAsync(ct).ConfigureAwait(false)).Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
 
     // ---- write side ----
 
@@ -201,19 +227,19 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
             var info = new FileInfo(path);
             if (!info.Exists || info.Length > MaxFileBytes || info.LinkTarget is not null) return null;   // symlinked lesson files are ignored
             var text = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
-            return Parse(Path.GetFileNameWithoutExtension(path), text);
+            return Parse(Path.GetFileNameWithoutExtension(path), text) is { } l ? l with { Shared = false } : null;   // a "scope: shared" marker in a repository file means nothing
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static async Task<Result> WriteAsync(string dir, Lesson l, CancellationToken ct)
+    internal static async Task<Result> WriteAsync(string dir, Lesson l, CancellationToken ct, bool overwrite = true)
     {
         var path = Path.Combine(dir, l.Id + ".md");
         var tmp = Path.Combine(dir, $".{l.Id}.{Guid.NewGuid():N}.tmp");
         try
         {
             await File.WriteAllTextAsync(tmp, Serialize(l), new UTF8Encoding(false), ct).ConfigureAwait(false);
-            File.Move(tmp, path, overwrite: true);
+            File.Move(tmp, path, overwrite);
             return Result.Ok();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -240,6 +266,7 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         sb.Append("helped: ").Append(l.Helped.ToString(CultureInfo.InvariantCulture)).Append('\n');
         sb.Append("misled: ").Append(l.Misled.ToString(CultureInfo.InvariantCulture)).Append('\n');
         sb.Append("status: ").Append(l.Retired ? "retired" : "active").Append('\n');
+        if (l.Shared) sb.Append("scope: shared\n");
         sb.Append("---\n\n## Situation\n").Append(l.Situation).Append("\n\n## Rule\n").Append(l.Rule).Append('\n');
         if (!string.IsNullOrWhiteSpace(l.Evidence)) sb.Append("\n## Evidence\n").Append(l.Evidence).Append('\n');
         return sb.ToString();
@@ -276,7 +303,7 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         return new Lesson(fileId, title, meta.GetValueOrDefault("kind") == "antipattern" ? LessonKind.Antipattern : LessonKind.Practice,
             Sec("Situation"), rule, evidence.Length == 0 ? null : evidence, Split("tags", ","), Split("paths", "|"),
             Date("created") ?? DateTimeOffset.UnixEpoch, Date("last_used"), Int("hits"), Math.Max(1, Int("confirmations")),
-            meta.GetValueOrDefault("status") == "retired", Int("helped"), Int("misled"));
+            meta.GetValueOrDefault("status") == "retired", Int("helped"), Int("misled"), meta.GetValueOrDefault("scope") == "shared");
     }
 
     // ---- validation and text helpers ----

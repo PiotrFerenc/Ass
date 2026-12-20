@@ -19,6 +19,8 @@ public sealed class SlashServices
     public ILessonLearner? Learner { get; init; }
     public SessionJournal? Journal { get; init; }
     public ILessonHealth? LessonHealth { get; init; }
+    public ISharedLessons? SharedLessons { get; init; }
+    public Ass.Cli.Hosting.SecretRegistry? Secrets { get; init; }
 }
 
 public sealed record DiffStatEntry(string Path, int Added, int Removed);

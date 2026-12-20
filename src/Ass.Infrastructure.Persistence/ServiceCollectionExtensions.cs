@@ -19,7 +19,16 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IProjectMemory>(sp => sp.GetRequiredService<ProjectMemory>());
         services.TryAddSingleton<IProjectMemoryStore>(sp => sp.GetRequiredService<ProjectMemory>());
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<ILessonStore, LessonStore>();
+        services.TryAddSingleton<LessonStore>(sp => ActivatorUtilities.CreateInstance<LessonStore>(sp));
+        services.TryAddSingleton<SharedLessonSource>(sp =>
+        {
+            // Read once at start (like the knowledge base): changing Ass:SharedLessonsPath needs a restart.
+            var settings = sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+            return new SharedLessonSource(settings.SharedLessonsPath);
+        });
+        services.TryAddSingleton<CompositeLessonStore>();
+        services.TryAddSingleton<ILessonStore>(sp => sp.GetRequiredService<CompositeLessonStore>());
+        services.TryAddSingleton<ISharedLessons>(sp => sp.GetRequiredService<CompositeLessonStore>());
         services.TryAddSingleton<ISkillTrustStore, SkillTrustStore>();
         return services;
     }

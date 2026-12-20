@@ -12,7 +12,7 @@ internal sealed class LearnCommand : ISlashCommand
 {
     public string Name => "learn";
     public string Description => "Learn from this session: propose lessons for future planning, or list/forget them";
-    public string Usage => "/learn [list|show <id>|forget <id>|prune]";
+    public string Usage => "/learn [list|show <id>|forget <id>|prune|share <id>]";
 
     public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
     {
@@ -30,7 +30,7 @@ internal sealed class LearnCommand : ISlashCommand
                 if (all.Count == 0) { ctx.Say($"No lessons yet ({store.DirectoryPath}). Run /learn after a piece of work.", ctx.Theme.Dim); return; }
                 ctx.Say($"{all.Count} lesson(s) in {store.DirectoryPath}", ctx.Theme.Heading);
                 foreach (var l in all)
-                    ctx.Say($"  {l.Id}  [{Kind(l)}] {l.Title}  (confirmed {l.Confirmations}×, recalled {l.Hits}×, helped {l.Helped}×, misled {l.Misled}×)", ctx.Theme.Plain);
+                    ctx.Say($"  {l.Id}  [{Kind(l)}]{(l.Shared ? " [shared]" : "")} {l.Title}  (confirmed {l.Confirmations}×, recalled {l.Hits}×, helped {l.Helped}×, misled {l.Misled}×)", ctx.Theme.Plain);
                 if (ctx.Services.LessonHealth is { } health && (await health.FindStaleAsync(ct)).Count is > 0 and var n)
                     ctx.Say($"  {n} lesson(s) look stale: run /learn prune to review them.", ctx.Theme.Warning);
                 break;
@@ -44,6 +44,7 @@ internal sealed class LearnCommand : ISlashCommand
                 if (l is null) { ctx.Say($"No lesson '{args[1]}'.", ctx.Theme.Warning); return; }
                 Show(ctx, l.Title, l.Kind, l.Situation, l.Rule, l.Evidence, l.Tags, l.Paths);
                 if (l.Retired) ctx.Say("  (retired)", ctx.Theme.Dim);
+                if (l.Shared) ctx.Say("  (shared: read-only; /learn forget retires it for this repository only)", ctx.Theme.Dim);
                 break;
             }
             case "forget" when args.Count > 1:
@@ -53,6 +54,9 @@ internal sealed class LearnCommand : ISlashCommand
                     r.IsSuccess ? ctx.Theme.Success : ctx.Theme.Warning);
                 break;
             }
+            case "share" when args.Count > 1:
+                await ShareAsync(ctx, store, args[1]);
+                break;
             default:
                 ctx.Say("Usage: " + Usage, ctx.Theme.Warning);
                 break;
@@ -134,6 +138,46 @@ internal sealed class LearnCommand : ISlashCommand
                 && await KeyPrompt.ConfirmAsync(ctx.Console, ctx.Theme, $"'{l.Id}' misled the agent {l.Misled}× (helped {l.Helped}×). Retire it?", ct))
                 ctx.Say((await store.RetireAsync(l.Id, ct)).IsSuccess ? $"  retired '{l.Id}'" : "  could not retire it", ctx.Theme.Dim);
         }
+    }
+
+    /// <summary>/learn share &lt;id&gt;: copies one local lesson, scrubbed and without workspace paths, to Ass:SharedLessonsPath after the user has seen exactly what is copied.</summary>
+    private static async Task ShareAsync(SlashContext ctx, Application.Abstractions.ILessonStore store, string id)
+    {
+        var ct = ctx.CancellationToken;
+        if (ctx.Services.SharedLessons is not { IsConfigured: true } shared) { ctx.Say("No shared lessons directory: set Ass:SharedLessonsPath in appsettings.json.", ctx.Theme.Warning); return; }
+        if (!ctx.Console.Profile.Capabilities.Interactive) { ctx.Say("/learn share needs an interactive console: the copy has to be confirmed.", ctx.Theme.Warning); return; }
+        var l = await store.GetAsync(id, ct);
+        if (l is null) { ctx.Say($"No lesson '{id}'.", ctx.Theme.Warning); return; }
+        if (l.Shared) { ctx.Say($"'{id}' already comes from the shared directory.", ctx.Theme.Warning); return; }
+        if (l.Retired) { ctx.Say($"'{id}' is retired; there is nothing to share.", ctx.Theme.Warning); return; }
+
+        string S(string? t) => ModelLessonLearner.ScrubText(t ?? "", ctx.Services.Secrets);
+        var copy = l with
+        {
+            Title = S(l.Title), Situation = S(l.Situation), Rule = S(l.Rule), Evidence = l.Evidence is null ? null : S(l.Evidence),
+            Tags = l.Tags.Select(S).ToList(), Paths = l.Paths,
+            LastUsed = null, Hits = 0, Helped = 0, Misled = 0, Confirmations = 1, Retired = false, Shared = true,
+        };
+        if (copy.Paths.Count > 0)
+        {
+            ctx.Say($"  This lesson names workspace paths: {string.Join(", ", copy.Paths)}", ctx.Theme.Warning);
+            if (await KeyPrompt.ConfirmAsync(ctx.Console, ctx.Theme, "Strip the paths from the shared copy (they only make sense in this repository)?", ct)) copy = copy with { Paths = [] };
+        }
+        var scrubbed = copy.Title != l.Title || copy.Situation != l.Situation || copy.Rule != l.Rule || copy.Evidence != l.Evidence || !copy.Tags.SequenceEqual(l.Tags);
+        ctx.Say($"Copy to {shared.SharedDirectory}{Path.DirectorySeparatorChar}{l.Id}.md (scope: shared), counters reset:", ctx.Theme.Heading);
+        Show(ctx, copy.Title, copy.Kind, copy.Situation, copy.Rule, copy.Evidence, copy.Tags, copy.Paths);
+        if (scrubbed) ctx.Say("  (secret-like text was replaced by ***)", ctx.Theme.Warning);
+        if (!await KeyPrompt.ConfirmAsync(ctx.Console, ctx.Theme, "Copy this lesson to the shared directory?", ct)) { ctx.Say("Not shared.", ctx.Theme.Dim); return; }
+
+        var overwrite = false;
+        if (await shared.ExistsAsync(l.Id, ct))
+        {
+            if (!await KeyPrompt.ConfirmAsync(ctx.Console, ctx.Theme, $"A shared lesson '{l.Id}' already exists. Overwrite it?", ct)) { ctx.Say("Not shared.", ctx.Theme.Dim); return; }
+            overwrite = true;
+        }
+        var r = await shared.PublishAsync(copy, overwrite, ct);
+        ctx.Say(r.IsSuccess ? $"Shared '{l.Id}'. Other repositories that set the same Ass:SharedLessonsPath will recall it ([shared]); your local lesson is unchanged." : r.Error!.Message,
+            r.IsSuccess ? ctx.Theme.Success : ctx.Theme.Error);
     }
 
     /// <summary>/learn prune: walks the lessons that look stale and retires the ones the user confirms.</summary>

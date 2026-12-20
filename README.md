@@ -36,7 +36,7 @@ A missing file is fine (defaults + first-run guidance); a corrupt file is ignore
 
 Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
-(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
+(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SharedLessonsPath` (optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 
 Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
 (`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
@@ -187,12 +187,24 @@ in front of it.
   It appears once per batch of such events and is silenced by running `/learn`.
 - **Control.** `/learn list`, `/learn show <id>`, `/learn forget <id>` (retires a lesson: it stays on disk but is never recalled). You can also edit or delete the files by hand.
   The agent itself cannot write to `.ass/lessons/`. At most 200 active lessons are kept.
+- **Shared lessons.** Set `Ass:SharedLessonsPath` (absolute or `~`; read once at start, a restart is needed to change it) to a directory several repositories use.
+  `/learn share <id>` copies one local lesson there as `<id>.md` with a `scope: shared` marker. Before anything is written you see exactly what will be copied:
+  secret-like text is replaced by `***` (the same scrubbing as the reflection step), you are asked whether to strip the lesson's `paths` globs (they only make sense in
+  the repository they came from), the counters are reset in the copy, and you confirm with `y/n`. An existing shared lesson is never overwritten without a second
+  confirmation. The agent never writes to the shared directory; only `/learn share` does.
+  - **Recall and search** (the automatic note and `lessons_search`) also read the shared directory, read-only. Shared lessons are tagged `[shared]` in the rendered
+    output and in `/learn list`. They rank below repository lessons of equal score (a higher-scoring shared lesson still comes first).
+  - **Skipping a shared lesson in one repository.** A shared lesson with id `X` is visible only if the repository has no file `.ass/lessons/X.md`. `/learn forget X` on a
+    shared lesson writes that file as a retired tombstone, which hides it here; an active local lesson with the same id overrides the shared one instead. Delete the
+    tombstone to see it again.
+  - **Counters stay local.** `hits`, `helped` and `misled` are not recorded for shared lessons at all, ratings of them are refused, and `/learn prune` ignores them, so shared
+    files are never modified by using, rating or pruning. Symlinked lesson files and ids that are not plain slugs are ignored; a symlinked shared directory is resolved once.
 
 ## Slash commands
 
 `/help`, `/exit`, `/clear` (fresh conversation), `/todos`, `/mode [plan|execute]`, `/resume [id]`, `/model [name]`,
 `/compact`, `/undo`, `/usage` (session tokens and cost), `/budget [reset]`, `/diff [staged|full]`, `/commit [message]` (shows status, diff stat and the diff,
-proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels; commits with `git add -A` only after an explicit key), `/learn [list|show <id>|forget <id>|prune]` (propose lessons from this session, see *Lessons*), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
+proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels; commits with `git add -A` only after an explicit key), `/learn [list|show <id>|forget <id>|prune|share <id>]` (propose lessons from this session, see *Lessons*), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
 plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`). End a line with `\` for multi-line input. Ctrl+C cancels the running turn; pressing it twice within two
 seconds exits.
 

@@ -156,7 +156,7 @@ public class LearnTests
         public Task<Result<string>> CommitAsync(string message, CancellationToken ct) => Task.FromResult(Result<string>.Ok(""));
     }
 
-    private sealed class NoSession : ISessionControl, ISessionCatalog, IUndoAction
+    internal sealed class NoSession : ISessionControl, ISessionCatalog, IUndoAction
     {
         public AgentMode Mode => AgentMode.Plan;
         public string Model => "m";

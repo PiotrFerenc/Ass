@@ -17,6 +17,7 @@ internal sealed class FindStaleLessonsHandler(ILessonStore store, IFileSystem fi
         var stale = new List<StaleLesson>();
         foreach (var l in await store.ListAsync(includeRetired: false, ct).ConfigureAwait(false))
         {
+            if (l.Shared) continue;   // shared lessons are read-only and judged by their owners, not by this repository
             var reasons = new List<string>();
             if (l.Misled >= 2 && l.Misled > l.Helped) reasons.Add($"it misled the agent {l.Misled}× (helped {l.Helped}×)");
             if (l.Paths.Count > 0 && !await AnyPathExistsAsync(l.Paths, ct).ConfigureAwait(false))

@@ -83,6 +83,8 @@ public static class CliServiceCollectionExtensions
             Learner = sp.GetRequiredService<ILessonLearner>(),
             Journal = sp.GetRequiredService<SessionJournal>(),
             LessonHealth = sp.GetRequiredService<ILessonHealth>(),
+            SharedLessons = sp.GetService<ISharedLessons>(),
+            Secrets = sp.GetService<SecretRegistry>(),
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();

@@ -37,7 +37,7 @@ internal static class LessonText
     public static string Line(Lesson l)
     {
         var sb = new StringBuilder();
-        sb.Append("- [").Append(l.Kind == LessonKind.Antipattern ? "antipattern" : "practice").Append("] ").Append(l.Title).Append(" (id: ").Append(l.Id).Append(')');
+        sb.Append("- [").Append(l.Kind == LessonKind.Antipattern ? "antipattern" : "practice").Append("] ").Append(l.Title).Append(l.Shared ? " [shared]" : "").Append(" (id: ").Append(l.Id).Append(')');
         if (l.Situation.Length > 0) sb.Append("\n  When: ").Append(l.Situation);
         sb.Append("\n  Rule: ").Append(l.Rule);
         if (l.Paths.Count > 0) sb.Append("\n  Paths: ").Append(string.Join(", ", l.Paths));

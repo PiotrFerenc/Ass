@@ -7,7 +7,7 @@ public sealed record Lesson(
     string Id, string Title, LessonKind Kind, string Situation, string Rule, string? Evidence,
     IReadOnlyList<string> Tags, IReadOnlyList<string> Paths,
     DateTimeOffset Created, DateTimeOffset? LastUsed, int Hits, int Confirmations, bool Retired,
-    int Helped = 0, int Misled = 0);
+    int Helped = 0, int Misled = 0, bool Shared = false);
 
 /// <summary>A lesson proposed by the reflection step; becomes a <see cref="Lesson"/> only after the user approves it.</summary>
 public sealed record LessonDraft(

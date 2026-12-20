@@ -138,7 +138,10 @@ public sealed partial class ModelLessonLearner(IChatClientFactory clients, ISett
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
             ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => (x.GetString() ?? "").Trim()).Where(x => x.Length > 0).ToList() : [];
 
-    private string Scrub(string text)
+    private string Scrub(string text) => ScrubText(text, secrets);
+
+    /// <summary>Known secrets, key shapes and "password=..."-style assignments replaced by ***. Also used before a lesson is copied to the shared directory.</summary>
+    internal static string ScrubText(string text, SecretRegistry? secrets)
     {
         if (secrets is not null) text = secrets.Scrub(text);
         return Assignment().Replace(text, "$1$2***");
