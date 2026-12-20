@@ -59,6 +59,30 @@ internal sealed class AgentRunner(
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
     private static readonly HashSet<string> AutoApprovedSkillTools = new(StringComparer.Ordinal) { "load_skill", "read_skill_resource" };
     private static readonly HashSet<string> TodoTools = new(StringComparer.Ordinal) { "todos_add", "todos_complete", "todos_remove" };
+    // Tools that change the workspace (files, project files, packages, migrations) and the tools that verify the result.
+    private static readonly HashSet<string> MutatingTools = new(StringComparer.Ordinal)
+    {
+        Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
+        Tools.ToolNames.ApplyProjectEdit, Tools.ToolNames.ApplyFormatCode, Tools.ToolNames.NuGetAdd,
+        Tools.ToolNames.EfAddMigration, Tools.ToolNames.EfRemoveMigration,
+    };
+    private static readonly HashSet<string> VerifyingTools = new(StringComparer.Ordinal)
+    {
+        Tools.ToolNames.BuildProject, Tools.ToolNames.RunTests, Tools.ToolNames.RunAffectedTests,
+    };
+    internal const string VerificationReminder = "[Note from the application: You changed files but did not build. Run build_project (and the relevant tests) before finishing, or state explicitly why that is not possible.]";
+
+    private static bool Succeeded(FunctionResultContent res) =>
+        res.Exception is null && !(res.Result?.ToString() ?? "").StartsWith("ERROR", StringComparison.Ordinal);
+
+    private static bool VerificationPassed(FunctionResultContent res)
+    {
+        if (!Succeeded(res)) return false;
+        var text = res.Result?.ToString() ?? "";
+        return text.StartsWith("Build succeeded", StringComparison.Ordinal) || text.StartsWith("All tests passed", StringComparison.Ordinal)
+            || text.StartsWith("Tests succeeded", StringComparison.Ordinal);
+    }
+
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     /// <summary>Same tool + identical arguments + failing/identical result this many times in a row aborts the turn (the "5 fix rounds" rule of the prompt, enforced).</summary>
@@ -131,6 +155,9 @@ internal sealed class AgentRunner(
             var modeBefore = new Dictionary<string, string?>();
             string? lastKey = null, lastResult = null;
             var repeats = 0;
+            var unverified = new List<string>();
+            var nudged = false;
+            var rejected = new HashSet<string>(StringComparer.Ordinal);
             var messages = new List<ChatMessage>();
             if (lessons is not null && await IsPlanModeAsync(handle, ct).ConfigureAwait(false))
             {
@@ -174,6 +201,8 @@ internal sealed class AgentRunner(
                                 await writer.WriteAsync(new ToolCallCompleted(res.CallId, name, res.Result?.ToString(), res.Exception is not null), CancellationToken.None).ConfigureAwait(false);
                                 if (name == ModeSetTool)
                                     await GateModeSwitchAsync(res.CallId, modeBefore.GetValueOrDefault(res.CallId), handle, writer, ct).ConfigureAwait(false);
+                                if (MutatingTools.Contains(name) && Succeeded(res) && !rejected.Contains(res.CallId)) { if (!unverified.Contains(name)) unverified.Add(name); }
+                                else if (VerifyingTools.Contains(name) && VerificationPassed(res)) unverified.Clear();
                                 await EmitStateEventsAsync(name, handle, writer, ct).ConfigureAwait(false);
                                 if (callKeys.TryGetValue(res.CallId, out var key))
                                 {
@@ -195,7 +224,15 @@ internal sealed class AgentRunner(
                     }
                 }
 
-                if (pending.Count == 0) break;
+                if (pending.Count == 0)
+                {
+                    // Hard rule (execute mode only, at most once per turn): do not accept a final answer after unverified edits.
+                    if (unverified.Count == 0 || nudged || !string.Equals(await GetModeAsync(handle, ct).ConfigureAwait(false), "execute", StringComparison.OrdinalIgnoreCase)) break;
+                    nudged = true;
+                    await writer.WriteAsync(new VerificationRequested(unverified.ToList()), CancellationToken.None).ConfigureAwait(false);
+                    messages = [new ChatMessage(ChatRole.User, VerificationReminder)];
+                    continue;
+                }
 
                 var responses = new List<AIContent>();
                 foreach (var req in pending)
@@ -214,6 +251,7 @@ internal sealed class AgentRunner(
                     if (plan && planGuard?.Reject(toolName, args) is { } blocked)
                     {
                         // Plan mode is read-only: no prompt, the model is told why and what to do instead.
+                        rejected.Add(req.ToolCall.CallId);
                         responses.Add(req.CreateResponse(false, blocked));
                         continue;
                     }
@@ -222,6 +260,7 @@ internal sealed class AgentRunner(
                     await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
                     var decision = await approvals.DecideAsync(request, ct).ConfigureAwait(false);
                     await writer.WriteAsync(new ApprovalResolved(req.RequestId, toolName, decision), CancellationToken.None).ConfigureAwait(false);
+                    if (decision == ApprovalDecision.Reject) rejected.Add(req.ToolCall.CallId);
                     responses.Add(decision switch
                     {
                         ApprovalDecision.Approve => req.CreateResponse(true),

@@ -123,6 +123,10 @@ public sealed class AgentEventRenderer(
             case ApprovalResolved r when r.Decision == AgentDecision.Reject:
                 { console.Write(new Text($"{theme.Cross} ", theme.Error)); Dim($"{r.ToolName} rejected"); }
                 break;
+            case VerificationRequested:
+                _stream.Complete();
+                Dim("  edits not verified: asking the agent to build/test before finishing");
+                break;
             case TurnError e:
                 _stream.Complete();
                 LastError = e.Error.Message;

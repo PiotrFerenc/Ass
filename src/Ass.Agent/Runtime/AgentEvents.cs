@@ -15,6 +15,8 @@ public sealed record LessonsRecalled(IReadOnlyList<string> Titles, IReadOnlyList
 public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
 public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
 public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null) : AgentEvent;
+/// <summary>Execute mode: the model tried to finish with unverified workspace edits; the runner asked it to build/test first (once per turn).</summary>
+public sealed record VerificationRequested(IReadOnlyList<string> ChangedBy) : AgentEvent;
 public sealed record TurnError(Error Error) : AgentEvent;
 
 public sealed record ToolApprovalRequest(string RequestId, string ToolName, IReadOnlyDictionary<string, object?>? Arguments, string? DiffText);
