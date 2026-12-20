@@ -45,14 +45,14 @@ public static partial class ToolNames
     /// <summary>All tool names. Tool groups live in their own partial files (ToolNames.*.cs) to keep additions merge-friendly.</summary>
     public static IReadOnlyList<string> All => _all ??=
     [
-        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..OpenSpecAll,
+        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..OpenSpecAll, ..PlanVerifyAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
     public static IReadOnlySet<string> AlwaysApproval => _approval ??= new HashSet<string>(StringComparer.Ordinal)
         { WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
         .Concat(NavigationApproval).Concat(TestingApproval).Concat(ProjectApproval).Concat(NuGetApproval)
-        .Concat(GeneratorsApproval).Concat(EfApproval).Concat(OpenSpecApproval).ToHashSet(StringComparer.Ordinal);
+        .Concat(GeneratorsApproval).Concat(EfApproval).Concat(OpenSpecApproval).Concat(PlanVerifyApproval).ToHashSet(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -114,6 +114,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(EfTools());
         tools.AddRange(KnowledgeTools());
         tools.AddRange(OpenSpecTools());
+        tools.AddRange(PlanVerifyTools());
         return tools.Select(Wrap).ToList();
     }
 
