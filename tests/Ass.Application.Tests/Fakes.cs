@@ -16,7 +16,10 @@ internal sealed class FakeFileSystem : IFileSystem
     public Task<Result> WriteAsync(string path, string t, CancellationToken ct) { Calls.Add("write"); return Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail)); }
     public Task<Result<FileDiff>> PreviewEditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("previewedit", Diff));
     public Task<Result<FileDiff>> EditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("edit", Diff));
-    public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<GlobMatch>>("glob", [new GlobMatch("a.cs")]));
+    /// <summary>Paths a glob finds; null means one file ("a.cs") for every pattern.</summary>
+    public Func<string, IReadOnlyList<string>>? GlobFor { get; set; }
+    public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
+        Task.FromResult(R<IReadOnlyList<GlobMatch>>("glob", (GlobFor?.Invoke(pattern) ?? ["a.cs"]).Select(g => new GlobMatch(g)).ToList()));
     public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions o, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<GrepMatch>>("grep", [new GrepMatch("a.cs", 1, "t")]));
 }
 
@@ -126,4 +129,28 @@ internal sealed class FakeSettings(AssSettings settings) : ISettingsProvider
     public Task<AssSettings> LoadAsync(CancellationToken ct) => Task.FromResult(settings);
     public Task RememberGitInitDeclinedAsync(string rootPath, CancellationToken ct) => Task.CompletedTask;
     public Task SaveSettingAsync(string key, object? value, CancellationToken ct) => Task.CompletedTask;
+}
+
+
+/// <summary>In-memory lessons: search returns what the test put in <see cref="Matches"/>.</summary>
+internal sealed class FakeLessonStore : ILessonStore
+{
+    public string DirectoryPath => ".ass/lessons";
+    public List<Lesson> Items { get; } = [];
+    public List<string> Queries { get; } = [];
+    public List<string> Used { get; } = [];
+    public Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct) => Task.FromResult<IReadOnlyList<Lesson>>(Items.Where(l => includeRetired || !l.Retired).ToList());
+    public Task<Lesson?> GetAsync(string id, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id));
+    public Task<Result<LessonSaved>> SaveAsync(LessonDraft d, CancellationToken ct) => throw new NotSupportedException();
+    public Task<IReadOnlyList<LessonMatch>> SearchAsync(string query, int max, int minScore, CancellationToken ct)
+    {
+        Queries.Add(query);
+        var words = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var hits = Items.Where(l => !l.Retired).Select(l => new LessonMatch(l, words.Count(w => (l.Title + " " + l.Rule + " " + string.Join(' ', l.Tags)).Contains(w, StringComparison.OrdinalIgnoreCase)) * 3))
+            .Where(m => m.Score >= minScore).OrderByDescending(m => m.Score).Take(max).ToList();
+        return Task.FromResult<IReadOnlyList<LessonMatch>>(hits);
+    }
+    public Task MarkUsedAsync(IEnumerable<string> ids, CancellationToken ct) { Used.AddRange(ids); return Task.CompletedTask; }
+    public Task<Result> RetireAsync(string id, CancellationToken ct) => Task.FromResult(Result.Ok());
+    public Task<Result<Lesson>> RateAsync(string id, LessonVerdict verdict, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id) is { } l ? Result<Lesson>.Ok(l) : Result<Lesson>.Fail("lessons.not_found", id));
 }

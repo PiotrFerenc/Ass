@@ -10,6 +10,8 @@ public sealed record ToolCallCompleted(string CallId, string ToolName, string? R
 public sealed record TodoItemInfo(int Id, string Title, bool IsComplete);
 public sealed record TodoUpdated(IReadOnlyList<TodoItemInfo> Items) : AgentEvent;
 public sealed record ModeChanged(string Mode) : AgentEvent;
+/// <summary>Lessons from earlier work were handed to the agent before it plans (plan mode only).</summary>
+public sealed record LessonsRecalled(IReadOnlyList<string> Titles, IReadOnlyList<string>? Ids = null) : AgentEvent;
 public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
 public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
 public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null) : AgentEvent;

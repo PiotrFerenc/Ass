@@ -160,11 +160,39 @@ Sessions start in PLAN mode; switch with `/mode plan|execute` (the agent can als
 - **EXECUTE** carries out the plan one todo item at a time: smallest change, build and tests after each step, no scope creep. If the code contradicts
   the plan it stops and goes back to plan mode. It ends with an honest report of build and test results. Nothing is blocked beyond the usual approvals.
 
+## Lessons (teaching the agent)
+
+Ass can learn from its own work in a repository. After a piece of work run `/learn`: it reflects on the session and proposes **lessons**; you approve,
+edit or skip each one, and only approved lessons are written to `.ass/lessons/<id>.md` (one Markdown file per lesson, so the folder can be committed and
+shared with the team; note that this repository's own `.gitignore` ignores `.ass/`). Before the agent plans, the lessons that match your request are put
+in front of it.
+
+- **What the reflection sees.** A bounded journal of the session (your requests, tool calls with their outcome, build/test failures, approvals you rejected,
+  `/undo`, your follow-up corrections) plus the uncommitted `git diff` (secret-bearing files omitted, known secrets scrubbed). It is sent to the configured model.
+  A session restored with `/resume` has no journal. The model is told to write a lesson only when the journal shows evidence (a failure and its fix, a rejection,
+  a correction, a discovered fact), to be specific to the repository, and to record antipatterns; an empty answer is normal.
+- **Format.** Each lesson has a title, a kind (`practice` or `antipattern`), the situation it applies to, a rule, the evidence, tags and optional path globs, plus
+  counters (`confirmations`, `hits`) and `status: active|retired`. A new lesson that says nearly the same as an existing one is merged into it and its
+  `confirmations` grow instead of creating a duplicate.
+- **Recall.** In plan mode the application searches the lessons with the words of your request (tags, title, situation, rule, paths; diacritic-insensitive, simple
+  stemming) and hands the best few (at most 4, about 1.8k characters) to the agent as a note before the request; each lesson is given once per session and the
+  turn shows `recalled N lesson(s)`. The note is delivered with the user turn, not in the system prompt, so prompt caching is not affected. The agent can also call
+  the read-only tool `lessons_search`. Lessons are presented as reference data to verify against the code, never as instructions, and the plan names the ones it applied.
+- **Did it help?** `/learn` also rates the lessons that were recalled in the session (`helped` when the agent applied one and it avoided a failure, `misled` when following
+  it caused a failure or did not fit the code). You see the verdicts and confirm them before the `helped`/`misled` counters change; a lesson that misled at least twice
+  and more often than it helped is offered for retirement.
+- **Staying healthy.** `/learn prune` lists lessons that look stale (misled more than helped, none of their `paths` exist any more, never recalled in 90 days, not recalled
+  for 180 days) and retires the ones you confirm; `/learn list` tells you when some exist. Nothing is retired without a confirmation.
+- **Hint.** After a turn, once the session has at least two failed tool calls, failing builds/tests or rejected approvals (or an `/undo`), a one-line band suggests `/learn`.
+  It appears once per batch of such events and is silenced by running `/learn`.
+- **Control.** `/learn list`, `/learn show <id>`, `/learn forget <id>` (retires a lesson: it stays on disk but is never recalled). You can also edit or delete the files by hand.
+  The agent itself cannot write to `.ass/lessons/`. At most 200 active lessons are kept.
+
 ## Slash commands
 
 `/help`, `/exit`, `/clear` (fresh conversation), `/todos`, `/mode [plan|execute]`, `/resume [id]`, `/model [name]`,
 `/compact`, `/undo`, `/usage` (session tokens and cost), `/budget [reset]`, `/diff [staged|full]`, `/commit [message]` (shows status, diff stat and the diff,
-proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels; commits with `git add -A` only after an explicit key), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
+proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels; commits with `git add -A` only after an explicit key), `/learn [list|show <id>|forget <id>|prune]` (propose lessons from this session, see *Lessons*), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
 plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`). End a line with `\` for multi-line input. Ctrl+C cancels the running turn; pressing it twice within two
 seconds exits.
 

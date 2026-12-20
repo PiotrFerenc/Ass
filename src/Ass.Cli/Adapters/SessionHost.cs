@@ -33,7 +33,8 @@ public sealed class SessionHost(
     Theme theme,
     ConsoleGate gate,
     AgentFeatureOptions features,
-    SessionUsage? usage = null) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
+    SessionUsage? usage = null,
+    SessionJournal? journal = null) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
 {
     private IAgentRunner? _runner;
     private AgentSessionHandle? _session;
@@ -65,6 +66,7 @@ public sealed class SessionHost(
     {
         _session = await Runner.NewSessionAsync(ct).ConfigureAwait(false);
         usage?.Reset();
+        journal?.Reset();
         _todos = [];
         _hasTurns = false;
         _pendingMode = null;
@@ -149,6 +151,7 @@ public sealed class SessionHost(
             case SessionOpened opened:
                 _session = opened.Handle;
                 usage?.Reset();
+                journal?.Reset();   // what happened in the restored session is unknown
                 _todos = [];
                 _hasTurns = true;
                 _pendingMode = null;

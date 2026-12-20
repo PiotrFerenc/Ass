@@ -15,6 +15,10 @@ public sealed class SlashServices
     public IProjectMemoryStore? MemoryStore { get; init; }
     public IEditorLauncher? Editor { get; init; }
     public ICommitMessageGenerator? CommitMessages { get; init; }
+    public ILessonStore? Lessons { get; init; }
+    public ILessonLearner? Learner { get; init; }
+    public SessionJournal? Journal { get; init; }
+    public ILessonHealth? LessonHealth { get; init; }
 }
 
 public sealed record DiffStatEntry(string Path, int Added, int Removed);
@@ -52,7 +56,7 @@ public static class DiffStat
 internal static class ExtraCommands
 {
     public static IEnumerable<ISlashCommand> All() =>
-        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand()];
+        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand()];
 
     private static string N(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
 

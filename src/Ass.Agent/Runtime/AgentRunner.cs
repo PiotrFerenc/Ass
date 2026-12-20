@@ -11,6 +11,8 @@ namespace Ass.Agent.Runtime;
 public sealed class AgentSessionHandle
 {
     internal AgentSessionHandle(string id, AgentSession session, string? title) { Id = id; Session = session; Title = title; }
+    /// <summary>Lessons already shown to the agent in this live session (not persisted: after /resume they may be offered again).</summary>
+    internal HashSet<string> GivenLessons { get; } = new(StringComparer.Ordinal);
     public string Id { get; }
     public string? Title { get; internal set; }
     internal AgentSession Session { get; }
@@ -48,7 +50,8 @@ internal sealed class AgentRunner(
     IApprovalPreviewProvider? previews = null,
     TimeProvider? clock = null,
     Tools.IApprovalAutoResolver? autoResolver = null,
-    Tools.IPlanModeGuard? planGuard = null) : IAgentRunner
+    Tools.IPlanModeGuard? planGuard = null,
+    ILessonStore? lessons = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -115,8 +118,7 @@ internal sealed class AgentRunner(
             if (handle.Title is null)
             {
                 // A /mode switch prepends "[Note from the application: ...]\n\n"; the title must come from what the user typed.
-                var typed = input.StartsWith("[Note from the application:", StringComparison.Ordinal) && input.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
-                    ? input[(end + 3)..] : input;
+                var typed = WithoutNote(input);
                 handle.Title = typed.Length <= 60 ? typed : typed[..60];
             }
             var names = new Dictionary<string, string>();
@@ -124,7 +126,21 @@ internal sealed class AgentRunner(
             var modeBefore = new Dictionary<string, string?>();
             string? lastKey = null, lastResult = null;
             var repeats = 0;
-            var messages = new List<ChatMessage> { new(ChatRole.User, input) };
+            var messages = new List<ChatMessage>();
+            if (lessons is not null && await IsPlanModeAsync(handle, ct).ConfigureAwait(false))
+            {
+                var (note, ids) = await LessonRecall.RecallAsync(lessons, WithoutNote(input), handle.GivenLessons, ct).ConfigureAwait(false);
+                if (note is not null)
+                {
+                    messages.Add(new ChatMessage(ChatRole.User, note));
+                    foreach (var id in ids) handle.GivenLessons.Add(id);
+                    var titles = new List<string>();
+                    foreach (var id in ids) titles.Add((await lessons.GetAsync(id, ct).ConfigureAwait(false))?.Title ?? id);
+                    try { await lessons.MarkUsedAsync(ids, ct).ConfigureAwait(false); } catch (Exception ex) when (ex is not OperationCanceledException) { /* usage stats are best effort */ }
+                    await writer.WriteAsync(new LessonsRecalled(titles, ids), CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            messages.Add(new ChatMessage(ChatRole.User, input));
 
             while (true)
             {
@@ -233,6 +249,11 @@ internal sealed class AgentRunner(
             writer.TryComplete();
         }
     }
+
+    /// <summary>What the user typed: a /mode switch prepends "[Note from the application: ...]\n\n" that is not part of the request.</summary>
+    internal static string WithoutNote(string input) =>
+        input.StartsWith("[Note from the application:", StringComparison.Ordinal) && input.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
+            ? input[(end + 3)..] : input;
 
     private const string ModeSetTool = "mode_set";
 

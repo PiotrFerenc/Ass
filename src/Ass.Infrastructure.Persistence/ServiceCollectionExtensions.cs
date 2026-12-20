@@ -18,6 +18,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ProjectMemory>();
         services.TryAddSingleton<IProjectMemory>(sp => sp.GetRequiredService<ProjectMemory>());
         services.TryAddSingleton<IProjectMemoryStore>(sp => sp.GetRequiredService<ProjectMemory>());
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<ILessonStore, LessonStore>();
         services.TryAddSingleton<ISkillTrustStore, SkillTrustStore>();
         return services;
     }

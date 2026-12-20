@@ -179,6 +179,7 @@ public class TestingHandlerTests
         s.AddSingleton<IProjectService>(new FakeProjectService());
         s.AddSingleton<IProjectMemory>(new FakeMemory("mem"));
         s.AddSingleton<ISessionStore>(new FakeSessions());
+        s.AddSingleton<ILessonStore>(new FakeLessonStore());
         s.AddApplication();
         return s.BuildServiceProvider().GetRequiredService<IMediator>();
     }

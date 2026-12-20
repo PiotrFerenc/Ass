@@ -162,6 +162,7 @@ internal sealed class ToolHost : IDisposable
     public FakeShell Shell { get; } = new();
     public FakeKnowledgeBase Knowledge { get; } = new();
     public FakeOpenSpec OpenSpec { get; } = new();
+    public FakeLessonStore Lessons { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public ServiceProvider Services { get; }
 
@@ -174,6 +175,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<IShellRunner>(Shell);
         s.AddSingleton<IKnowledgeBase>(Knowledge);
         s.AddSingleton<IOpenSpec>(OpenSpec);
+        s.AddSingleton<ILessonStore>(Lessons);
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
         s.AddSingleton<ICodeNavigation, FakeNav>();
@@ -258,4 +260,40 @@ internal sealed class FakeOpenSpec : IOpenSpec
         Archived.Add($"{changeId}|{allowOpenTasks}");
         return Task.FromResult(Result<OpenSpecArchiveResult>.Ok(new OpenSpecArchiveResult($"openspec/changes/archive/2026-12-19-{changeId}", ["openspec/specs/auth/spec.md"], 1, 2, 0, 0)));
     }
+}
+
+
+/// <summary>In-memory lessons: search returns what the test put in <see cref="Matches"/>.</summary>
+internal sealed class FakeLessonStore : ILessonStore
+{
+    public string DirectoryPath => ".ass/lessons";
+    public List<Lesson> Items { get; } = [];
+    public List<string> Queries { get; } = [];
+    public List<string> Used { get; } = [];
+    public Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct) => Task.FromResult<IReadOnlyList<Lesson>>(Items.Where(l => includeRetired || !l.Retired).ToList());
+    public Task<Lesson?> GetAsync(string id, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id));
+    public Task<Result<LessonSaved>> SaveAsync(LessonDraft d, CancellationToken ct) => throw new NotSupportedException();
+    public Task<IReadOnlyList<LessonMatch>> SearchAsync(string query, int max, int minScore, CancellationToken ct)
+    {
+        Queries.Add(query);
+        var words = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var hits = Items.Where(l => !l.Retired).Select(l => new LessonMatch(l, words.Count(w => w.Length > 3 && (l.Title + " " + l.Rule + " " + string.Join(' ', l.Tags)).Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(w, StringComparer.OrdinalIgnoreCase)) * 3))
+            .Where(m => m.Score >= minScore).OrderByDescending(m => m.Score).Take(max).ToList();
+        return Task.FromResult<IReadOnlyList<LessonMatch>>(hits);
+    }
+    public Task MarkUsedAsync(IEnumerable<string> ids, CancellationToken ct) { Used.AddRange(ids); return Task.CompletedTask; }
+    public Task<Result> RetireAsync(string id, CancellationToken ct) => Task.FromResult(Result.Ok());
+    public Task<Result<Lesson>> RateAsync(string id, LessonVerdict verdict, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id) is { } l ? Result<Lesson>.Ok(l) : Result<Lesson>.Fail("lessons.not_found", id));
+}
+
+internal class FakeLessonStoreBase : Ass.Application.Abstractions.ILessonStore
+{
+    public string DirectoryPath => ".ass/lessons";
+    public Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct) => throw new IOException("disk");
+    public Task<Lesson?> GetAsync(string id, CancellationToken ct) => throw new IOException("disk");
+    public Task<Result<LessonSaved>> SaveAsync(LessonDraft d, CancellationToken ct) => throw new IOException("disk");
+    public Task<IReadOnlyList<LessonMatch>> SearchAsync(string query, int max, int minScore, CancellationToken ct) => throw new IOException("disk");
+    public Task MarkUsedAsync(IEnumerable<string> ids, CancellationToken ct) => throw new IOException("disk");
+    public Task<Result> RetireAsync(string id, CancellationToken ct) => throw new IOException("disk");
+    public Task<Result<Lesson>> RateAsync(string id, LessonVerdict verdict, CancellationToken ct) => throw new IOException("disk");
 }

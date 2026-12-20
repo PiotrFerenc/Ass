@@ -11,6 +11,7 @@ internal sealed class TestHost
 {
     public FakeFileSystem Fs { get; } = new();
     public FakeShell Shell { get; } = new();
+    public FakeLessonStore Lessons { get; } = new();
     public FakeGit Git { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public FakeNav Nav { get; } = new();
@@ -44,6 +45,7 @@ internal sealed class TestHost
         s.AddSingleton<IProjectMemory>(new FakeMemory(memory));
         s.AddSingleton<ISessionStore>(new FakeSessions());
         s.AddSingleton<ISettingsProvider>(new FakeSettings(Settings));
+        s.AddSingleton<ILessonStore>(Lessons);
         s.AddApplication();
         Provider = s.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }

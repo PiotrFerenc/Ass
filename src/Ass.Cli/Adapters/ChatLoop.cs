@@ -23,7 +23,8 @@ public sealed class ChatLoop(
     StatusBar? statusBar = null,
     SessionUsage? usage = null,
     SlashServices? services = null,
-    ISettingsProvider? settings = null)
+    ISettingsProvider? settings = null,
+    SessionJournal? journal = null)
 {
     private bool _gapWritten;
 
@@ -83,6 +84,7 @@ public sealed class ChatLoop(
                 await RunTurnAsync(line, ct).ConfigureAwait(false);
                 await CheckBudgetAsync(ct).ConfigureAwait(false);
                 WarnContext();
+                HintLearn();
             }
         }
         finally
@@ -90,6 +92,14 @@ public sealed class ChatLoop(
             input.SaveHistory();
             statusBar?.Disable();
         }
+    }
+
+    /// <summary>After a turn with several failed or rejected steps: suggest /learn (once per batch of signals).</summary>
+    private void HintLearn()
+    {
+        if (journal?.TakeLearnHint() is not { } hint) return;
+        using var _ = gate.Enter();
+        KeyPrompt.Band(console, theme, $"{theme.Bullet} learn  {hint}");
     }
 
     /// <summary>After a turn: once the context window is about 75% full, suggest starting a new session (compaction is off by default).</summary>
@@ -123,11 +133,15 @@ public sealed class ChatLoop(
     {
         using var scope = cancellation.BeginTurn(ct);
         events.BeginTurn();
+        journal?.RecordUser(prompt);
         using (gate.Enter()) console.WriteLine();   // gap between the user's input and the response
         try
         {
             await foreach (var ev in turns.RunTurnAsync(prompt, scope.Token).ConfigureAwait(false))
+            {
+                journal?.Record(ev);
                 events.Render(ev);
+            }
         }
         catch (OperationCanceledException)
         {

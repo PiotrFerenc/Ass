@@ -67,6 +67,9 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton<IGitOperations, MediatorGitOperations>();
         services.AddSingleton<IEditorLauncher, EnvironmentEditorLauncher>();
         services.AddSingleton<ICommitMessageGenerator, ModelCommitMessageGenerator>();
+        services.AddSingleton<SessionJournal>();
+        services.AddSingleton<ILessonHealth, MediatorLessonHealth>();
+        services.AddSingleton<ILessonLearner, ModelLessonLearner>();
         services.AddSingleton(sp => new SlashServices
         {
             Git = sp.GetRequiredService<IGitOperations>(),
@@ -76,6 +79,10 @@ public static class CliServiceCollectionExtensions
             MemoryStore = sp.GetRequiredService<IProjectMemoryStore>(),
             Editor = sp.GetRequiredService<IEditorLauncher>(),
             CommitMessages = sp.GetRequiredService<ICommitMessageGenerator>(),
+            Lessons = sp.GetRequiredService<ILessonStore>(),
+            Learner = sp.GetRequiredService<ILessonLearner>(),
+            Journal = sp.GetRequiredService<SessionJournal>(),
+            LessonHealth = sp.GetRequiredService<ILessonHealth>(),
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();

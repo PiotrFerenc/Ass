@@ -116,6 +116,10 @@ public sealed class AgentEventRenderer(
                     _stream.RenderMode(mode);
                 }
                 break;
+            case LessonsRecalled lr:
+                _stream.Complete();
+                Dim($"{theme.Bullet} recalled {lr.Titles.Count} lesson(s): {string.Join("; ", lr.Titles)}");
+                break;
             case ApprovalResolved r when r.Decision == AgentDecision.Reject:
                 { console.Write(new Text($"{theme.Cross} ", theme.Error)); Dim($"{r.ToolName} rejected"); }
                 break;

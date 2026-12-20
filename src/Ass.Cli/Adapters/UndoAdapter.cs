@@ -6,7 +6,7 @@ using Spectre.Console;
 namespace Ass.Cli.Adapters;
 
 /// <summary>/undo: restores the latest checkpoint (SEC-4) after confirmation.</summary>
-public sealed class UndoAdapter(IGitService git, ICheckpointService checkpoints, IAnsiConsole console, ConsoleGate gate) : IUndoAction
+public sealed class UndoAdapter(IGitService git, ICheckpointService checkpoints, IAnsiConsole console, ConsoleGate gate, SessionJournal? journal = null) : IUndoAction
 {
     public async Task<UndoResult> UndoAsync(CancellationToken ct)
     {
@@ -31,6 +31,7 @@ public sealed class UndoAdapter(IGitService git, ICheckpointService checkpoints,
         var restored = await checkpoints.RestoreAsync(latest.Id, ct).ConfigureAwait(false);
         if (restored.IsFailure) return new UndoResult(false, $"Undo failed: {restored.Error!.Message}");
         var r = restored.Value;
+        journal?.RecordUndo(true);
         var summary = $"Restored checkpoint '{latest.Label}': {r.Written} file(s) written, {r.Deleted} deleted.";
         return r.Errors.Count == 0
             ? new UndoResult(true, summary)
