@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -121,59 +122,73 @@ internal sealed class KnowledgeBaseService : IKnowledgeBase
 
     private static KnowledgeHit? ScoreFile(string abs, string rel, IReadOnlyList<string> terms)
     {
-        byte[] bytes;
+        if (!TextFileReader.TryRead(abs, MaxFileBytes, out var chars, out var length)) return null;
+        char[]? scratch = null;
         try
         {
-            if (new FileInfo(abs).Length > MaxFileBytes) return null;
-            bytes = File.ReadAllBytes(abs);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-        if (bytes.AsSpan(0, Math.Min(bytes.Length, 8000)).Contains((byte)0)) return null;
+            var present = new bool[terms.Count];
+            var occurrences = 0;
 
-        var present = new bool[terms.Count];
-        var occurrences = 0;
-
-        // File name counts too (a document called "deployment.md" is a strong signal).
-        var nameFolded = Fold(Path.GetFileNameWithoutExtension(rel));
-        var nameBonus = 0;
-        for (var t = 0; t < terms.Count; t++)
-            if (nameFolded.Contains(terms[t], StringComparison.Ordinal)) { present[t] = true; nameBonus += 5; }
-
-        var lines = Encoding.UTF8.GetString(bytes).Split('\n');
-        var best = new List<(int Index, int Terms, int Count)>();
-        var sectionAt = new string?[lines.Length];
-        string? section = null;
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var line = lines[i].TrimEnd('\r');
-            if (line.StartsWith('#')) section = line.TrimStart('#', ' ').Trim();
-            sectionAt[i] = section;
-
-            var folded = Fold(line);
-            var lineTerms = 0;
-            var lineCount = 0;
+            // File name counts too (a document called "deployment.md" is a strong signal).
+            var nameFolded = Fold(Path.GetFileNameWithoutExtension(rel));
+            var nameBonus = 0;
             for (var t = 0; t < terms.Count; t++)
+                if (nameFolded.Contains(terms[t], StringComparison.Ordinal)) { present[t] = true; nameBonus += 5; }
+
+            var text = chars.AsSpan(0, length);
+            var best = new List<(int Index, int Start, int Length, int Terms, int Count)>();
+            var headings = new List<(int Index, int Start, int Length)>(); // sections are only worked out for the lines that get reported
+            var pos = 0;
+            for (var i = 0; ; i++)
             {
-                var c = CountOccurrences(folded, terms[t]);
-                if (c == 0) continue;
-                present[t] = true; lineTerms++; lineCount += c;
+                var nl = text[pos..].IndexOf('\n');
+                var end = nl < 0 ? text.Length : pos + nl;
+                var line = text[pos..end].TrimEnd('\r');
+                if (line.Length > 0 && line[0] == '#') headings.Add((i, pos, line.Length));
+
+                var folded = Fold(line, ref scratch);
+                var lineTerms = 0;
+                var lineCount = 0;
+                for (var t = 0; t < terms.Count; t++)
+                {
+                    var c = CountOccurrences(folded, terms[t]);
+                    if (c == 0) continue;
+                    present[t] = true; lineTerms++; lineCount += c;
+                }
+                if (lineTerms > 0)
+                {
+                    occurrences += lineCount;
+                    best.Add((i, pos, line.Length, lineTerms, lineCount));
+                }
+                if (nl < 0) break;
+                pos = end + 1;
             }
-            if (lineTerms == 0) continue;
-            occurrences += lineCount;
-            best.Add((i, lineTerms, lineCount));
+
+            var distinct = present.Count(p => p);
+            if (distinct == 0) return null;
+
+            var chosen = new List<KnowledgeLine>(MaxLinesPerHit);
+            foreach (var b in best.OrderByDescending(b => b.Terms).ThenByDescending(b => b.Count).ThenBy(b => b.Index).Take(MaxLinesPerHit).OrderBy(b => b.Index))
+            {
+                string? section = null;
+                for (var h = headings.Count - 1; h >= 0; h--)
+                {
+                    if (headings[h].Index > b.Index) continue;
+                    section = text.Slice(headings[h].Start, headings[h].Length).TrimStart("# ").Trim().ToString();
+                    break;
+                }
+                chosen.Add(new KnowledgeLine(b.Index + 1, Clip(text.Slice(b.Start, b.Length).Trim().ToString()), section));
+            }
+
+            // Distinct terms dominate; occurrences break ties but saturate so a huge file cannot win by volume alone.
+            var score = distinct * 100 + Math.Min(occurrences, 50) + nameBonus;
+            return new KnowledgeHit(rel, score, distinct, chosen);
         }
-
-        var distinct = present.Count(p => p);
-        if (distinct == 0) return null;
-
-        var chosen = best.OrderByDescending(b => b.Terms).ThenByDescending(b => b.Count).ThenBy(b => b.Index)
-            .Take(MaxLinesPerHit).OrderBy(b => b.Index)
-            .Select(b => new KnowledgeLine(b.Index + 1, Clip(lines[b.Index].TrimEnd('\r').Trim()), sectionAt[b.Index]))
-            .ToList();
-
-        // Distinct terms dominate; occurrences break ties but saturate so a huge file cannot win by volume alone.
-        var score = distinct * 100 + Math.Min(occurrences, 50) + nameBonus;
-        return new KnowledgeHit(rel, score, distinct, chosen);
+        finally
+        {
+            ArrayPool<char>.Shared.Return(chars);
+            if (scratch is not null) ArrayPool<char>.Shared.Return(scratch);
+        }
     }
 
     // ---- helpers -------------------------------------------------------------------------
@@ -194,7 +209,8 @@ internal sealed class KnowledgeBaseService : IKnowledgeBase
             foreach (var e in entries)
             {
                 if (e.Name.StartsWith('.')) continue;                  // .git, .obsidian, ...
-                if (e.LinkTarget is not null) continue;                // never follow links out of the knowledge base
+                // never follow links out of the knowledge base (only reparse points can be links)
+                if (e.Attributes.HasFlag(FileAttributes.ReparsePoint) && e.LinkTarget is not null) continue;
                 if (e is DirectoryInfo) subdirs.Add(e.FullName);
                 else yield return e.FullName;
             }
@@ -222,6 +238,8 @@ internal sealed class KnowledgeBaseService : IKnowledgeBase
     /// <summary>Lower-case and strip diacritics, so "zażółć" matches "zazolc" and the other way round.</summary>
     internal static string Fold(string s)
     {
+        // ASCII needs no normalisation: only upper-case letters change.
+        if (Ascii.IsValid(s)) return s.AsSpan().ContainsAnyInRange('A', 'Z') ? s.ToLowerInvariant() : s;
         var sb = new StringBuilder(s.Length);
         foreach (var ch in s.Normalize(NormalizationForm.FormD))
         {
@@ -232,11 +250,30 @@ internal sealed class KnowledgeBaseService : IKnowledgeBase
         return sb.ToString();
     }
 
-    private static int CountOccurrences(string text, string term)
+    /// <summary><see cref="Fold(string)"/> for a line of a file: ASCII lines (the usual case) are folded without allocating a string.</summary>
+    private static ReadOnlySpan<char> Fold(ReadOnlySpan<char> line, ref char[]? scratch)
+    {
+        if (!Ascii.IsValid(line)) return Fold(line.ToString());
+        if (!line.ContainsAnyInRange('A', 'Z')) return line;
+        if (scratch is null || scratch.Length < line.Length)
+        {
+            if (scratch is not null) ArrayPool<char>.Shared.Return(scratch);
+            scratch = ArrayPool<char>.Shared.Rent(line.Length);
+        }
+        Ascii.ToLower(line, scratch, out var written);
+        return scratch.AsSpan(0, written);
+    }
+
+    private static int CountOccurrences(ReadOnlySpan<char> text, string term)
     {
         var n = 0;
-        for (var i = text.IndexOf(term, StringComparison.Ordinal); i >= 0; i = text.IndexOf(term, i + term.Length, StringComparison.Ordinal)) n++;
-        return n;
+        while (true)
+        {
+            var i = text.IndexOf(term, StringComparison.Ordinal);
+            if (i < 0) return n;
+            n++;
+            text = text[(i + term.Length)..];
+        }
     }
 
     private static string Clip(string s) => s.Length > MaxLineChars ? s[..MaxLineChars] + "..." : s;

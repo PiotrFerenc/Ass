@@ -147,4 +147,66 @@ public class ProjectServiceTests
         d.Write("a.csproj", Lib + "<!-- changed -->");
         Assert.Equal("project.stale", (await s.ApplyEditAsync(p.Value.PreviewId, Ct)).Error?.Code);
     }
+
+    [Fact]
+    public async Task Info_for_many_projects_sharing_props_matches_one_project_at_a_time()
+    {
+        using var d = new TestDir();
+        d.Write("Directory.Build.props", "<Project><PropertyGroup><Nullable>enable</Nullable><LangVersion>latest</LangVersion></PropertyGroup><ItemGroup><PackageReference Include=\"Shared\" Version=\"1.0\" /></ItemGroup></Project>");
+        d.Write("Directory.Packages.props", "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include=\"xunit\" Version=\"2.9.0\" /></ItemGroup></Project>");
+        d.Write("src/Directory.Build.props", "<Project><PropertyGroup><LangVersion>13</LangVersion></PropertyGroup><PropertyGroup Condition=\"'$(X)'==''\"><Y>1</Y></PropertyGroup></Project>");
+        d.Write("src/A/A.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"xunit\" /></ItemGroup></Project>");
+        d.Write("src/B/B.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>disable</Nullable></PropertyGroup></Project>");
+        d.Write("src/A/Nested/N.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        d.Write("tests/T/T.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"xunit\" /></ItemGroup></Project>");
+        d.Write("tests/Directory.Build.props", "<Project><broken");
+
+        var s = Svc(d);
+        var together = (await s.GetProjectInfoAsync(null, Ct)).Value;
+        Assert.Equal(["A", "N", "B", "T"], together.Select(p => p.Name));
+        foreach (var p in together)
+        {
+            var alone = (await s.GetProjectInfoAsync(p.Path, Ct)).Value.Single();
+            Assert.Equal(System.Text.Json.JsonSerializer.Serialize(alone), System.Text.Json.JsonSerializer.Serialize(p));
+        }
+        Assert.Equal("13", together[0].LangVersion);
+        Assert.Equal("disable", together[2].Nullable);
+        Assert.Equal("latest", together[3].LangVersion);
+        Assert.Contains(new PackageRefInfo("Shared", "1.0", false), together[0].PackageReferences);
+        Assert.Contains(together[0].Notes, n => n.Contains("src/Directory.Build.props"));
+
+        // Nothing is remembered between requests: an edited props file shows up in the next one.
+        d.Write("Directory.Build.props", "<Project><PropertyGroup><Nullable>annotations</Nullable></PropertyGroup></Project>");
+        Assert.Equal("annotations", (await s.GetProjectInfoAsync(null, Ct)).Value[0].Nullable);
+    }
+
+    [Fact]
+    public async Task Apply_replaces_the_file_through_a_temp_file_keeping_bom_mode_and_leaving_nothing_behind()
+    {
+        using var d = new TestDir();
+        var path = d.InRoot("p/a.csproj");
+        Directory.CreateDirectory(d.InRoot("p"));
+        File.WriteAllBytes(path, [0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes(Lib.Replace("\n", "\r\n"))]);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+
+        // A reader that opened the file before the edit keeps seeing the complete old content: the file is swapped, not rewritten in place.
+        using var reader = OperatingSystem.IsWindows() ? null : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var s = Svc(d);
+        var preview = await s.PreviewEditAsync("p/a.csproj", [new("set_property", "Nullable", "enable")], Ct);
+        Assert.True((await s.ApplyEditAsync(preview.Value.PreviewId, Ct)).IsSuccess);
+
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal([0xEF, 0xBB, 0xBF], bytes[..3]);
+        var text = System.Text.Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        Assert.Contains("<Nullable>enable</Nullable>\r\n", text);
+        Assert.DoesNotContain("\n", text.Replace("\r\n", ""));
+        Assert.Equal(["a.csproj"], Directory.GetFileSystemEntries(d.InRoot("p")).Select(Path.GetFileName));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, File.GetUnixFileMode(path));
+            using var sr = new StreamReader(reader!);
+            Assert.Equal(Lib.Replace("\n", "\r\n"), sr.ReadToEnd());
+        }
+        Assert.Equal("project.preview_not_found", (await s.ApplyEditAsync(preview.Value.PreviewId, Ct)).Error?.Code);
+    }
 }

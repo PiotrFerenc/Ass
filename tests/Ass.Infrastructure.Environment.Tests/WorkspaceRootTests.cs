@@ -140,4 +140,99 @@ public class WorkspaceRootTests
         Assert.True(ws.Resolve("").IsFailure);
         Assert.True(ws.Resolve("a\0b").IsFailure);
     }
+
+    [Fact]
+    public void Symlink_created_after_an_earlier_resolution_is_caught()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var d = new TestDir();
+        File.WriteAllText(Path.Combine(d.Outside, "secret"), "x");
+        Directory.CreateDirectory(d.InRoot("a/b"));
+        File.WriteAllText(d.InRoot("a/b/file"), "x");
+        var ws = d.Workspace();
+
+        // Resolve repeatedly first, so anything a resolution might remember has been remembered.
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(ws.Resolve("a/b/file").IsSuccess);
+            Assert.True(ws.Resolve("a/b/new.txt").IsSuccess);
+            Assert.True(ws.Resolve("a/later/new.txt").IsSuccess);
+        }
+
+        // The file becomes a link out.
+        File.Delete(d.InRoot("a/b/file"));
+        File.CreateSymbolicLink(d.InRoot("a/b/file"), Path.Combine(d.Outside, "secret"));
+        Assert.Equal("path.outside_root", ws.Resolve("a/b/file").Error?.Code);
+        Assert.Equal("path.outside_root", ws.ResolveForWrite("a/b/file").Error?.Code);
+
+        // A directory that did not exist before appears as a link out.
+        Directory.CreateSymbolicLink(d.InRoot("a/later"), d.Outside);
+        Assert.Equal("path.outside_root", ws.Resolve("a/later/new.txt").Error?.Code);
+
+        // A real parent directory is swapped for a link out.
+        Directory.Delete(d.InRoot("a/b"), true);
+        Directory.CreateSymbolicLink(d.InRoot("a/b"), d.Outside);
+        Assert.Equal("path.outside_root", ws.Resolve("a/b/new.txt").Error?.Code);
+        Assert.Equal("path.outside_root", ws.Resolve("a/b/secret").Error?.Code);
+    }
+
+    [Fact]
+    public void Symlink_retargeted_after_an_earlier_resolution_is_caught()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var d = new TestDir();
+        Directory.CreateDirectory(d.InRoot("real/sub"));
+        File.WriteAllText(d.InRoot("real/sub/f"), "x");
+        File.WriteAllText(Path.Combine(d.Outside, "f"), "x");
+        Directory.CreateDirectory(Path.Combine(d.Outside, "sub"));
+        Directory.CreateSymbolicLink(d.InRoot("link"), d.InRoot("real"));
+        var ws = d.Workspace();
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(d.InRoot("real/sub/f"), ws.Resolve("link/sub/f").Value);
+            Assert.Equal(d.InRoot("real/sub/nope"), ws.Resolve("link/sub/nope").Value);
+        }
+
+        Directory.Delete(d.InRoot("link"));
+        Directory.CreateSymbolicLink(d.InRoot("link"), d.Outside);
+        Assert.Equal("path.outside_root", ws.Resolve("link/sub/f").Error?.Code);
+        Assert.Equal("path.outside_root", ws.Resolve("link/sub/nope").Error?.Code);
+        Assert.Equal("path.outside_root", ws.Resolve("link/f").Error?.Code);
+
+        // And back inside again: allowed again, to the new place.
+        Directory.Delete(d.InRoot("link"));
+        Directory.CreateSymbolicLink(d.InRoot("link"), d.InRoot("real/sub"));
+        Assert.Equal(d.InRoot("real/sub/f"), ws.Resolve("link/f").Value);
+    }
+
+    [Fact]
+    public void Missing_tails_relative_links_and_unreadable_directories_resolve_as_before()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var d = new TestDir();
+        Directory.CreateDirectory(d.InRoot("a"));
+        File.WriteAllText(d.InRoot("a/file"), "x");
+        var ws = d.Workspace();
+
+        Assert.Equal(d.InRoot("a/x/y/z.txt"), ws.Resolve("a/x/y/z.txt").Value);           // missing tail is appended as is
+        Assert.Equal(d.InRoot("a/file/under"), ws.Resolve("a/file/under").Value);          // below a file: nothing there, still inside
+        Assert.Equal("path.outside_root", ws.Resolve("a/x/../../../outside/f").Error?.Code);
+
+        File.CreateSymbolicLink(d.InRoot("a/rel-in"), "file");
+        File.CreateSymbolicLink(d.InRoot("a/rel-out"), "../../outside/f");
+        File.CreateSymbolicLink(d.InRoot("a/dangling-in"), "not-there");
+        Assert.Equal(d.InRoot("a/file"), ws.Resolve("a/rel-in").Value);
+        Assert.Equal("path.outside_root", ws.Resolve("a/rel-out").Error?.Code);
+        Assert.Equal(d.InRoot("a/not-there"), ws.Resolve("a/dangling-in").Value);
+
+        // A link hidden inside a directory we cannot search cannot be followed by us either; the path stays lexically inside.
+        Directory.CreateDirectory(d.InRoot("locked"));
+        File.CreateSymbolicLink(d.InRoot("locked/out"), Path.Combine(d.Outside, "f"));
+        File.SetUnixFileMode(d.InRoot("locked"), UnixFileMode.None);
+        try
+        {
+            if (System.Environment.UserName != "root") Assert.Equal(d.InRoot("locked/out"), ws.Resolve("locked/out").Value);
+        }
+        finally { File.SetUnixFileMode(d.InRoot("locked"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
 }

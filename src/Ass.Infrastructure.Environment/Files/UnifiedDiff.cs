@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Ass.Infrastructure.Environment;
@@ -71,6 +72,12 @@ internal static class UnifiedDiff
         return lines;
     }
 
+    private static int IdOf(Dictionary<string, int> ids, string line)
+    {
+        if (!ids.TryGetValue(line, out var id)) ids[line] = id = ids.Count;
+        return id;
+    }
+
     private readonly record struct Entry(Op Op, string Text, int OldIndex, int NewIndex);
 
     private static List<Entry> ComputeOps(List<string> a, List<string> b)
@@ -92,17 +99,37 @@ internal static class UnifiedDiff
         }
         else
         {
-            var lcs = new int[n + 1, m + 1];
-            for (var i = n - 1; i >= 0; i--)
-                for (var j = m - 1; j >= 0; j--)
-                    lcs[i, j] = a[prefix + i] == b[prefix + j] ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
-            int x = 0, y = 0;
-            while (x < n || y < m)
+            // Lines are compared as integer ids (equal text, equal id), and the table is one flat pooled array: the recurrence and the
+            // walk below are unchanged, so the resulting diff is too.
+            var ids = new Dictionary<string, int>(StringComparer.Ordinal);
+            var ia = new int[n];
+            var ib = new int[m];
+            for (var i = 0; i < n; i++) ia[i] = IdOf(ids, a[prefix + i]);
+            for (var j = 0; j < m; j++) ib[j] = IdOf(ids, b[prefix + j]);
+
+            var width = m + 1;
+            var lcs = ArrayPool<int>.Shared.Rent((n + 1) * width);
+            try
             {
-                if (x < n && y < m && a[prefix + x] == b[prefix + y]) { result.Add(new Entry(Op.Keep, a[prefix + x], prefix + x, prefix + y)); x++; y++; }
-                else if (x < n && (y >= m || lcs[x + 1, y] >= lcs[x, y + 1])) { result.Add(new Entry(Op.Del, a[prefix + x], prefix + x, prefix + y)); x++; }
-                else { result.Add(new Entry(Op.Add, b[prefix + y], prefix + x, prefix + y)); y++; }
+                Array.Clear(lcs, n * width, width);                 // row n
+                for (var i = n - 1; i >= 0; i--)
+                {
+                    var row = i * width;
+                    var below = row + width;
+                    var ai = ia[i];
+                    lcs[row + m] = 0;                               // column m
+                    for (var j = m - 1; j >= 0; j--)
+                        lcs[row + j] = ai == ib[j] ? lcs[below + j + 1] + 1 : Math.Max(lcs[below + j], lcs[row + j + 1]);
+                }
+                int x = 0, y = 0;
+                while (x < n || y < m)
+                {
+                    if (x < n && y < m && ia[x] == ib[y]) { result.Add(new Entry(Op.Keep, a[prefix + x], prefix + x, prefix + y)); x++; y++; }
+                    else if (x < n && (y >= m || lcs[(x + 1) * width + y] >= lcs[x * width + y + 1])) { result.Add(new Entry(Op.Del, a[prefix + x], prefix + x, prefix + y)); x++; }
+                    else { result.Add(new Entry(Op.Add, b[prefix + y], prefix + x, prefix + y)); y++; }
+                }
             }
+            finally { ArrayPool<int>.Shared.Return(lcs); }
         }
 
         for (var s = 0; s < suffix; s++)

@@ -100,12 +100,7 @@ internal sealed class WorkspaceRoot : IWorkspaceRoot
 
             var next = Path.Join(current, comp);
             string? target = null;
-            if (!missing)
-            {
-                try { target = new FileInfo(next).LinkTarget; }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = ex.Message; return null; }
-                if (target is null && !Directory.Exists(next) && !File.Exists(next)) missing = true;
-            }
+            if (!missing && !ProbeComponent(next, out target, out missing, out error)) return null;
 
             if (target is null) { current = next; continue; }
 
@@ -122,6 +117,35 @@ internal sealed class WorkspaceRoot : IWorkspaceRoot
             }
         }
         return current == Path.GetPathRoot(current) ? current : current.TrimEnd(Path.DirectorySeparatorChar);
+    }
+
+    /// <summary>
+    /// Looks at one path component on disk: is it a link (and where to), or does it not exist. Nothing is remembered between calls: a link
+    /// may be created or retargeted at any moment, so every resolution reads every component again.
+    /// Returns false (with <paramref name="error"/>) when the component cannot be inspected.
+    /// </summary>
+    private static bool ProbeComponent(string path, out string? linkTarget, out bool missing, out string? error)
+    {
+        linkTarget = null;
+        missing = false;
+        error = null;
+        var info = new FileInfo(path);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            // One lstat tells apart missing / link / anything else; only links need the second call for their target.
+            // A component that cannot be inspected (no search permission on its parent) counts as missing, as it always has here.
+            FileAttributes attributes;
+            try { attributes = info.Attributes; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { attributes = (FileAttributes)(-1); }
+            if ((int)attributes == -1) { missing = true; return true; }
+            if (!attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
+        }
+
+        try { linkTarget = info.LinkTarget; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = ex.Message; return false; }
+        if (linkTarget is null && !Directory.Exists(path) && !File.Exists(path)) missing = true;
+        return true;
     }
 
     private static void PushComponents(Stack<string> stack, string relative)

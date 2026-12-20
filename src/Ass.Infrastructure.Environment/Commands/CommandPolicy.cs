@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
 using Ass.Application.Models;
@@ -253,8 +254,21 @@ internal sealed class CommandPolicy : ICommandPolicy, IBuiltInCommandCheck
         var cmp = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!pattern.Contains('*'))
             return text.Equals(pattern, cmp) || text.StartsWith(pattern + " ", cmp);
-        var rx = "^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$";
-        return Regex.IsMatch(text, rx, (ignoreCase ? RegexOptions.IgnoreCase : 0) | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        return WildcardRegex(pattern, ignoreCase).IsMatch(text);
+    }
+
+    private const int WildcardCacheCapacity = 512;
+    private static readonly ConcurrentDictionary<(string Pattern, bool IgnoreCase), Regex> WildcardCache = new();
+
+    /// <summary>Patterns come from settings, so the same few are evaluated for every command: build each regex once.</summary>
+    private static Regex WildcardRegex(string pattern, bool ignoreCase)
+    {
+        if (WildcardCache.TryGetValue((pattern, ignoreCase), out var cached)) return cached;
+        var source = "^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$";
+        var rx = new Regex(source, (ignoreCase ? RegexOptions.IgnoreCase : 0) | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        if (WildcardCache.Count >= WildcardCacheCapacity) WildcardCache.Clear();
+        WildcardCache[(pattern, ignoreCase)] = rx;
+        return rx;
     }
 
     private static string Truncate(string s) => s.Length <= 80 ? s : s[..80] + "...";

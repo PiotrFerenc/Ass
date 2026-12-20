@@ -81,4 +81,59 @@ public class DiffTests
         var applied = Apply(old, d);
         Assert.Equal(string.Join('\n', UnifiedDiff.SplitLines(@new)), applied);
     }
+
+    /// <summary>
+    /// The changes the generator must keep producing line for line, whatever its internals: common head and tail are kept, the middle is a
+    /// textbook LCS table over the line texts, walked with deletions preferred on ties.
+    /// </summary>
+    private static List<(char Op, string Text)> ReferenceChanges(List<string> a, List<string> b)
+    {
+        var prefix = 0;
+        while (prefix < a.Count && prefix < b.Count && a[prefix] == b[prefix]) prefix++;
+        var suffix = 0;
+        while (suffix < a.Count - prefix && suffix < b.Count - prefix && a[a.Count - 1 - suffix] == b[b.Count - 1 - suffix]) suffix++;
+        a = a.GetRange(prefix, a.Count - prefix - suffix);
+        b = b.GetRange(prefix, b.Count - prefix - suffix);
+
+        var lcs = new int[a.Count + 1, b.Count + 1];
+        for (var i = a.Count - 1; i >= 0; i--)
+            for (var j = b.Count - 1; j >= 0; j--)
+                lcs[i, j] = a[i] == b[j] ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+        var ops = new List<(char, string)>();
+        int x = 0, y = 0;
+        while (x < a.Count || y < b.Count)
+        {
+            if (x < a.Count && y < b.Count && a[x] == b[y]) { x++; y++; }
+            else if (x < a.Count && (y >= b.Count || lcs[x + 1, y] >= lcs[x, y + 1])) { ops.Add(('-', a[x])); x++; }
+            else { ops.Add(('+', b[y])); y++; }
+        }
+        return ops;
+    }
+
+    [Fact]
+    public void Random_edits_give_the_reference_lcs_changes_and_a_patch_that_applies()
+    {
+        var rnd = new Random(1234);
+        string[] vocabulary = ["a", "b", "c", "dd", "ee", "", "  x", "y  ", "same", "Same"];
+        for (var round = 0; round < 400; round++)
+        {
+            var a = Enumerable.Range(0, rnd.Next(0, 30)).Select(_ => vocabulary[rnd.Next(vocabulary.Length)]).ToList();
+            var b = rnd.Next(3) == 0
+                ? Enumerable.Range(0, rnd.Next(0, 30)).Select(_ => vocabulary[rnd.Next(vocabulary.Length)]).ToList()
+                : a.Where(_ => rnd.Next(5) != 0).SelectMany(l => rnd.Next(6) == 0 ? new[] { l, vocabulary[rnd.Next(vocabulary.Length)] } : [l]).ToList();
+            var oldText = a.Count == 0 ? "" : string.Join('\n', a) + "\n";
+            var newText = b.Count == 0 ? "" : string.Join('\n', b) + "\n";
+
+            var (diff, added, removed) = UnifiedDiff.Create("f.txt", oldText, newText);
+            var reference = ReferenceChanges(a, b);
+            Assert.Equal(reference.Count(o => o.Op == '+'), added);
+            Assert.Equal(reference.Count(o => o.Op == '-'), removed);
+            if (added == 0 && removed == 0) { Assert.Equal("", diff); continue; }
+
+            // Changed lines appear in the diff exactly as, and in the order, the reference produces them.
+            var changes = diff.Split('\n').Skip(2).Where(l => l.Length > 0 && l[0] is '+' or '-').Select(l => (l[0], l[1..])).ToList();
+            Assert.Equal(reference, changes);
+            Assert.Equal(string.Join('\n', b), Apply(oldText, diff));
+        }
+    }
 }
