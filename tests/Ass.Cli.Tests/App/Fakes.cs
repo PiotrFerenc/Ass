@@ -26,6 +26,7 @@ internal sealed class FakeGit : IGitService
     public Task<Result<GitInitResult>> InitAsync(CancellationToken ct) { InitCalls++; return Task.FromResult(InitResult); }
     public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<string>> DiffAsync(string? path, bool staged, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result> CreateBranchAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 }

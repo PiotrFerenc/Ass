@@ -19,6 +19,11 @@ public class PlanVerifyToolTests
             if (Dirs.Contains(path)) return Task.FromResult(Result<FileContent>.Fail("file.is_directory", "dir"));
             return Task.FromResult(Files.Contains(path) ? Result<FileContent>.Ok(new FileContent(path, "x", 1, false)) : Result<FileContent>.Fail("file.not_found", "nf"));
         }
+        public Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct)
+        {
+            if (path.Contains("..") || path.StartsWith('/')) return Task.FromResult(Result<PathKind>.Fail("path.outside_root", "outside"));
+            return Task.FromResult(Result<PathKind>.Ok(Dirs.Contains(path) ? PathKind.Directory : Files.Contains(path) ? PathKind.File : PathKind.Missing));
+        }
         public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
             Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Ok(Files.Select(f => new GlobMatch(f)).ToList()));
         public Task<Result<FileDiff>> PreviewWriteAsync(string path, string newText, CancellationToken ct) => throw new NotSupportedException();

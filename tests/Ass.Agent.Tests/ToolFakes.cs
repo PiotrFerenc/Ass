@@ -24,6 +24,8 @@ internal sealed class FakeFileSystem(string root) : IFileSystem
         var text = string.Join("\n", lines.Skip(skip).Take(take));
         return Task.FromResult(Result<FileContent>.Ok(new FileContent(path, text, lines.Length, skip + take < lines.Length)));
     }
+    public Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct) =>
+        Task.FromResult(Result<PathKind>.Ok(Directory.Exists(Abs(path)) ? PathKind.Directory : File.Exists(Abs(path)) ? PathKind.File : PathKind.Missing));
     public Task<Result<FileDiff>> PreviewWriteAsync(string path, string newText, CancellationToken ct) =>
         Task.FromResult(Result<FileDiff>.Ok(new FileDiff(path, $"--- {path}\n+++ {path}\n+{newText}", 1, 0)));
     public Task<Result> WriteAsync(string path, string text, CancellationToken ct) { File.WriteAllText(Abs(path), text); return Task.FromResult(Result.Ok()); }
@@ -77,7 +79,7 @@ internal static class FakeGit
     {
         "IsRepositoryAsync" => Task.FromResult(true),
         "StatusAsync" => Task.FromResult(Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("a.cs", "M")]))),
-        "DiffAsync" => Task.FromResult(Result<string>.Ok((bool)args![1]! ? "STAGED-DIFF" : "WORKTREE-DIFF")),
+        "DiffAsync" or "DiffPathsAsync" => Task.FromResult(Result<string>.Ok((bool)args![1]! ? "STAGED-DIFF" : "WORKTREE-DIFF")),
         "CommitAsync" => Task.FromResult(Result<string>.Ok("abc123")),
         "CreateBranchAsync" => Task.FromResult(Result.Ok()),
         _ => throw new NotSupportedException(name),

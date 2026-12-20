@@ -139,6 +139,23 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
         return r.Ok ? r.Stdout : Result<string>.Fail("git.diff_failed", r.Error);
     }
 
+    public async Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct)
+    {
+        if (paths.Count == 0) return string.Empty;
+        var args = new List<string> { "diff", "--no-color", "--no-ext-diff" };
+        if (staged) args.Add("--cached");
+        args.Add("--");
+        foreach (var path in paths)
+        {
+            var rel = git.NormalizeRelative(path);
+            if (rel is null) return Result<string>.Fail("path.outside_root", $"Path is outside the repository: {path}");
+            args.Add(rel);
+        }
+        using var _ = await gate.EnterAsync(ct);
+        var r = await git.RunAsync(args, ct, new Dictionary<string, string> { ["GIT_OPTIONAL_LOCKS"] = "0" });
+        return r.Ok ? r.Stdout : Result<string>.Fail("git.diff_failed", r.Error);
+    }
+
     public async Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message))
