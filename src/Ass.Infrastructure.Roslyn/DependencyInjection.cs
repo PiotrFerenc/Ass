@@ -20,6 +20,7 @@ public static class RoslynServiceCollectionExtensions
         services.TryAddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         services.TryAddSingleton<IWorkspaceService, RoslynWorkspaceService>();
         services.TryAddSingleton<ICodeNavigation, RoslynCodeNavigation>();
+        services.TryAddSingleton<IRepoMapSource, RoslynRepoMap>();
         services.TryAddSingleton<IDiagnosticsService, RoslynDiagnosticsService>();
         return services;
     }

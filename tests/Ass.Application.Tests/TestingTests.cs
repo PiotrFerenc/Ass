@@ -166,6 +166,7 @@ public class TestingHandlerTests
         s.AddSingleton<IShellRunner>(shell);
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<IOpenSpec>(new NoOpenSpec());
+        s.AddSingleton<IRepoMapSource, EmptyRepoMapSource>();
         s.AddSingleton<ICommandPolicy>(new Policy(decide ?? (_ => CommandDecision.Allow)));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(fs);

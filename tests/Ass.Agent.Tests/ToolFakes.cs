@@ -162,6 +162,7 @@ internal sealed class ToolHost : IDisposable
     public FakeShell Shell { get; } = new();
     public FakeKnowledgeBase Knowledge { get; } = new();
     public FakeOpenSpec OpenSpec { get; } = new();
+    public FakeRepoMapSource RepoMapSource { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public ServiceProvider Services { get; }
 
@@ -177,6 +178,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
         s.AddSingleton<ICodeNavigation, FakeNav>();
+        s.AddSingleton<IRepoMapSource>(RepoMapSource);
         s.AddSingleton<IDiagnosticsService, FakeDiagnostics>();
         s.AddSingleton<IRefactoringService, FakeRefactoring>();
         s.AddSingleton<ICodeGenerators, FakeCodeGenerators>();
@@ -258,4 +260,12 @@ internal sealed class FakeOpenSpec : IOpenSpec
         Archived.Add($"{changeId}|{allowOpenTasks}");
         return Task.FromResult(Result<OpenSpecArchiveResult>.Ok(new OpenSpecArchiveResult($"openspec/changes/archive/2026-12-19-{changeId}", ["openspec/specs/auth/spec.md"], 1, 2, 0, 0)));
     }
+}
+
+internal sealed class FakeRepoMapSource : IRepoMapSource
+{
+    public Ass.Application.Models.RepoMap? Map { get; set; }
+    public Error? Failure { get; set; }
+    public Task<Result<Ass.Application.Models.RepoMap>> GetAsync(CancellationToken ct) =>
+        Task.FromResult(Failure is { } e ? Result<Ass.Application.Models.RepoMap>.Fail(e) : Result<Ass.Application.Models.RepoMap>.Ok(Map ?? new Ass.Application.Models.RepoMap([])));
 }

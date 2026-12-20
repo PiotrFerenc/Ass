@@ -221,6 +221,7 @@ public class BuildHandlerTests
         s.AddSingleton<IShellRunner>(shell);
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<IOpenSpec>(new NoOpenSpec());
+        s.AddSingleton<IRepoMapSource, EmptyRepoMapSource>();
         s.AddSingleton<ICommandPolicy>(new Policy(d));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(new FakeFileSystem());
