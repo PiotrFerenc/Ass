@@ -37,8 +37,9 @@ public sealed class StartupCoordinator(
             return new StartupResult(2, s, false);
         }
 
-        var checkpoints = await EnsureGitAsync(s, ct).ConfigureAwait(false);
+        // Start loading the solution before the git check, which may wait for the user's answer about "git init".
         workspace.Prefetch(WorkspaceScope.WholeSolution);
+        var checkpoints = await EnsureGitAsync(s, ct).ConfigureAwait(false);
         return new StartupResult(0, s, checkpoints);
     }
 

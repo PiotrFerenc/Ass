@@ -28,27 +28,33 @@ public sealed record DiffStatEntry(string Path, int Added, int Removed);
 public static class DiffStat
 {
     /// <summary>Per-file +/- counts of a unified diff (several diffs may be concatenated; the same file is summed).</summary>
-    public static IReadOnlyList<DiffStatEntry> Compute(string? diff)
+    public static IReadOnlyList<DiffStatEntry> Compute(string? diff) => Compute([diff]);
+
+    /// <summary>The same for several diffs, read one after another without joining them.</summary>
+    public static IReadOnlyList<DiffStatEntry> Compute(params ReadOnlySpan<string?> diffs)
     {
         var map = new Dictionary<string, (int A, int R)>(StringComparer.Ordinal);
         var order = new List<string>();
         string? cur = null;
         var inHunk = false;
-        foreach (var line in (diff ?? "").ReplaceLineEndings("\n").Split('\n'))
+        foreach (var diff in diffs)
         {
-            if (line.StartsWith("diff --git ", StringComparison.Ordinal))
+            foreach (var line in diff.AsSpan().EnumerateLines())
             {
-                var idx = line.LastIndexOf(" b/", StringComparison.Ordinal);
-                cur = idx >= 0 ? line[(idx + 3)..] : line["diff --git ".Length..];
-                if (!map.ContainsKey(cur)) { map[cur] = (0, 0); order.Add(cur); }
-                inHunk = false;
-            }
-            else if (line.StartsWith("@@", StringComparison.Ordinal)) inHunk = true;
-            else if (cur is not null && inHunk)
-            {
-                var (a, r) = map[cur];
-                if (line.StartsWith('+')) map[cur] = (a + 1, r);
-                else if (line.StartsWith('-')) map[cur] = (a, r + 1);
+                if (line.StartsWith("diff --git ", StringComparison.Ordinal))
+                {
+                    var idx = line.LastIndexOf(" b/", StringComparison.Ordinal);
+                    cur = (idx >= 0 ? line[(idx + 3)..] : line["diff --git ".Length..]).ToString();
+                    if (!map.ContainsKey(cur)) { map[cur] = (0, 0); order.Add(cur); }
+                    inHunk = false;
+                }
+                else if (line.StartsWith("@@", StringComparison.Ordinal)) inHunk = true;
+                else if (cur is not null && inHunk)
+                {
+                    var (a, r) = map[cur];
+                    if (line.StartsWith('+')) map[cur] = (a + 1, r);
+                    else if (line.StartsWith('-')) map[cur] = (a, r + 1);
+                }
             }
         }
         return order.Select(p => new DiffStatEntry(p, map[p].A, map[p].R)).ToList();
@@ -136,9 +142,15 @@ internal static class ExtraCommands
             foreach (var e in status.Value.Entries.Take(30)) ctx.Say($"  {e.Status,-2} {e.Path}", ctx.Theme.Dim);
             if (status.Value.Entries.Count > 30) ctx.Say($"  {ctx.Theme.Ellipsis} {status.Value.Entries.Count - 30} more", ctx.Theme.Dim);
 
-            var unstaged = await git.DiffAsync(false, ct);
-            var staged = await git.DiffAsync(true, ct);
-            var stat = DiffStat.Compute((unstaged.IsSuccess ? unstaged.Value : "") + "\n" + (staged.IsSuccess ? staged.Value : ""));
+            // the two diffs only read the repository, so they run side by side
+            var unstagedTask = git.DiffAsync(false, ct);
+            var stagedTask = git.DiffAsync(true, ct);
+            await Task.WhenAll(unstagedTask, stagedTask);
+            var unstaged = await unstagedTask;
+            var staged = await stagedTask;
+            var unstagedText = unstaged.IsSuccess ? unstaged.Value : "";
+            var stagedText = staged.IsSuccess ? staged.Value : "";
+            var stat = DiffStat.Compute(unstagedText, stagedText);
             if (stat.Count > 0)
             {
                 ctx.Say("Diff stat", ctx.Theme.Heading);
@@ -155,7 +167,7 @@ internal static class ExtraCommands
             }
 
             // the diff itself (tracked changes; untracked files are only listed above)
-            var combined = ((unstaged.IsSuccess ? unstaged.Value : "") + "\n" + (staged.IsSuccess ? staged.Value : "")).Trim();
+            var combined = (unstagedText + "\n" + stagedText).Trim();
             if (combined.Length > 0)
             {
                 ctx.Say("Diff", ctx.Theme.Heading);

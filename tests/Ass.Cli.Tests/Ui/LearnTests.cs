@@ -117,7 +117,8 @@ public class LearnTests
         public List<Lesson> Items { get; } = [];
         public string DirectoryPath => ".ass/lessons";
         public Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct) => Task.FromResult<IReadOnlyList<Lesson>>(Items);
-        public Task<Lesson?> GetAsync(string id, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id));
+        public int Gets { get; private set; }
+        public Task<Lesson?> GetAsync(string id, CancellationToken ct) { Gets++; return Task.FromResult(Items.FirstOrDefault(l => l.Id == id)); }
         public Task<Result<LessonSaved>> SaveAsync(LessonDraft d, CancellationToken ct)
         {
             Saved.Add(d);
@@ -283,6 +284,7 @@ public class LearnTests
         await r.TryExecuteAsync("/learn", ctx);
 
         Assert.Equal(["a", "b"], learner.Recalled.Select(l => l.Id));
+        Assert.Equal(0, store.Gets);              // both were in the list /learn had already loaded
         Assert.Contains("helped  a: Title a — avoided the wrong project", c.Output);
         Assert.DoesNotContain("zzz", c.Output);   // ratings of lessons that were not recalled are ignored
         Assert.Equal([("a", LessonVerdict.Helped), ("b", LessonVerdict.Misled)], store.Rated);

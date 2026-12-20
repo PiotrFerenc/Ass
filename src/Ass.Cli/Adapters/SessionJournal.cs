@@ -62,7 +62,7 @@ public sealed class SessionJournal
         {
             FlushAssistant();
             _users++;
-            Add($"USER{(_users > 1 ? " (follow-up, may correct the agent)" : "")}: {Cap(OneLine(text), 700)}");
+            Add($"USER{(_users > 1 ? " (follow-up, may correct the agent)" : "")}: {OneLine(text, 700)}");
         }
     }
 
@@ -95,7 +95,7 @@ public sealed class SessionJournal
                     _calls.Remove(c.CallId, out var call);
                     var name = call.Name ?? c.ToolName;
                     var failed = c.IsError || (c.Result?.StartsWith("ERROR", StringComparison.Ordinal) ?? false);
-                    var result = Cap(OneLine(c.Result), failed || name is "build_project" or "run_tests" ? 300 : 80);
+                    var result = OneLine(c.Result, failed || name is "build_project" or "run_tests" ? 300 : 80);
                     if (failed) _errors++;
                     if (!failed && name is "build_project" or "run_tests" && IsFailingRun(c.Result)) _buildOrTestFailures++;
                     Add($"TOOL {name}({call.Args}) -> {(failed ? "ERROR " : "")}{result}");
@@ -116,7 +116,7 @@ public sealed class SessionJournal
                     return;
                 case TurnError e:
                     FlushAssistant();
-                    Add($"TURN ERROR: {Cap(OneLine(e.Error.Message), 200)}");
+                    Add($"TURN ERROR: {OneLine(e.Error.Message, 200)}");
                     return;
                 case TurnCompleted:
                     FlushAssistant();
@@ -174,11 +174,30 @@ public sealed class SessionJournal
         {
             var s = v?.ToString() ?? "";
             if (k is "content" or "new_text" or "old_text" or "text" or "source" or "new_source") parts.Add($"{k}=<{s.Length} chars>");
-            else parts.Add($"{k}={Cap(OneLine(s), 70)}");
+            else parts.Add($"{k}={OneLine(s, 70)}");
         }
         return string.Join(", ", parts);
     }
 
     private static string OneLine(string? s) => string.Join(' ', (s ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-    private static string Cap(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    /// <summary>
+    /// <see cref="OneLine(string?)"/> cut to <paramref name="max"/> characters, without joining the whole text first: a tool result can
+    /// be thousands of characters long and only its start is kept.
+    /// </summary>
+    internal static string OneLine(string? s, int max)
+    {
+        var text = s.AsSpan();
+        var sb = new StringBuilder(Math.Min(text.Length, max + 1));
+        while (!text.IsEmpty && sb.Length <= max)
+        {
+            var end = text.IndexOfAny('\r', '\n');
+            var line = (end < 0 ? text : text[..end]).Trim();
+            text = end < 0 ? [] : text[(end + 1)..];
+            if (line.IsEmpty) continue;
+            if (sb.Length > 0) sb.Append(' ');
+            sb.Append(line);
+        }
+        return sb.Length <= max ? sb.ToString() : sb.ToString(0, max - 1) + "…";
+    }
 }

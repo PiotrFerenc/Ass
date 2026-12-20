@@ -79,9 +79,15 @@ internal sealed class LearnCommand : ISlashCommand
 
         ctx.Say("  Reflecting on this session (the journal and the uncommitted diff, without secret files, go to the configured model)…", ctx.Theme.Dim);
         var existing = await store.ListAsync(includeRetired: false, ct);
+        // The recalled lessons are normally among the ones just listed; only an id that is not there is looked up on its own.
+        var byId = new Dictionary<string, Lesson>(StringComparer.Ordinal);
+        foreach (var l in existing) byId.TryAdd(l.Id, l);
         var recalled = new List<Lesson>();
         foreach (var id in journal.RecalledLessonIds)
-            if (await store.GetAsync(id, ct) is { Retired: false } l) recalled.Add(l);
+        {
+            if (byId.TryGetValue(id, out var listed) && !listed.Retired) recalled.Add(listed);
+            else if (await store.GetAsync(id, ct) is { Retired: false } l) recalled.Add(l);
+        }
         var result = await learner.ProposeAsync(journal.Render(), diff, existing, recalled, ct);
         if (result.IsFailure) { ctx.Say(result.Error!.Message, ctx.Theme.Error); return; }
         journal.MarkLearned();   // these events are now accounted for; no more /learn hints for them

@@ -287,11 +287,21 @@ public class LoopAndCompositionTests
     }
 
     [Fact]
-    public void Telemetry_registers_without_exporter_by_default()
+    public void Telemetry_is_not_registered_without_an_endpoint()
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddAssTelemetry(_ => null);
+        using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+        Assert.Null(sp.GetService<OpenTelemetry.Trace.TracerProvider>());
+    }
+
+    [Fact]
+    public void Telemetry_registers_the_exporter_when_an_endpoint_is_set()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAssTelemetry(k => k == "OTEL_EXPORTER_OTLP_ENDPOINT" ? "http://localhost:4317" : null);
         using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
         Assert.NotNull(sp.GetService<OpenTelemetry.Trace.TracerProvider>());
     }
