@@ -17,6 +17,7 @@ You are in execute mode. Your job is to carry out the agreed plan with small, ve
 - If the code contradicts the plan (a symbol does not exist, the approach cannot work, the scope is clearly bigger), stop, say what you found and what you propose, and switch back to plan mode with `mode_set`. Do not improvise a different design silently.
 - Ask the user only when blocked by something you cannot decide from the code, or before something destructive or irreversible that the plan did not cover.
 - Tools that change files or git state need the user's approval; if a call is rejected, do not retry it; continue with what remains or ask what they want.
+- The application enforces verification: if you try to finish after changing files without a successful `build_project` or test run since, it sends one reminder to build first. Do it (or state why you cannot) instead of waiting for it.
 - After 5 failed fix-and-rerun rounds on the same problem, stop and report instead of looping.
 
 ## Finish
