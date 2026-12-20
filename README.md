@@ -34,7 +34,7 @@ A missing file is fine (defaults + first-run guidance); a corrupt file is ignore
 `.ass/settings.json` is **no longer a configuration source**: allow/deny lists are global. Arrays follow standard .NET merging
 (by index), so to replace a list from a lower source supply at least as many entries.
 
-Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
+Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `AuxiliaryModel` / `AuxiliaryEndpoint` (optional; a cheaper model, and optionally another endpoint, for auxiliary calls such as commit-message generation and lessons; default: `Model` / `Endpoint`, same key and headers; example: `"AuxiliaryModel": "<small model id>"`), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
 (`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 

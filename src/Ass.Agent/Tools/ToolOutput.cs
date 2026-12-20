@@ -14,14 +14,47 @@ internal static partial class ToolOutput
 
     public static string Error(Error error) => $"ERROR [{error.Code}]: {error.Message}";
 
-    /// <summary>Caps the text at <paramref name="max"/> characters and tells the model how much was cut.</summary>
-    public static string Bound(string text, int max = MaxChars)
+    /// <summary>Caps the text at <paramref name="max"/> characters (keeps the head) and tells the model how much was cut and how to get it.</summary>
+    public static string Bound(string text, int max = MaxChars, string? hint = null)
     {
         if (text.Length <= max) return text;
-        return text[..max] + $"\n[output truncated: {text.Length - max} more characters omitted]";
+        return text[..max] + $"\n[output truncated: {text.Length - max} more characters omitted{(hint is null ? "" : "; " + hint)}]";
     }
 
-    public static string Lines(IEnumerable<string> lines, string empty)
+    /// <summary>Like <see cref="Bound"/> but keeps the head AND the tail (cut on line boundaries), which suits command output where the end holds the result.</summary>
+    public static string BoundHeadTail(string text, int max = MaxChars, string? hint = null)
+    {
+        if (text.Length <= max) return text;
+        var headMax = max / 3;
+        var tailMax = max - headMax;
+        var headEnd = text.LastIndexOf('\n', headMax);
+        if (headEnd <= 0) headEnd = headMax;
+        var tailStart = text.IndexOf('\n', text.Length - tailMax);
+        tailStart = tailStart < 0 ? text.Length - tailMax : tailStart + 1;
+        if (tailStart <= headEnd) return Bound(text, max, hint);
+        var omitted = text[headEnd..tailStart];
+        var omittedLines = omitted.Count(c => c == '\n');
+        return text[..headEnd] + $"\n[output truncated: {omittedLines} line(s) / {omitted.Length} characters omitted from the middle{(hint is null ? "" : "; " + hint)}]\n" + text[tailStart..];
+    }
+
+    /// <summary>Collapses runs of identical consecutive lines into one line with a count, e.g. "warning X (x12)".</summary>
+    public static string CollapseRepeats(string text)
+    {
+        var lines = text.ReplaceLineEndings("\n").Split('\n');
+        var sb = new StringBuilder();
+        for (var i = 0; i < lines.Length;)
+        {
+            var j = i + 1;
+            while (j < lines.Length && lines[j].TrimEnd() == lines[i].TrimEnd() && lines[i].Trim().Length > 0) j++;
+            if (sb.Length > 0) sb.Append('\n');
+            sb.Append(lines[i].TrimEnd());
+            if (j - i > 1) sb.Append($" (x{j - i})");
+            i = j;
+        }
+        return sb.ToString();
+    }
+
+    public static string Lines(IEnumerable<string> lines, string empty, string? hint = null)
     {
         var sb = new StringBuilder();
         var n = 0;
@@ -33,8 +66,8 @@ internal static partial class ToolOutput
             n++;
         }
         if (n == 0) return empty;
-        if (more > 0) sb.AppendLine($"[results truncated: {more} more entries omitted]");
-        return Bound(sb.ToString().TrimEnd());
+        if (more > 0) sb.AppendLine($"[results truncated: {more} more entries omitted{(hint is null ? "" : "; " + hint)}]");
+        return Bound(sb.ToString().TrimEnd(), hint: hint);
     }
 
     public static string Location(SourceLocation? l) => l is null ? "(no source location)" : $"{l.Path}:{l.Line}:{l.Column}";

@@ -159,7 +159,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description("Case-insensitive match.")] bool ignore_case = false,
         [Description("Maximum number of matches (default 200).")] int max_results = 200, CancellationToken ct = default) =>
         Render(await mediator.Send(new GrepFilesQuery(new GrepOptions(pattern, Blank(glob), ignore_case, max_results)), ct),
-            m => ToolOutput.Lines(m.Select(x => $"{x.Path}:{x.Line}: {x.Text.Trim()}"), "No matches."));
+            m => ToolOutput.Lines(m.Select(x => $"{x.Path}:{x.Line}: {x.Text.Trim()}"), "No matches.",
+                "narrow with a stricter pattern or the glob parameter, or raise max_results"));
 
     // ---- shell ----
     private async Task<string> RunShell([Description("Command line to run.")] string command,
@@ -168,8 +169,9 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     {
         var timeout = timeout_seconds is > 0 ? TimeSpan.FromSeconds(timeout_seconds.Value) : (TimeSpan?)null;
         var r = await mediator.Send(new RunShellCommand(command, Blank(working_directory), timeout), ct).ConfigureAwait(false);
-        return Render(r, s => ToolOutput.Bound(
-            $"exit code: {s.ExitCode}{(s.TimedOut ? " (timed out and killed)" : "")}{(s.OutputTruncated ? " (results truncated: output was cut)" : "")}\n{s.Output}"));
+        return Render(r, s => ToolOutput.BoundHeadTail(
+            $"exit code: {s.ExitCode}{(s.TimedOut ? " (timed out and killed)" : "")}{(s.OutputTruncated ? " (results truncated: output was cut at the byte limit; only the beginning was captured)" : "")}\n{ToolOutput.CollapseRepeats(s.Output)}",
+            hint: "re-run with a narrower command (e.g. pipe through grep/head/tail, or redirect to a file and read it with read_file offset_line)"));
     }
 
     // ---- git ----
