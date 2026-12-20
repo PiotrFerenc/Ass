@@ -11,14 +11,14 @@ namespace Ass.Agent.Tools;
 internal sealed partial class ToolCatalog
 {
     private const int MaxListedTests = 300;
-    private readonly FormatPreviewStore _formatPreviews = new();
+    private readonly FormatPreviewStore _formatPreviews = formatPreviews ?? new FormatPreviewStore();
 
     private IEnumerable<AIFunction> TestingTools() =>
     [
-        Fn(ToolNames.ListTests, "Lists the tests of the workspace or of one test project via 'dotnet test --list-tests' (read-only, no approval), optionally only names containing 'filter' (case-insensitive, e.g. a class name). Output is capped at " + MaxListedTests + " names. If the build fails, returns the build diagnostics instead.", ListTests),
-        Fn(ToolNames.RunAffectedTests, "Runs only the tests affected by changes (read-only, no approval): maps changed files (explicit 'paths', or the git status when omitted) to their project, finds the test projects that reference it (directly or transitively) and runs those; with narrow=true each run is restricted to tests whose name contains a changed type name (file name). Tells you clearly when nothing maps to a test project. Same result format as run_tests, per project.", RunAffectedTests),
-        Fn(ToolNames.PreviewFormatCode, "Previews 'dotnet format' (respects .editorconfig) limited to the given C# files (read-only, no approval): runs 'dotnet format --verify-no-changes --include <files>' and returns the formatting issues per file (line:column, rule, message) and a preview_id when changes are needed. Nothing is written. Apply with apply_format_code.", PreviewFormatCode),
-        Fn(ToolNames.ApplyFormatCode, "Applies a format preview by preview_id: runs 'dotnet format' on exactly the previewed files and returns the resulting git diff. Requires user approval; fails with format.stale if the files changed since the preview.", ApplyFormatCode),
+        Fn(ToolNames.ListTests, "Lists the tests of the workspace or of one test project via 'dotnet test --list-tests' (read-only, no approval), optionally only names containing 'filter' (case-insensitive). Capped at " + MaxListedTests + " names; the build diagnostics instead if the build fails.", ListTests),
+        Fn(ToolNames.RunAffectedTests, "Runs only the tests affected by changes (read-only, no approval): maps changed files (explicit 'paths', or the git status when omitted) to their projects and runs the test projects that reference them, directly or transitively; narrow=true restricts each run to tests named after a changed type. Says so when nothing maps to a test project. Same result format as run_tests, per project.", RunAffectedTests),
+        Fn(ToolNames.PreviewFormatCode, "Previews 'dotnet format' (respects .editorconfig) limited to the given C# files (read-only, no approval): returns the formatting issues per file and a preview_id when changes are needed. Nothing is written; apply with apply_format_code.", PreviewFormatCode),
+        Fn(ToolNames.ApplyFormatCode, "Applies a format preview by preview_id: runs 'dotnet format' on exactly the previewed files and returns the files and the changed line counts. Requires user approval; fails with format.stale if the files changed since the preview.", ApplyFormatCode),
     ];
 
     private async Task<string> ListTests([Description("Optional test project/solution path relative to the workspace root (default: the workspace).")] string? project = null,
@@ -115,6 +115,12 @@ internal static class TestingToolOutput
         return ToolOutput.Bound(sb.ToString());
     }
 
-    public static string RenderApplied(FormatApplied a) =>
-        $"Formatted. Files: {string.Join(", ", a.Files)}\n" + (a.DiffAvailable ? ToolOutput.Bound(a.Diff) : "(no git diff available; the files may be untracked or unchanged)");
+    /// <summary>Short on purpose: the formatting diff is whitespace noise that would stay in the conversation; only its size is reported.</summary>
+    public static string RenderApplied(FormatApplied a)
+    {
+        var files = $"Formatted. Files: {string.Join(", ", a.Files)}";
+        if (!a.DiffAvailable) return files + "\n(no git diff available; the files may be untracked or unchanged)";
+        var (added, removed) = ToolOutput.DiffStat(a.Diff);
+        return $"{files}\nChanged lines: +{added} -{removed}. Line numbers may have shifted: read a file again before editing it (git_diff shows the details).";
+    }
 }

@@ -38,11 +38,13 @@ public class ToolCatalogTests
     public void Tool_schemas_use_snake_case_parameters_and_document_limits()
     {
         using var host = new ToolHost();
-        var extract = host.Tools.Single(t => t.Name == "preview_extract_method");
-        Assert.Contains("yield", extract.Description);
-        Assert.Contains("await", extract.Description);
+        // Limits that only explain a failure live in the error text (see Preview_errors_carry_the_limits_of_the_tool), not in the description.
+        Assert.Contains("yield", ToolCatalog.Limits["preview_extract_method"]);
+        Assert.Contains("await", ToolCatalog.Limits["preview_extract_method"]);
+        Assert.Contains("analyzers", ToolCatalog.Limits["preview_apply_code_fix"]);
+        Assert.DoesNotContain("Limits:", string.Join("\n", host.Tools.Select(t => t.Description)));
+        // A limit the model needs in order to make the call at all stays in the description.
         Assert.Contains("default", host.Tools.Single(t => t.Name == "preview_change_signature").Description);
-        Assert.Contains("analyzers", host.Tools.Single(t => t.Name == "preview_apply_code_fix").Description);
         Assert.Contains("switch", host.Tools.Single(t => t.Name == "git_create_branch").Description, StringComparison.OrdinalIgnoreCase);
         var schema = ((AIFunction)host.Tools.Single(t => t.Name == "edit_file")).JsonSchema.ToString();
         Assert.Contains("old_text", schema);
@@ -78,8 +80,8 @@ public class ToolAdapterTests
         using var host = new ToolHost();
         File.WriteAllText(Path.Combine(host.Dir.Path, "big.txt"), new string('x', 200_000));
         var r = await host.Call("read_file", ("path", "big.txt"));
-        Assert.True(r.Length < ToolOutput.MaxChars + 200);
-        Assert.Contains("output truncated", r);
+        Assert.True(r.Length <= ToolOutput.MaxChars);
+        Assert.Contains("[line 1 is longer than the output limit and was cut]", r);
     }
 
     [Fact]
@@ -120,7 +122,7 @@ public class ToolAdapterTests
         using var host = new ToolHost();
         File.WriteAllText(Path.Combine(host.Dir.Path, "a.txt"), "hello");
         var r = await host.Call("edit_file", ("path", "a.txt"), ("old_text", "hello"), ("new_text", "bye"));
-        Assert.StartsWith("Edited a.txt", r);
+        Assert.Equal("Edited a.txt (+1 -1).", r);   // a summary: the diff the model just sent is not echoed back
         Assert.Equal("bye", File.ReadAllText(Path.Combine(host.Dir.Path, "a.txt")));
         await host.Call("write_file", ("path", "b.txt"), ("content", "x"));
         Assert.Equal(1, host.Checkpoints.Created);
@@ -136,6 +138,8 @@ public class ToolAdapterTests
         Assert.Contains("apply_refactoring", r);
         var ex = await host.Call("preview_extract_method", ("path", "Foo.cs"), ("start_line", 1), ("end_line", 2), ("method_name", "M"));
         Assert.StartsWith("ERROR [refactoring.unsupported]", ex);
+        Assert.Contains("Limits of preview_extract_method:", ex);
+        Assert.Contains("yield", ex);
         Assert.Contains("Applied", await host.Call("apply_refactoring", ("preview_id", "p1")));
     }
 
@@ -148,14 +152,16 @@ public class ToolAdapterTests
             var t = host.Tools.Single(x => x.Name == n);
             Assert.False(t is ApprovalRequiredAIFunction, n);
             Assert.Contains("apply_refactoring", t.Description);
-            Assert.Contains("Limits", t.Description);
+            Assert.True(ToolCatalog.Limits.ContainsKey(n), n);
         }
         var schema = ((AIFunction)host.Tools.Single(t => t.Name == "preview_extract_interface")).JsonSchema.ToString();
         Assert.Contains("interface_name", schema);
         Assert.Contains("members", schema);
         Assert.Contains("Preview id: p5", await host.Call("preview_extract_interface", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("interface_name", "IFoo")));
         Assert.Contains("Preview id: p6", await host.Call("preview_move_type_to_file", ("path", "Foo.cs"), ("type_name", "Bar")));
-        Assert.StartsWith("ERROR [refactoring.multiple_types]", await host.Call("preview_rename_file_to_type", ("path", "Foo.cs")));
+        var renameError = await host.Call("preview_rename_file_to_type", ("path", "Foo.cs"));
+        Assert.StartsWith("ERROR [refactoring.multiple_types]", renameError);
+        Assert.Contains("Limits of preview_rename_file_to_type: fails if the file declares zero or several top-level types", renameError);
         Assert.Contains("Preview id: p7", await host.Call("preview_generate_test_skeleton", ("qualified_name", "N.Foo")));
     }
 

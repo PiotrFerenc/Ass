@@ -15,6 +15,7 @@ public static class AgentToolsServiceCollectionExtensions
     public static IServiceCollection AddAgentTools(this IServiceCollection services)
     {
         services.TryAddSingleton<PreviewCache>();
+        services.TryAddSingleton<Ass.Application.Features.Build.FormatPreviewStore>();
         services.TryAddSingleton<IApprovalPreviewProvider, ToolApprovalPreviewProvider>();
         services.TryAddSingleton<IApprovalAutoResolver, ShellApprovalAutoResolver>();
         services.TryAddSingleton<IPlanModeGuard>(sp => new PlanModeGuard(sp.GetRequiredService<Ass.Application.Abstractions.IWorkspaceRoot>()));

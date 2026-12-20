@@ -72,19 +72,97 @@ internal static partial class ToolOutput
 
     public static string Location(SourceLocation? l) => l is null ? "(no source location)" : $"{l.Path}:{l.Line}:{l.Column}";
 
-    public static string File(FileContent f, int? offsetLine)
+    /// <summary>
+    /// Numbered lines of a file range. The text is cut on a line boundary to fit <paramref name="max"/> characters and, whenever the
+    /// file continues past what is shown, ends with the exact offset to continue from (the hint is never cut off).
+    /// </summary>
+    public static string File(FileContent f, int? offsetLine, int max = MaxChars)
     {
-        var start = offsetLine ?? 1;
+        var start = offsetLine is > 0 ? offsetLine.Value : 1;
         var lines = f.Text.Split('\n');
         if (lines.Length > 0 && lines[^1].Length == 0) lines = lines[..^1];
         var sb = new StringBuilder();
-        sb.AppendLine($"{f.Path} ({f.TotalLines} lines total; line numbers are 1-based and not part of the file)");
-        for (var i = 0; i < lines.Length; i++) sb.Append(start + i).Append('\t').AppendLine(lines[i].TrimEnd('\r'));
-        if (f.Truncated) sb.AppendLine($"[results truncated: file has {f.TotalLines} lines; read more with offset_line and max_lines]");
-        return Bound(sb.ToString().TrimEnd('\r', '\n'));
+        sb.Append($"{f.Path} ({f.TotalLines} lines total; line numbers are 1-based and not part of the file)");
+        var budget = max - FileHintReserve;
+        var shown = 0;
+        var cutLine = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var number = (start + i).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var line = lines[i].TrimEnd('\r');
+            var cost = 1 + number.Length + 1 + line.Length;
+            if (sb.Length + cost > budget)
+            {
+                if (shown > 0) break;
+                // A single line longer than the whole budget: show its beginning so the read always makes progress.
+                var room = Math.Max(0, budget - sb.Length - number.Length - 2);
+                sb.Append('\n').Append(number).Append('\t').Append(line, 0, Math.Min(room, line.Length));
+                shown = 1; cutLine = true;
+                break;
+            }
+            sb.Append('\n').Append(number).Append('\t').Append(line);
+            shown++;
+        }
+        var last = start + shown - 1;
+        if (cutLine) sb.Append($"\n[line {last} is longer than the output limit and was cut]");
+        var more = shown < lines.Length || f.Truncated;
+        if (more && shown > 0) sb.Append($"\n[showing lines {start}-{last} of {f.TotalLines}; continue with offset_line={last + 1}]");
+        return sb.ToString();
     }
 
+    private const int FileHintReserve = 200;
+
     public static string Diff(FileDiff d) => $"{d.Path} (+{d.Added} -{d.Removed})\n{d.UnifiedDiff}";
+
+    /// <summary>Maximum size of the diff echoed back by edit_file with replace_all (the model did not see where the other occurrences are).</summary>
+    public const int MaxEditDiffChars = 1_500;
+
+    /// <summary>
+    /// Result of edit_file. The call already carries old_text and new_text, so the diff is not repeated: only the path, the line counts and
+    /// the changed line ranges (in the new file). With replace_all a bounded diff is kept because the occurrences were not chosen by the model.
+    /// </summary>
+    public static string Edited(FileDiff d, bool replaceAll)
+    {
+        var ranges = HunkRanges(d.UnifiedDiff);
+        var where = ranges.Count == 0 ? "" : $", {(ranges.Count == 1 ? "lines" : $"{ranges.Count} places, lines")} {string.Join(", ", ranges.Take(MaxEditRanges))}{(ranges.Count > MaxEditRanges ? ", ..." : "")}";
+        var summary = $"Edited {d.Path} (+{d.Added} -{d.Removed}){where}.";
+        return replaceAll && d.UnifiedDiff.Length > 0
+            ? summary + "\n" + Bound(d.UnifiedDiff, MaxEditDiffChars, "read the file to see the rest")
+            : summary;
+    }
+
+    private const int MaxEditRanges = 12;
+
+    /// <summary>The "+start,count" side of every "@@ -a,b +c,d @@" hunk header as "c-(c+d-1)" ranges.</summary>
+    internal static IReadOnlyList<string> HunkRanges(string unifiedDiff)
+    {
+        var ranges = new List<string>();
+        foreach (var raw in unifiedDiff.Split('\n'))
+        {
+            if (!raw.StartsWith("@@ ", StringComparison.Ordinal)) continue;
+            var plus = raw.IndexOf('+', 3);
+            if (plus < 0) continue;
+            var end = raw.IndexOf(' ', plus);
+            var spec = (end < 0 ? raw[(plus + 1)..] : raw[(plus + 1)..end]).Split(',');
+            if (!int.TryParse(spec[0], out var from)) continue;
+            var count = spec.Length > 1 && int.TryParse(spec[1], out var c) ? c : 1;
+            ranges.Add(count <= 1 ? from.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"{from}-{from + count - 1}");
+        }
+        return ranges;
+    }
+
+    /// <summary>Added/removed line counts of a unified diff (headers excluded).</summary>
+    internal static (int Added, int Removed) DiffStat(string unifiedDiff)
+    {
+        int added = 0, removed = 0;
+        foreach (var line in unifiedDiff.Split('\n'))
+        {
+            if (line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal)) continue;
+            if (line.StartsWith('+')) added++;
+            else if (line.StartsWith('-')) removed++;
+        }
+        return (added, removed);
+    }
 
     public static string Symbols(IReadOnlyList<SymbolInfo> symbols) => Lines(symbols.Select(Symbol), "No symbols found.");
 

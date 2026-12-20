@@ -1,16 +1,19 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Ass.Agent.Tools;
 
 namespace Ass.Agent.Prompt;
 
-internal static class SystemPromptBuilder
+internal static partial class SystemPromptBuilder
 {
     private static readonly Lazy<string> Template = new(() => Load("SystemPrompt.md"));
     private static readonly Lazy<string> Plan = new(() => Load("PlanMode.md"));
     private static readonly Lazy<string> Execute = new(() => Load("ExecuteMode.md"));
 
     /// <summary>Instructions of the PLAN mode, delivered by the mode provider (not part of the system prompt, which stays stable for prompt caching).</summary>
-    public static string PlanMode => Plan.Value;
+    public static string PlanMode => PlanModeFor(ToolFeatures.All);
+
+    public static string PlanModeFor(ToolFeatures features) => ApplyFeatures(Plan.Value, features);
 
     private static readonly Lazy<string> Explore = new(() => Load("ExploreMode.md"));
 
@@ -18,7 +21,9 @@ internal static class SystemPromptBuilder
     public static string ExploreMode => Explore.Value;
 
     /// <summary>Instructions of the EXECUTE mode, see <see cref="PlanMode"/>.</summary>
-    public static string ExecuteMode => Execute.Value;
+    public static string ExecuteMode => ExecuteModeFor(ToolFeatures.All);
+
+    public static string ExecuteModeFor(ToolFeatures features) => ApplyFeatures(Execute.Value, features);
 
     /// <summary>Fingerprint of the prompt contents (system template + both mode prompts); part of the session config hash.</summary>
     internal static string ContentFingerprint => Fingerprint(Template.Value, Plan.Value, Execute.Value);
@@ -39,12 +44,33 @@ internal static class SystemPromptBuilder
         return r.ReadToEnd();
     }
 
-    public static string Build(string workspaceRoot, string? projectMemory, string? os = null)
+    /// <summary>
+    /// Keeps or drops the feature blocks of a prompt. A block is written on its own lines as
+    /// <c>&lt;!-- if:NAME --&gt;</c> ... <c>&lt;!-- end:NAME --&gt;</c> (kept when the feature is on) or
+    /// <c>&lt;!-- ifnot:NAME --&gt;</c> ... <c>&lt;!-- end:NAME --&gt;</c> (kept when it is off). Names: KNOWLEDGE, OPENSPEC, EF.
+    /// </summary>
+    internal static string ApplyFeatures(string template, ToolFeatures features) =>
+        FeatureBlock().Replace(template.ReplaceLineEndings("\n"), m =>
+        {
+            var on = m.Groups["name"].Value switch
+            {
+                "KNOWLEDGE" => features.KnowledgeBase,
+                "OPENSPEC" => features.OpenSpec,
+                "EF" => features.EntityFramework,
+                var other => throw new InvalidOperationException($"Unknown prompt feature '{other}'."),
+            };
+            return on == (m.Groups["kind"].Value == "if") ? m.Groups["body"].Value : "";
+        });
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^<!-- (?<kind>if|ifnot):(?<name>[A-Z]+) -->\n(?<body>.*?)^<!-- end:\k<name> -->\n?", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline)]
+    private static partial System.Text.RegularExpressions.Regex FeatureBlock();
+
+    public static string Build(string workspaceRoot, string? projectMemory, string? os = null, ToolFeatures? features = null)
     {
         var memory = string.IsNullOrWhiteSpace(projectMemory)
             ? ""
             : $"\n# Project memory (conventions of this repository)\n{projectMemory.Trim()}\n";
-        return Template.Value
+        return ApplyFeatures(Template.Value, features ?? ToolFeatures.All)
             .Replace("{{WORKSPACE_ROOT}}", workspaceRoot)
             .Replace("{{OS}}", os ?? RuntimeInformation.OSDescription)
             .Replace("{{PROJECT_MEMORY}}", memory);

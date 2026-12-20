@@ -91,6 +91,108 @@ public class ExploreToolTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
     }
 
+    /// <summary>First answers with a tool call, then hangs (or keeps calling tools); a request with tool calls switched off gets the closing answer.</summary>
+    private sealed class SlowAfterFirstFinding(bool hang, string? final = "Found so far: src/A.cs:3") : IChatClient
+    {
+        public List<(IReadOnlyList<ChatMessage> Messages, ChatOptions? Options)> Requests { get; } = [];
+
+        public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
+        {
+            var list = messages.ToList();
+            Requests.Add((list, options));
+            if (options?.ToolMode is NoneChatToolMode)
+                return final is null ? throw new InvalidOperationException("boom") : new ChatResponse(new ChatMessage(ChatRole.Assistant, final)) { Usage = new UsageDetails { TotalTokenCount = 42 } };
+            if (Requests.Count > 1 && hang) await Task.Delay(Timeout.Infinite, ct);
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g" + Requests.Count, "grep", new Dictionary<string, object?> { ["pattern"] = "x" + Requests.Count })]));
+        }
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public bool Disposed;
+        public void Dispose() => Disposed = true;
+    }
+
+    [Fact]
+    public async Task On_timeout_the_findings_so_far_are_turned_into_an_answer_by_one_call_without_tools()
+    {
+        using var host = new ToolHost();
+        var client = new SlowAfterFirstFinding(hang: true);
+        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = client }, "p") { Timeout = TimeSpan.FromMilliseconds(150) };
+
+        var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
+
+        Assert.StartsWith("Found so far: src/A.cs:3", text);
+        Assert.Contains("timed out after 0s; this answer is based only on what was found until then", text);
+        Assert.Contains("[explore used 42 tokens]", text);
+        Assert.DoesNotContain("ERROR", text);
+        var (messages, options) = client.Requests[^1];
+        Assert.IsType<NoneChatToolMode>(options!.ToolMode);                       // no further tool calls possible
+        Assert.Equal(ExploreSubAgent.MaxOutputTokens, options.MaxOutputTokens);
+        Assert.Contains(messages, m => m.Contents.Any(c => c is FunctionResultContent));   // the grep result found before the timeout
+        Assert.Equal(ExploreSubAgent.FinalAnswerRequest, messages[^1].Text);
+        Assert.Equal(ChatRole.System, messages[0].Role);
+        Assert.False(client.Disposed);                                             // the shared client of the main agent stays usable
+    }
+
+    [Fact]
+    public async Task Running_out_of_iterations_also_ends_with_an_answer_from_the_findings()
+    {
+        using var host = new ToolHost();
+        var client = new SlowAfterFirstFinding(hang: false);
+        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = client }, "p");
+
+        var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
+
+        Assert.StartsWith("Found so far: src/A.cs:3", text);
+        Assert.Contains($"reached the limit of {ExploreSubAgent.MaxIterations} iterations", text);
+    }
+
+    [Fact]
+    public async Task When_the_closing_call_fails_too_the_timeout_error_is_reported()
+    {
+        using var host = new ToolHost();
+        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = new SlowAfterFirstFinding(hang: true, final: null) }, "p") { Timeout = TimeSpan.FromMilliseconds(150) };
+        var text = await agent.RunAsync("q", null, CancellationToken.None);
+        Assert.StartsWith("ERROR [explore.failed]", text);
+        Assert.Contains("timed out", text);
+    }
+
+    [Fact]
+    public async Task Tool_results_inside_the_sub_agent_are_cut_to_a_smaller_limit_than_the_main_agent_gets()
+    {
+        using var host = new ToolHost();
+        File.WriteAllText(Path.Combine(host.Dir.Path, "big.cs"), string.Join('\n', Enumerable.Range(1, 3000).Select(i => $"// line {i} {new string('y', 30)}")));
+        var main = await host.Call("read_file", ("path", "big.cs"));
+        Assert.True(main.Length > ExploreSubAgent.MaxToolResultChars);
+
+        var client = new FakeChatClient().Call("read_file", new Dictionary<string, object?> { ["path"] = "big.cs" }, "r1").Say("done");
+        host.Services.GetRequiredService<ExploreClientHolder>().Client = client;
+        await host.Call("explore", ("question", "q"));
+
+        var seen = client.Requests[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single().Result!.ToString()!;
+        Assert.True(seen.Length < ExploreSubAgent.MaxToolResultChars + 200, seen.Length.ToString());
+        Assert.Contains("output truncated for the sub-agent", seen);
+        Assert.StartsWith("big.cs (3000 lines total", seen);
+        Assert.Matches(@"\n\d+\t// line \d+ y{30}\n\[output truncated", seen);   // cut after a complete line
+    }
+
+    [Fact]
+    public void The_sub_agent_uses_the_tool_set_selected_for_the_workspace()
+    {
+        using var host = new ToolHost();
+        var holder = host.Services.GetRequiredService<ExploreClientHolder>();
+        holder.Tools = new ToolFeatures(false, false, false).Select(host.Tools);
+        var client = new FakeChatClient().Say("ok");
+        Run(host, client, ("question", "q"));
+        var offered = client.Options[0]!.Tools!.Select(t => t.Name).ToList();
+        Assert.DoesNotContain("knowledge_search", offered);
+        Assert.Contains("read_file", offered);
+
+        holder.Tools = null;   // no selection made (tests, other hosts): every registered read-only tool
+        var all = new FakeChatClient().Say("ok");
+        Run(host, all, ("question", "q"));
+        Assert.Contains("knowledge_search", all.Options[0]!.Tools!.Select(t => t.Name));
+    }
+
     private sealed class HangingClient : IChatClient
     {
         public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
