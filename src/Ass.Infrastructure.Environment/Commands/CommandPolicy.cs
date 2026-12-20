@@ -54,11 +54,20 @@ internal sealed class CommandPolicy : ICommandPolicy, IBuiltInCommandCheck
 
     private static string Normalize(string s) => Regex.Replace(s.Trim(), @"\s+", " ");
 
+    /// <summary>Last evaluated command and its result. One command is evaluated two or three times in a row (approval resolver,
+    /// pipeline behavior, handler); the checks stay where they are, only the parsing is not repeated. The policy is immutable,
+    /// so the result for a given text never changes. One immutable object, swapped atomically: safe for concurrent callers.</summary>
+    private sealed record Memo(string Command, CommandEvaluation Evaluation);
+    private volatile Memo? _last;
+
     public CommandEvaluation Evaluate(string command)
     {
         if (string.IsNullOrWhiteSpace(command)) return new(CommandDecision.Deny, "Empty command.");
         if (command.Contains('\0')) return new(CommandDecision.Deny, "Command contains a NUL character.");
-        return Evaluate(command, 0);
+        if (_last is { } memo && string.Equals(memo.Command, command, StringComparison.Ordinal)) return memo.Evaluation;
+        var evaluation = Evaluate(command, 0);
+        _last = new Memo(command, evaluation);
+        return evaluation;
     }
 
     private CommandEvaluation Evaluate(string command, int depth)
