@@ -6,6 +6,25 @@ namespace Ass.Agent.Tools;
 /// <summary>Renders build/test reports as compact model-friendly text (never the full raw output).</summary>
 internal static class BuildToolOutput
 {
+    private const string Hint = "narrow with the project or filter parameter";
+    private const int MaxMessageLines = 8, MaxStackFrames = 3;
+
+    /// <summary>Keeps the assertion message and the first stack frames of a failure; the rest of a long trace is summarised.</summary>
+    internal static string TrimFailureMessage(string message)
+    {
+        var lines = message.ReplaceLineEndings("\n").Split('\n');
+        var kept = new List<string>();
+        int msg = 0, frames = 0, dropped = 0;
+        foreach (var line in lines)
+        {
+            var isFrame = line.TrimStart().StartsWith("at ", StringComparison.Ordinal);
+            if (isFrame ? frames++ < MaxStackFrames : msg++ < MaxMessageLines) kept.Add(line);
+            else dropped++;
+        }
+        if (dropped > 0) kept.Add($"[{dropped} more message/stack line(s) omitted]");
+        return string.Join('\n', kept);
+    }
+
     public static string Build(BuildReport r)
     {
         var d = r.Diagnostics;
@@ -15,7 +34,7 @@ internal static class BuildToolOutput
         else sb.AppendLine($"Build FAILED (exit code {r.ExitCode}): {d.ErrorCount} error(s), {d.WarningCount} warning(s).");
         AppendDiagnostics(sb, d);
         AppendTail(sb, r.RawTail);
-        return ToolOutput.Bound(sb.ToString().TrimEnd());
+        return ToolOutput.Bound(sb.ToString().TrimEnd(), hint: Hint);
     }
 
     public static string Tests(TestReport r)
@@ -33,22 +52,27 @@ internal static class BuildToolOutput
             sb.Append("FAILED ").Append(f.Name);
             if (f.Path is not null) sb.Append("  at ").Append(f.Path).Append(f.Line is { } l ? ":" + l : "");
             sb.AppendLine();
-            if (f.Message is not null) sb.AppendLine("  " + f.Message.Replace("\n", "\n  "));
+            if (f.Message is not null) sb.AppendLine("  " + TrimFailureMessage(f.Message).Replace("\n", "\n  "));
         }
-        if (t.OmittedFailures > 0) sb.AppendLine($"[{t.OmittedFailures} more failed test(s) omitted]");
+        if (t.OmittedFailures > 0) sb.AppendLine($"[{t.OmittedFailures} more failed test(s) omitted; run_tests with a filter on a test name to see them]");
         AppendTail(sb, r.RawTail);
-        return ToolOutput.Bound(sb.ToString().TrimEnd());
+        return ToolOutput.Bound(sb.ToString().TrimEnd(), hint: Hint);
     }
 
     private static void AppendDiagnostics(StringBuilder sb, MSBuildReport d)
     {
-        foreach (var x in d.Diagnostics)
+        // Errors first; identical code+message across locations collapse into one line with a count.
+        foreach (var g in d.Diagnostics.OrderBy(x => x.Severity == BuildSeverity.Error ? 0 : 1)
+                     .GroupBy(x => (x.Severity, x.Code, x.Message)))
         {
+            var x = g.First();
+            var n = g.Count();
             var loc = x.Path is null ? "" : x.Path + (x.Line is { } l ? $"({l},{x.Column ?? 1})" : "") + ": ";
             sb.Append(loc).Append(x.Severity == BuildSeverity.Error ? "error " : "warning ").Append(x.Code).Append(": ").Append(x.Message);
+            if (n > 1) sb.Append($" (x{n}, also in: {string.Join(", ", g.Skip(1).Take(3).Select(y => y.Path is null ? "?" : y.Path + (y.Line is { } yl ? ":" + yl : "")))}{(n > 4 ? ", ..." : "")})");
             sb.AppendLine();
         }
-        if (d.Omitted > 0) sb.AppendLine($"[{d.Omitted} more diagnostic(s) omitted]");
+        if (d.Omitted > 0) sb.AppendLine($"[{d.Omitted} more diagnostic(s) omitted; build a single project to see them]");
     }
 
     private static void AppendTail(StringBuilder sb, string? tail)

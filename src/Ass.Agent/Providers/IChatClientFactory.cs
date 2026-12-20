@@ -8,6 +8,19 @@ namespace Ass.Agent.Providers;
 public interface IChatClientFactory
 {
     Result<IChatClient> Create(AssSettings settings);
+
+    /// <summary>
+    /// Client for auxiliary calls (commit messages, lessons): uses Ass:AuxiliaryModel (and Ass:AuxiliaryEndpoint, default Ass:Endpoint)
+    /// when set, otherwise the session model. Validated exactly like <see cref="Create"/>.
+    /// </summary>
+    Result<IChatClient> CreateAuxiliary(AssSettings settings) =>
+        string.IsNullOrWhiteSpace(settings.AuxiliaryModel)
+            ? Create(settings)
+            : Create(settings with
+            {
+                Model = settings.AuxiliaryModel.Trim(),
+                Endpoint = string.IsNullOrWhiteSpace(settings.AuxiliaryEndpoint) ? settings.Endpoint : settings.AuxiliaryEndpoint,
+            });
 }
 
 /// <summary>One LLM provider. Register additional implementations in DI to add providers.</summary>

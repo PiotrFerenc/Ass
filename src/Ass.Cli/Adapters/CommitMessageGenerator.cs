@@ -15,7 +15,7 @@ public interface ICommitMessageGenerator
 }
 
 /// <summary>
-/// Asks the configured model (the same provider the session uses) to describe the diff. Diff sections of files that
+/// Asks the auxiliary model (Ass:AuxiliaryModel, default the session model) to describe the diff. Diff sections of files that
 /// commonly hold secrets (appsettings*, .env*, key/cert files) are never sent, and the diff is size-capped.
 /// </summary>
 public sealed partial class ModelCommitMessageGenerator(IChatClientFactory clients, ISettingsProvider settings) : ICommitMessageGenerator
@@ -38,7 +38,7 @@ public sealed partial class ModelCommitMessageGenerator(IChatClientFactory clien
         try
         {
             var s = await settings.LoadAsync(ct).ConfigureAwait(false);
-            var created = clients.Create(s);
+            var created = clients.CreateAuxiliary(s);
             if (created.IsFailure) return null;
             using var client = created.Value;
 

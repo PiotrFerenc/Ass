@@ -6,6 +6,8 @@ public sealed record AssSettings
     public const string DefaultProvider = "openai";
     public string? Provider { get; init; }                    // optional; only "openai" (OpenAI-compatible endpoint) exists
     public string? Model { get; init; }
+    public string? AuxiliaryModel { get; init; }             // optional cheaper model for auxiliary calls (commit messages, lessons); default: Model
+    public string? AuxiliaryEndpoint { get; init; }          // optional endpoint for AuxiliaryModel; default: Endpoint (same headers and key)
     public string? ApiKey { get; init; }                      // optional (credentials may come from Headers); never logged
     public string? KnowledgeBasePath { get; init; }           // optional; directory the agent may search and read (read-only) with the knowledge_* tools
     public string? SharedLessonsPath { get; init; }           // optional; directory of lessons shared between repositories (read-only for the agent; /learn share writes to it)
