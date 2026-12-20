@@ -3,7 +3,7 @@
   "mode": "execute",
   "successCommands": [
     "dotnet build Fixture.slnx --nologo",
-    "dotnet run --project Checks --nologo"
+    "dotnet run --project Checks --no-build --nologo"
   ],
   "maxTurns": 3,
   "tags": ["bugfix", "small"]

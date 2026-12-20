@@ -20,6 +20,29 @@ public static class Fixture
             File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
     }
 
+    /// <summary>
+    /// Restores the solution (or, without one, the projects) at the top of <paramref name="workspace"/> so that <c>obj/project.assets.json</c>
+    /// exists before anything loads the projects. Returns the exit code, or null when there is nothing to restore.
+    /// </summary>
+    public static async Task<int?> RestoreAsync(string workspace, TimeSpan timeout, CancellationToken ct = default)
+    {
+        var target = FindRestoreTarget(workspace);
+        if (target is null) return null;
+        var r = await SuccessChecker.RunAsync([$"dotnet restore \"{target}\" --nologo"], workspace, timeout, ct).ConfigureAwait(false);
+        return r[0].ExitCode;
+    }
+
+    /// <summary>File name of the first solution at the top of the workspace, else of the first project there, else null.</summary>
+    public static string? FindRestoreTarget(string workspace)
+    {
+        foreach (var pattern in (string[])["*.slnx", "*.sln", "*.csproj"])
+        {
+            var file = Directory.EnumerateFiles(workspace, pattern).Order(StringComparer.Ordinal).FirstOrDefault();
+            if (file is not null) return Path.GetFileName(file);
+        }
+        return null;
+    }
+
     public static string CreateTempDirectory()
     {
         var path = Path.Combine(Path.GetTempPath(), "ass-eval-" + Guid.NewGuid().ToString("N")[..12]);

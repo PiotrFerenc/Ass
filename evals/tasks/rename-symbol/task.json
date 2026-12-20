@@ -3,7 +3,7 @@
   "mode": "execute",
   "successCommands": [
     "dotnet build Fixture.slnx --nologo",
-    "dotnet run --project Checks --nologo",
+    "dotnet run --project Checks --no-build --nologo",
     "! grep -rq OrderCalc --include=*.cs Lib Checks",
     "test -f Lib/PriceCalculator.cs"
   ],

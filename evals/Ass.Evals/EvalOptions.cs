@@ -5,6 +5,7 @@ public sealed record EvalOptions
     public IReadOnlyList<string> Tasks { get; init; } = [];
     public string? Tag { get; init; }
     public int Repeat { get; init; } = 1;
+    public int Parallel { get; init; } = 1;
     public bool WithLessons { get; init; } = true;
     public string? Model { get; init; }
     public string? TasksDirectory { get; init; }
@@ -28,6 +29,9 @@ public sealed record EvalOptions
                 case "--repeat":
                     if (!int.TryParse(Value(), out var n) || n < 1) throw new ArgumentException("--repeat needs an integer >= 1.");
                     o = o with { Repeat = n }; break;
+                case "--parallel":
+                    if (!int.TryParse(Value(), out var p) || p < 1) throw new ArgumentException("--parallel needs an integer >= 1.");
+                    o = o with { Parallel = p }; break;
                 case "--timeout":
                     if (!int.TryParse(Value(), out var t) || t < 1) throw new ArgumentException("--timeout needs minutes >= 1.");
                     o = o with { TimeoutMinutes = t }; break;
@@ -51,6 +55,7 @@ public sealed record EvalOptions
           --tasks a,b            run only these tasks (default: all)
           --tag <tag>            run only tasks with this tag
           --repeat N             runs per task (default 1)
+          --parallel N           runs executed at the same time (default 1; >1 shares CPU and API limits, so times are not comparable)
           --with-lessons         keep .ass/lessons visible to the agent (default)
           --without-lessons      move .ass/lessons away for the run
           --model <id>           override the model (sets ASS_Ass__Model)
