@@ -82,17 +82,23 @@ public static class TestMapping
             wanted[project] = w;
         }
 
+        // Deepest directory first (stable), so the first match is the owning project; computed once, not per changed file.
+        var byDepth = projects.OrderByDescending(p => p.Dir.Length).ToList();
+        // owner project -> test projects that depend on it; many changed files usually share one owner.
+        var dependentsOf = new Dictionary<string, List<TestProjectInfo>>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var raw in changedFiles.Select(Norm).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var isProjectFile = raw.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
             if (!isProjectFile && !raw.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) { notes.Add($"Ignored (not a C# or project file): {raw}"); continue; }
-            var owner = projects.Where(p => p.Dir.Length == 0 || raw.StartsWith(p.Dir + "/", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(p => p.Dir.Length).FirstOrDefault();
+            var owner = byDepth.FirstOrDefault(p => p.Dir.Length == 0
+                || (raw.Length > p.Dir.Length && raw[p.Dir.Length] == '/' && raw.StartsWith(p.Dir, StringComparison.OrdinalIgnoreCase)));
             if (owner is null) { notes.Add($"No project found for: {raw}"); continue; }
 
             var name = isProjectFile ? null : TypeName(raw);
             if (owner.IsTest) { Want(owner.Path, name, $"changed {raw}"); continue; }
-            var dependents = projects.Where(p => p.IsTest && DependsOn(p, owner.Path, byPath)).ToList();
+            if (!dependentsOf.TryGetValue(owner.Path, out var dependents))
+                dependentsOf[owner.Path] = dependents = projects.Where(p => p.IsTest && DependsOn(p, owner.Path, byPath)).ToList();
             if (dependents.Count == 0) notes.Add($"No test project references {owner.Path} (changed: {raw}).");
             foreach (var t in dependents) Want(t.Path, name, $"references {owner.Path}");
         }
@@ -165,12 +171,14 @@ public static class TestMapping
 /// <summary>Parser for the output of <c>dotnet test --list-tests</c>.</summary>
 public static class ListTestsOutputParser
 {
-    public static IReadOnlyList<string> Parse(string? output)
+    public static IReadOnlyList<string> Parse(string? output) => ParseLines(MSBuildOutputParser.SplitLines(output));
+
+    internal static IReadOnlyList<string> ParseLines(IReadOnlyList<string> lines)
     {
         var tests = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var inList = false;
-        foreach (var raw in (output ?? "").Split('\n'))
+        foreach (var raw in lines)
         {
             var line = raw.TrimEnd('\r');
             if (line.Contains("The following Tests are available", StringComparison.OrdinalIgnoreCase)) { inList = true; continue; }
@@ -195,8 +203,9 @@ internal sealed class ListTestsHandler(IShellRunner runner, ICommandPolicy polic
         var run = await BuildRunner.Run(command, r.Project, runner, policy, settings, workspace, ct);
         if (run.IsFailure) return Result<ListTestsReport>.Fail(run.Error!);
         var (shell, root) = run.Value;
-        var all = ListTestsOutputParser.Parse(shell.Output);
-        var build = MSBuildOutputParser.Parse(shell.Output, root);
+        var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
+        var all = ListTestsOutputParser.ParseLines(lines);
+        var build = MSBuildOutputParser.ParseLines(lines, root);
         var filter = r.Filter?.Trim();
         var tests = string.IsNullOrEmpty(filter) ? all : all.Where(t => t.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
         var ok = shell.ExitCode == 0 && !shell.TimedOut;
@@ -209,6 +218,7 @@ internal sealed class RunAffectedTestsHandler(IShellRunner runner, ICommandPolic
     IWorkspaceRoot? workspace = null) : IRequestHandler<RunAffectedTestsQuery, Result<AffectedTestsReport>>
 {
     private const int MaxProjects = 300;
+    private const int MaxConcurrentReads = 8;
 
     public async ValueTask<Result<AffectedTestsReport>> Handle(RunAffectedTestsQuery r, CancellationToken ct)
     {
@@ -224,12 +234,9 @@ internal sealed class RunAffectedTestsHandler(IShellRunner runner, ICommandPolic
 
         var glob = await files.GlobAsync("**/*.csproj", ct);
         if (glob.IsFailure) return Result<AffectedTestsReport>.Fail(glob.Error!);
-        var contents = new List<(string, string)>();
-        foreach (var m in glob.Value.Take(MaxProjects))
-        {
-            var f = await files.ReadAsync(m.Path, null, null, ct);
-            if (f.IsSuccess) contents.Add((m.Path, f.Value.Text));
-        }
+        var read = await Bounded.MapAsync(glob.Value.Take(MaxProjects).ToList(), MaxConcurrentReads,
+            async m => (m.Path, File: await files.ReadAsync(m.Path, null, null, ct)), ct);
+        var contents = read.Where(x => x.File.IsSuccess).Select(x => (x.Path, x.File.Value.Text)).ToList();
         var plan = TestMapping.Plan(TestMapping.ParseProjects(contents), changed, r.Narrow);
         var notes = plan.Notes.ToList();
 
@@ -240,8 +247,9 @@ internal sealed class RunAffectedTestsHandler(IShellRunner runner, ICommandPolic
             var run = await BuildRunner.Run(TestMapping.Command(t.Project, t.Filter), t.Project, runner, policy, settings, workspace, ct);
             if (run.IsFailure) return Result<AffectedTestsReport>.Fail(run.Error!);
             var (shell, root) = run.Value;
-            var build = MSBuildOutputParser.Parse(shell.Output, root);
-            var tests = DotnetTestOutputParser.Parse(shell.Output, root);
+            var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
+            var build = MSBuildOutputParser.ParseLines(lines, root);
+            var tests = DotnetTestOutputParser.ParseLines(lines, root);
             var ok = shell.ExitCode == 0 && !shell.TimedOut && tests.Failed == 0;
             var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
             runs.Add(new AffectedRun(t.Project, t.Filter, new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,

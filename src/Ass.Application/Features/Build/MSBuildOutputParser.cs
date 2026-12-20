@@ -23,14 +23,23 @@ public static class MSBuildOutputParser
     private static readonly Regex ProjectSuffix = new(@"\s\[(?<proj>[^\[\]]+\.(?:csproj|vbproj|fsproj|proj|sln|slnx|props|targets))\]\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
-    public static MSBuildReport Parse(string? output, string? workspaceRoot = null, int max = MaxDiagnostics)
+    public static MSBuildReport Parse(string? output, string? workspaceRoot = null, int max = MaxDiagnostics) =>
+        ParseLines(SplitLines(output), workspaceRoot, max);
+
+    /// <summary>Splits console output into raw lines (a trailing '\r' is kept), so several parsers can share one split.</summary>
+    internal static string[] SplitLines(string? output) => (output ?? string.Empty).Split('\n');
+
+    /// <summary>Same as <see cref="Parse"/> for output that is already split by <see cref="SplitLines"/>.</summary>
+    internal static MSBuildReport ParseLines(IReadOnlyList<string> lines, string? workspaceRoot = null, int max = MaxDiagnostics)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var all = new List<BuildDiagnostic>();
-        foreach (var raw in (output ?? string.Empty).Split('\n'))
+        foreach (var raw in lines)
         {
             var text = raw.TrimEnd('\r');
             if (text.Length < 12 || text.Length > 4000) continue;
+            // Cheap pre-filter: the pattern starts with a lazy group and would backtrack over every ordinary line.
+            if (!text.Contains("error", StringComparison.OrdinalIgnoreCase) && !text.Contains("warning", StringComparison.OrdinalIgnoreCase)) continue;
             Match m;
             try { m = Line.Match(text); } catch (RegexMatchTimeoutException) { continue; }
             if (!m.Success) continue;

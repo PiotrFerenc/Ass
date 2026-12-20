@@ -15,6 +15,8 @@ public interface IWorkspaceRoot
 public interface IFileSystem
 {
     Task<Result<FileContent>> ReadAsync(string path, int? offsetLine, int? maxLines, CancellationToken ct);
+    /// <summary>Cheap existence probe: resolves the path and asks the file system, without reading the file. Fails only when the path cannot be resolved (e.g. "path.outside_root").</summary>
+    Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct);
     /// <summary>Computes diff for creating/overwriting a file without writing (for approval prompts).</summary>
     Task<Result<FileDiff>> PreviewWriteAsync(string path, string newText, CancellationToken ct);
     Task<Result> WriteAsync(string path, string text, CancellationToken ct);
@@ -65,6 +67,8 @@ public interface IGitService
     Task<Result<GitInitResult>> InitAsync(CancellationToken ct);                 // git init + baseline commit
     Task<Result<GitStatus>> StatusAsync(CancellationToken ct);
     Task<Result<string>> DiffAsync(string? path, bool staged, CancellationToken ct);
+    /// <summary>One diff for several paths (a single git process). An empty list gives an empty diff. Hunks come in git's order, not in the order of <paramref name="paths"/>.</summary>
+    Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct);
     Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct);
     Task<Result> CreateBranchAsync(string name, CancellationToken ct);
 }

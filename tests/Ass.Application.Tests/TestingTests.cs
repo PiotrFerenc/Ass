@@ -77,6 +77,41 @@ public class TestMappingTests
     }
 }
 
+public class TestMappingOwnershipTests
+{
+    private static readonly IReadOnlyList<TestProjectInfo> Projects = TestMapping.ParseProjects(
+    [
+        ("Root.csproj", "<Project/>"),
+        ("src/Core/Core.csproj", "<Project/>"),
+        ("src/Core/Plugins/Plugins.csproj", "<Project/>"),
+        ("src/CoreExtras/CoreExtras.csproj", "<Project/>"),
+        ("tests/Core.Tests/Core.Tests.csproj", "<Project><PackageReference Include=\"xunit\"/><ProjectReference Include=\"../../src/Core/Core.csproj\"/></Project>"),
+        ("tests/Plugins.Tests/Plugins.Tests.csproj", "<Project><PackageReference Include=\"xunit\"/><ProjectReference Include=\"../../src/Core/Plugins/Plugins.csproj\"/></Project>"),
+    ]);
+
+    [Fact]
+    public void The_deepest_project_directory_owns_a_file()
+    {
+        var plan = TestMapping.Plan(Projects, ["src/Core/A.cs", "src/Core/Plugins/P.cs", "src/CoreExtras/E.cs", "SRC/core/Sub/B.cs", "top.cs"], narrow: false);
+        Assert.Equal(["tests/Core.Tests/Core.Tests.csproj", "tests/Plugins.Tests/Plugins.Tests.csproj"], plan.Targets.Select(t => t.Project));
+        Assert.Equal(
+            ["No test project references src/CoreExtras/CoreExtras.csproj (changed: src/CoreExtras/E.cs).", "No test project references Root.csproj (changed: top.cs)."],
+            plan.Notes);
+    }
+
+    [Fact]
+    public void Many_changed_files_of_one_project_give_one_target_with_all_names()
+    {
+        var changed = Enumerable.Range(0, 50).Select(i => $"src/Core/Type{i:00}.cs").ToList();
+        var plan = TestMapping.Plan(Projects, changed, narrow: true);
+        var target = Assert.Single(plan.Targets);
+        Assert.Equal("tests/Core.Tests/Core.Tests.csproj", target.Project);
+        Assert.Equal(50, target.Filter!.Split('|').Length);
+        Assert.Equal("references src/Core/Core.csproj", target.Reason);
+        Assert.Empty(plan.Notes);
+    }
+}
+
 public class TestingParserTests
 {
     [Fact]
@@ -136,8 +171,19 @@ public class TestingHandlerTests
     private sealed class Fs(Dictionary<string, string> files) : IFileSystem
     {
         public Dictionary<string, string> Files { get; } = files;
-        public Task<Result<FileContent>> ReadAsync(string path, int? o, int? m, CancellationToken ct) =>
-            Task.FromResult(Files.TryGetValue(path, out var t) ? Result<FileContent>.Ok(new FileContent(path, t, 1, false)) : Result<FileContent>.Fail("path.not_found", "missing " + path));
+        public List<string> Reads { get; } = [];
+        /// <summary>Like the real port: without an explicit count only the first 2000 lines come back.</summary>
+        public Task<Result<FileContent>> ReadAsync(string path, int? o, int? m, CancellationToken ct)
+        {
+            lock (Reads) Reads.Add(path);
+            if (!Files.TryGetValue(path, out var t)) return Task.FromResult(Result<FileContent>.Fail("path.not_found", "missing " + path));
+            var lines = t.Split('\n');
+            var skip = Math.Max(1, o ?? 1) - 1;
+            var take = Math.Max(1, m ?? 2000);
+            return Task.FromResult(Result<FileContent>.Ok(new FileContent(path, string.Join('\n', lines.Skip(skip).Take(take)), lines.Length, skip + (long)take < lines.Length)));
+        }
+        public Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct) =>
+            Task.FromResult(Result<PathKind>.Ok(Files.ContainsKey(path) ? PathKind.File : PathKind.Missing));
         public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
             Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Ok(Files.Keys.Where(k => k.EndsWith(".csproj")).Select(k => new GlobMatch(k)).ToList()));
         public Task<Result<FileDiff>> PreviewWriteAsync(string path, string t, CancellationToken ct) => throw new NotSupportedException();
@@ -154,6 +200,9 @@ public class TestingHandlerTests
         public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) =>
             Task.FromResult(Result<GitStatus>.Ok(new GitStatus("main", changed.Select(c => new GitStatusEntry(c, "M")).ToList())));
         public Task<Result<string>> DiffAsync(string? p, bool s, CancellationToken ct) => Task.FromResult(Result<string>.Ok("diff --git " + p));
+        public int DiffCalls { get; private set; }
+        public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> p, bool s, CancellationToken ct)
+        { DiffCalls++; return Task.FromResult(Result<string>.Ok(string.Join('\n', p.Select(x => "diff --git " + x)) + "\n")); }
         public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -276,5 +325,59 @@ public class TestingHandlerTests
         Assert.Equal("command.denied", denied.Error!.Code);
         Assert.True((await m.Send(new PreviewFormatQuery(["missing.cs"]))).IsFailure);
         Assert.True((await m.Send(new PreviewFormatQuery([]))).IsFailure);
+    }
+
+    [Fact]
+    public async Task Format_reads_each_file_once_for_the_preview_and_asks_git_once_for_all_files()
+    {
+        var files = Repo();
+        files["src/Core/B.cs"] = "class B{}";
+        var shell = new Shell(c => c.Contains("--verify-no-changes")
+            ? (2, "/ws/src/Core/A.cs(1,9): error WHITESPACE: Fix whitespace formatting. [/ws/src/Core/Core.csproj]\n")
+            : (0, "Formatted code file"));
+        var fs = new Fs(files);
+        var git = new Git();
+        var m = Create(shell, fs, git);
+
+        var p = await m.Send(new PreviewFormatQuery(["src/Core/A.cs", "src/Core/B.cs"]));
+        Assert.Equal(["src/Core/A.cs", "src/Core/B.cs"], fs.Reads);            // once per file: existence and hash from the same read
+        Assert.Equal(2, p.Value.Hashes.Count);
+
+        var applied = await m.Send(new ApplyFormatCommand(p.Value));
+        Assert.Equal(1, git.DiffCalls);
+        Assert.True(applied.Value.DiffAvailable);
+        Assert.Equal("diff --git src/Core/A.cs\ndiff --git src/Core/B.cs", applied.Value.Diff);
+    }
+
+    [Fact]
+    public async Task Format_apply_detects_a_change_beyond_the_first_2000_lines()
+    {
+        var files = Repo();
+        string Big(string last) => string.Join('\n', Enumerable.Range(0, 2500).Select(i => "// line " + i).Append(last));
+        files["src/Core/A.cs"] = Big("class A{}");
+        var shell = new Shell(c => c.Contains("--verify-no-changes")
+            ? (2, "/ws/src/Core/A.cs(2501,9): error WHITESPACE: Fix whitespace formatting. [/ws/src/Core/Core.csproj]\n")
+            : (0, "Formatted code file"));
+        var m = Create(shell, new Fs(files), new Git());
+        var p = await m.Send(new PreviewFormatQuery(["src/Core/A.cs"]));
+        Assert.NotNull(p.Value.PreviewId);
+
+        files["src/Core/A.cs"] = Big("class A{ int changedAfterPreview; }");   // only line 2501 differs
+        Assert.Equal("format.stale", (await m.Send(new ApplyFormatCommand(p.Value))).Error!.Code);
+        Assert.Single(shell.Ran);                                              // dotnet format was not run on the changed file
+    }
+
+    [Fact]
+    public async Task Run_affected_tests_reads_every_project_file_once()
+    {
+        var files = Repo();
+        for (var i = 0; i < 40; i++) files[$"src/P{i}/P{i}.csproj"] = "<Project/>";
+        var fs = new Fs(files);
+        var shell = new Shell(_ => (0, "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 1 ms - Core.Tests.dll (net10.0)"));
+        var r = await Create(shell, fs, new Git()).Send(new RunAffectedTestsQuery(["src/Core/A.cs", "src/Core/B.cs", "src/P3/X.cs"]));
+        Assert.Equal(42, fs.Reads.Count);
+        Assert.Equal(42, fs.Reads.Distinct().Count());
+        Assert.Equal("dotnet test tests/Core.Tests/Core.Tests.csproj --nologo", shell.Ran.Single());
+        Assert.Contains("No test project references src/P3/P3.csproj (changed: src/P3/X.cs).", r.Value.Notes);
     }
 }

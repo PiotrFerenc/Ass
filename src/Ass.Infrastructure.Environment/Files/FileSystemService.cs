@@ -71,6 +71,14 @@ internal sealed class FileSystemService : IFileSystem
         return new FileContent(rel, string.Join('\n', slice), lines.Count, truncated);
     }
 
+    public Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct)
+    {
+        var r = _root.Resolve(path);
+        if (r.IsFailure) return Task.FromResult(Result<PathKind>.Fail(r.Error!));
+        var kind = Directory.Exists(r.Value) ? PathKind.Directory : File.Exists(r.Value) ? PathKind.File : PathKind.Missing;
+        return Task.FromResult(Result<PathKind>.Ok(kind));
+    }
+
     // ---- write ---------------------------------------------------------------------------
 
     private async Task<Result<(string Abs, string Rel, string? Old, TextFile? Existing, string Final)>> PrepareWriteAsync(string path, string newText, CancellationToken ct)

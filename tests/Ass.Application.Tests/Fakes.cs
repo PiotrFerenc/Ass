@@ -12,6 +12,9 @@ internal sealed class FakeFileSystem : IFileSystem
     private Result<T> R<T>(string call, T value) { if (Throw) throw new InvalidOperationException("secret detail"); Calls.Add(call); return Fail is null ? Result<T>.Ok(value) : Result<T>.Fail(Fail); }
     private static readonly FileDiff Diff = new("a.cs", "@@", 1, 0);
     public Task<Result<FileContent>> ReadAsync(string path, int? o, int? m, CancellationToken ct) { ct.ThrowIfCancellationRequested(); return Task.FromResult(R("read:" + path, new FileContent(path, "x", 1, false))); }
+    /// <summary>What a path points at; null means every path is a file.</summary>
+    public Func<string, PathKind>? ExistsFor { get; set; }
+    public Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct) { ct.ThrowIfCancellationRequested(); return Task.FromResult(R("exists:" + path, ExistsFor?.Invoke(path) ?? PathKind.File)); }
     public Task<Result<FileDiff>> PreviewWriteAsync(string path, string t, CancellationToken ct) => Task.FromResult(R("previewwrite", Diff));
     public Task<Result> WriteAsync(string path, string t, CancellationToken ct) { Calls.Add("write"); return Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail)); }
     public Task<Result<FileDiff>> PreviewEditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("previewedit", Diff));
@@ -19,7 +22,7 @@ internal sealed class FakeFileSystem : IFileSystem
     /// <summary>Paths a glob finds; null means one file ("a.cs") for every pattern.</summary>
     public Func<string, IReadOnlyList<string>>? GlobFor { get; set; }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
-        Task.FromResult(R<IReadOnlyList<GlobMatch>>("glob", (GlobFor?.Invoke(pattern) ?? ["a.cs"]).Select(g => new GlobMatch(g)).ToList()));
+        Task.FromResult(R<IReadOnlyList<GlobMatch>>("glob:" + pattern, (GlobFor?.Invoke(pattern) ?? ["a.cs"]).Select(g => new GlobMatch(g)).ToList()));
     public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions o, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<GrepMatch>>("grep", [new GrepMatch("a.cs", 1, "t")]));
 }
 
@@ -44,6 +47,8 @@ internal sealed class FakeGit : IGitService
     public Task<Result<GitInitResult>> InitAsync(CancellationToken ct) => R(new GitInitResult(false, "abc123", ["secret.env"]));
     public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => R(new GitStatus("main", []));
     public Task<Result<string>> DiffAsync(string? p, bool s, CancellationToken ct) => R("diff");
+    public List<IReadOnlyList<string>> DiffPathsCalls { get; } = [];
+    public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> p, bool s, CancellationToken ct) { DiffPathsCalls.Add(p); return R("diff"); }
     public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => R("abc123");
     public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail));
 }
@@ -68,7 +73,8 @@ internal sealed class FakeNav : ICodeNavigation
     public Error? Fail { get; set; }
     private Task<Result<T>> R<T>(T v) => Task.FromResult(Fail is null ? Result<T>.Ok(v) : Result<T>.Fail(Fail));
     private static readonly SymbolInfo Sym = new("A", "Class", "N", null, null);
-    public Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string q, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);
+    public List<string> SymbolQueries { get; } = [];
+    public Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string q, CancellationToken ct) { SymbolQueries.Add(q); return R<IReadOnlyList<SymbolInfo>>([Sym]); }
     public Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef s, CancellationToken ct) => R(Sym);
     public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef s, CancellationToken ct) => R<IReadOnlyList<ReferenceInfo>>([]);
     public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string p, CancellationToken ct) => R<IReadOnlyList<OutlineNode>>([]);

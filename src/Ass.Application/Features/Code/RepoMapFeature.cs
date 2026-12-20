@@ -65,20 +65,26 @@ public static class RepoMapRenderer
         var full = 0;
         foreach (var x in ranked)
         {
-            var block = FileBlock(x.File, withMembers: true);
-            var compact = FileBlock(x.File, withMembers: false);
+            if (budget < MinBlockLength + 1) break;                    // nothing can fit any more
+            if (CompactLength(x.File) + 1 > budget) continue;          // not even the short form fits (the detailed one is never shorter)
             // Keep the detailed form only for the best-ranked files; the long tail is shown as type names only.
-            var pick = full < 40 && block.Length + 1 <= budget ? block : compact.Length + 1 <= budget ? compact : null;
-            if (pick is null) continue;
-            if (ReferenceEquals(pick, block)) full++;
+            // Each form is rendered only when it can still be chosen.
+            string? pick = null;
+            if (full < 40)
+            {
+                var block = FileBlock(x.File, withMembers: true);
+                if (block.Length + 1 <= budget) { pick = block; full++; }
+            }
+            pick ??= FileBlock(x.File, withMembers: false);
             chosen[x.File] = pick;
             budget -= pick.Length + 1;
         }
 
-        foreach (var (project, files) in projects)
+        var rankedByProject = ranked.ToLookup(x => x.Project, x => x.File);   // grouped once; keeps the rank order inside a project
+        foreach (var (project, _) in projects)
         {
             sb.AppendLine(headers[project]);
-            foreach (var f in ranked.Where(x => x.Project == project).Select(x => x.File))
+            foreach (var f in rankedByProject[project])
                 if (chosen.TryGetValue(f, out var block)) sb.AppendLine(block);
         }
 
@@ -91,6 +97,17 @@ public static class RepoMapRenderer
 
     private static string ProjectHeader(RepoMapProject p) =>
         $"# {p.Name} ({p.Path}) {p.TargetFramework}" + (p.References.Count > 0 ? $" -> {string.Join(", ", p.References)}" : "");
+
+    /// <summary>Shortest possible file block: the two spaces of indent.</summary>
+    private const int MinBlockLength = 2;
+
+    /// <summary>Length of <c>FileBlock(f, withMembers: false)</c> without building it.</summary>
+    private static int CompactLength(RepoMapFile f)
+    {
+        var n = 2 + f.Path.Length;
+        foreach (var t in f.Types) n += 5 + t.Signature.Length;
+        return n;
+    }
 
     private static string FileBlock(RepoMapFile f, bool withMembers)
     {
@@ -110,6 +127,7 @@ public static class RepoMapRenderer
     /// <summary>Focus words: type name 5, file path 3, member 1 per word; without focus larger files (more types) simply sort first.</summary>
     internal static int Score(RepoMapFile f, IReadOnlyList<string> words)
     {
+        if (words.Count == 0) return 0;
         var score = 0;
         var path = f.Path.ToLowerInvariant();
         foreach (var w in words)

@@ -35,16 +35,36 @@ public class LessonHealthTests
     }
 
     [Fact]
-    public async Task Lessons_with_dead_paths_are_reported_and_plain_directories_are_tried_as_trees()
+    public async Task Lessons_with_dead_paths_are_reported_and_literal_paths_are_probed_without_a_tree_walk()
     {
         var host = new TestHost();
-        host.Fs.GlobFor = p => p is "src/Gone/**" or "src/Gone" or "src/Gone/**/*.cs" ? [] : p == "src/Moved/**" ? ["src/Moved/a.cs"] : [];
+        host.Fs.ExistsFor = p => p switch { "src/Moved" => PathKind.Directory, "src/Kept.cs" => PathKind.File, _ => PathKind.Missing };
+        host.Fs.GlobFor = p => p == "src/Moved/**" ? ["src/Moved/a.cs"] : [];
         host.Lessons.Items.Add(L("dead", ["src/Gone", "src/Gone/**/*.cs"]));
-        host.Lessons.Items.Add(L("alive-dir", ["src/Moved"]));      // no wildcard: "src/Moved" finds nothing, "src/Moved/**" does
+        host.Lessons.Items.Add(L("alive-dir", ["src/Moved/"]));     // literal directory, trailing slash ignored
+        host.Lessons.Items.Add(L("alive-file", ["src/Kept.cs"]));
         host.Lessons.Items.Add(L("one-alive", ["src/Gone/**", "src/Moved/**"]));
         var stale = Assert.Single(await Stale(host));
         Assert.Equal("dead", stale.Lesson.Id);
         Assert.Contains("none of its paths exist any more", stale.Reasons[0]);
+
+        // literal paths never reach the glob (a full tree walk); wildcard patterns do
+        Assert.Equal(["exists:src/Gone", "glob:src/Gone/**/*.cs", "exists:src/Moved", "exists:src/Kept.cs", "glob:src/Gone/**", "glob:src/Moved/**"], host.Fs.Calls);
+    }
+
+    [Fact]
+    public async Task Each_path_is_checked_once_per_request_and_an_unanswerable_probe_is_not_stale()
+    {
+        var host = new TestHost();
+        host.Fs.ExistsFor = _ => PathKind.Missing;
+        host.Fs.GlobFor = _ => [];
+        host.Lessons.Items.Add(L("a", ["src/Gone", "docs/**"]));
+        host.Lessons.Items.Add(L("b", ["src/Gone", "docs/**"]));
+        Assert.Equal(2, (await Stale(host)).Count);
+        Assert.Equal(["exists:src/Gone", "glob:docs/**"], host.Fs.Calls);
+
+        host.Fs.Fail = Ass.Domain.Common.Error.Of("path.outside_root", "outside");
+        Assert.Empty(await Stale(host));             // cannot tell: do not call it stale
     }
 
     [Fact]

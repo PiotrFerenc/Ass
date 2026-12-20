@@ -107,3 +107,42 @@ internal sealed class EmptyRepoMapSource : Ass.Application.Abstractions.IRepoMap
 {
     public Task<Ass.Domain.Common.Result<RepoMap>> GetAsync(CancellationToken ct) => Task.FromResult(Ass.Domain.Common.Result<RepoMap>.Ok(new RepoMap([])));
 }
+
+public class RepoMapBudgetTests
+{
+    private static RepoMapType T(string name, params string[] members) => new(name, $"public class {name}", members);
+
+    [Fact]
+    public void Omitted_count_and_rank_order_are_kept_when_the_budget_runs_out()
+    {
+        var files = Enumerable.Range(0, 400).Select(i => new RepoMapFile($"src/Core/File{i:000}.cs", [T($"Type{i:000}", "void Method(int a)")])).ToList();
+        var map = new RepoMap([new RepoMapProject("Core", "src/Core/Core.csproj", "net10.0", [], files)]);
+        var text = RepoMapRenderer.Render(map, null, null, 2000);
+        Assert.True(text.Length <= 2000);
+        var shown = text.Split('\n').Count(l => l.StartsWith("  src/Core/File", StringComparison.Ordinal));
+        Assert.InRange(shown, 1, 399);
+        Assert.Contains($"[{400 - shown} more file(s) omitted", text);
+        // equal rank: files come in path order, the first ones in detail
+        Assert.Contains("  src/Core/File000.cs\n    public class Type000\n      void Method(int a)\n  src/Core/File001.cs", text);
+    }
+
+    [Fact]
+    public void A_small_file_still_fits_after_a_large_one_was_skipped()
+    {
+        var big = new RepoMapFile("src/Core/Big.cs", Enumerable.Range(0, 60).Select(i => T($"VeryLongTypeNameNumber{i}")).ToList());
+        var small = new RepoMapFile("src/Core/Small.cs", [T("Small")]);
+        var map = new RepoMap([new RepoMapProject("Core", "src/Core/Core.csproj", "net10.0", [], [big, small])]);
+        var text = RepoMapRenderer.Render(map, null, null, 600);
+        Assert.DoesNotContain("Big.cs", text);       // ranked first (more types) but too large even in the short form
+        Assert.Contains("  src/Core/Small.cs\n    public class Small", text);
+        Assert.Contains("[1 more file(s) omitted", text);
+    }
+
+    [Fact]
+    public void Score_is_zero_without_focus_words()
+    {
+        var f = new RepoMapFile("src/Core/Orders.cs", [T("OrderService", "void Place()")]);
+        Assert.Equal(0, RepoMapRenderer.Score(f, []));
+        Assert.Equal(3 + 5 + 0, RepoMapRenderer.Score(f, ["order"]));
+    }
+}

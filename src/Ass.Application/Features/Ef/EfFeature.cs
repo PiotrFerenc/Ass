@@ -138,7 +138,9 @@ internal static class EfRunner
         var r = await runner.RunAsync(new ShellRequest(command, null, timeout, MaxOutputBytes), ct);
         if (r.IsFailure) return Result<EfRun>.Fail(r.Error!);
         var s = r.Value;
-        return Result<EfRun>.Ok(new EfRun(s.ExitCode == 0 && !s.TimedOut, s.ExitCode, s.TimedOut, EfOutputParser.IsToolMissing(s.Output), EfOutputParser.Redact(s.Output)));
+        var ok = s.ExitCode == 0 && !s.TimedOut;
+        // Only a failed run can mean "tool not installed"; a successful one is not scanned for those phrases.
+        return Result<EfRun>.Ok(new EfRun(ok, s.ExitCode, s.TimedOut, !ok && EfOutputParser.IsToolMissing(s.Output), EfOutputParser.Redact(s.Output)));
     }
 }
 

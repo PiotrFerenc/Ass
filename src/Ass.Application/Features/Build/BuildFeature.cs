@@ -126,8 +126,9 @@ internal sealed class RunTestsHandler(IShellRunner runner, ICommandPolicy policy
         var run = await BuildRunner.Run(BuildCommands.Test(r.Project, r.Filter), r.Project, runner, policy, settings, workspace, ct);
         if (run.IsFailure) return Result<TestReport>.Fail(run.Error!);
         var (shell, root) = run.Value;
-        var build = MSBuildOutputParser.Parse(shell.Output, root);
-        var tests = DotnetTestOutputParser.Parse(shell.Output, root);
+        var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
+        var build = MSBuildOutputParser.ParseLines(lines, root);
+        var tests = DotnetTestOutputParser.ParseLines(lines, root);
         var ok = shell.ExitCode == 0 && !shell.TimedOut && tests.Failed == 0;
         var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
         return Result<TestReport>.Ok(new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,
