@@ -43,6 +43,9 @@ public sealed class InputHistory
     }
 }
 
+/// <summary>One Tab-completion candidate: the full replacement line plus a short description shown in the menu.</summary>
+public sealed record CompletionItem(string Value, string Hint = "");
+
 /// <summary>Minimal line editor: cursor movement, history (up/down), multi-line via trailing backslash or Shift+Enter.</summary>
 public sealed class LineEditor
 {
@@ -63,7 +66,10 @@ public sealed class LineEditor
     public Action? OnToggleMode { get; set; }
 
     /// <summary>Tab completion: given the current text, returns the full candidate lines (empty when nothing applies).</summary>
-    public Func<string, IReadOnlyList<string>>? Completer { get; set; }
+    public Func<string, IReadOnlyList<CompletionItem>>? Completer { get; set; }
+
+    /// <summary>Most candidates shown at once in the menu below the line.</summary>
+    public int MaxMenuItems { get; set; } = 8;
 
     /// <summary>Reads one (possibly multi-line) entry. Returns null on Ctrl+D at an empty line (EOF).</summary>
     public string? ReadLine(string prompt)
@@ -100,6 +106,11 @@ public sealed class LineEditor
         var histIndex = History.Items.Count;
         var draft = "";
         var drawn = 0;
+        IReadOnlyList<CompletionItem> items = [];
+        var sel = -1;
+        var menuText = "";
+        var menuLines = 0;
+        var menuOff = false;
         _out.Write(prompt);
         _out.Flush();
 
@@ -110,6 +121,7 @@ public sealed class LineEditor
             _out.Write(prompt);
             _out.Write(buf.ToString());
             _out.Write(new string(' ', pad));
+            DrawMenu();
             _out.Write('\r');
             _out.Write(prompt);
             _out.Write(buf.ToString(0, pos));
@@ -117,35 +129,43 @@ public sealed class LineEditor
             drawn = buf.Length;
         }
 
+        void DrawMenu()
+        {
+            var text = buf.ToString();
+            if (text != menuText) { sel = -1; menuText = text; }
+            items = !menuOff && Completer is not null && pos == buf.Length && text.Length > 0 ? Completer(text) : [];
+            if (sel >= items.Count) sel = -1;
+            if (menuLines > 0 || items.Count > 0) _out.Write("\x1b[J");
+            var start = sel >= MaxMenuItems ? sel - MaxMenuItems + 1 : 0;
+            var shown = items.Skip(start).Take(MaxMenuItems).ToList();
+            var width = shown.Count == 0 ? 0 : shown.Max(i => i.Value.TrimEnd().Length);
+            for (var n = 0; n < shown.Count; n++)
+            {
+                var line = $"  {shown[n].Value.TrimEnd().PadRight(width)}  {shown[n].Hint}";
+                _out.Write("\n\r");
+                _out.Write(start + n == sel ? $"\x1b[7m{line}\x1b[0m" : $"\x1b[2m{line}\x1b[0m");
+            }
+            if (shown.Count > 0) _out.Write($"\x1b[{shown.Count}A");
+            menuLines = shown.Count;
+        }
+
         ConsoleKeyInfo? replay = null;
-        IReadOnlyList<string>? cycle = null;
-        var cycleIdx = 0;
         while (true)
         {
             var k = replay ?? _keys.ReadKey();
             replay = null;
-            if (k.Key == ConsoleKey.Tab && !k.Modifiers.HasFlag(ConsoleModifiers.Shift) && Completer is not null)
+            if (k.Key == ConsoleKey.Tab && !k.Modifiers.HasFlag(ConsoleModifiers.Shift) && items.Count > 0)
             {
-                if (cycle is null)
-                {
-                    var text = buf.ToString();
-                    var matches = pos == buf.Length ? Completer(text) : [];
-                    if (matches.Count == 1) Set(matches[0]);
-                    else if (matches.Count > 1)
-                    {
-                        var common = CommonPrefix(matches);
-                        if (common.Length > text.Length) Set(common);
-                        else { cycle = matches; cycleIdx = 0; Set(cycle[0]); }
-                    }
-                }
+                if (sel >= 0) Set(items[sel].Value);
+                else if (items.Count == 1) Set(items[0].Value);
                 else
                 {
-                    cycleIdx = (cycleIdx + 1) % cycle.Count;
-                    Set(cycle[cycleIdx]);
+                    var common = CommonPrefix(items.Select(i => i.Value).ToList());
+                    if (common.Length > buf.Length) Set(common);
+                    else { sel = 0; Redraw(); }
                 }
                 continue;
             }
-            cycle = null;
             if (k.Key == ConsoleKey.Tab && k.Modifiers.HasFlag(ConsoleModifiers.Shift)) { ToggleMode(); continue; }
             if (k.Key == ConsoleKey.Escape)
             {
@@ -159,7 +179,11 @@ public sealed class LineEditor
             }
             switch (k.Key)
             {
+                case ConsoleKey.Enter when sel >= 0 && items.Count > 0:
+                    Set(items[sel].Value);
+                    continue;
                 case ConsoleKey.Enter:
+                    if (menuLines > 0) { menuOff = true; pos = buf.Length; Redraw(); }
                     _out.Write('\n');
                     _out.Flush();
                     return (buf.ToString(), k.Modifiers.HasFlag(ConsoleModifiers.Shift));
@@ -173,6 +197,10 @@ public sealed class LineEditor
                 case ConsoleKey.RightArrow: if (pos < buf.Length) { pos++; Redraw(); } continue;
                 case ConsoleKey.Home: pos = 0; Redraw(); continue;
                 case ConsoleKey.End: pos = buf.Length; Redraw(); continue;
+                case ConsoleKey.UpArrow when items.Count > 0:
+                    sel = sel <= 0 ? items.Count - 1 : sel - 1; Redraw(); continue;
+                case ConsoleKey.DownArrow when items.Count > 0:
+                    sel = (sel + 1) % items.Count; Redraw(); continue;
                 case ConsoleKey.UpArrow:
                     if (histIndex > 0)
                     {

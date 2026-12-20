@@ -119,11 +119,33 @@ public class LineEditorTests
         Assert.Equal("/help ", e.ReadLine("> "));
     }
 
+    private static readonly Func<string, IReadOnlyList<CompletionItem>> AaAb =
+        t => t.StartsWith('/') && "/aa ".StartsWith(t) ? [new("/aa ", "first"), new("/ab ", "second")] : [];
+
     [Fact]
-    public void Tab_cycles_ambiguous_matches()
+    public void Tab_extends_common_prefix_then_selects_then_accepts()
     {
-        var e = Editor([.. Type("/"), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Enter, '\r')]);
-        e.Completer = t => t == "/" || t.StartsWith("/a") ? ["/aa ", "/ab "] : [];
+        var e = Editor([.. Type("/"), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.DownArrow), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Enter, '\r')]);
+        e.Completer = t => t.StartsWith("/a") || t == "/" ? [new("/aa ", "x"), new("/ab ", "y")] : [];
         Assert.Equal("/ab ", e.ReadLine("> "));
+    }
+
+    [Fact]
+    public void Menu_lists_candidates_below_line_and_arrows_pick_one()
+    {
+        var o = new StringWriter();
+        var e = new LineEditor(new Keys([.. Type("/"), K(ConsoleKey.DownArrow), K(ConsoleKey.DownArrow), K(ConsoleKey.Enter, '\r'), K(ConsoleKey.Enter, '\r')]), o);
+        e.Completer = t => t == "/" ? [new("/aa ", "first"), new("/ab ", "second")] : [];
+        Assert.Equal("/ab ", e.ReadLine("> "));
+        Assert.Contains("first", o.ToString());
+        Assert.Contains("second", o.ToString());
+    }
+
+    [Fact]
+    public void Enter_without_selection_submits_typed_text()
+    {
+        var e = Editor([.. Type("/a"), K(ConsoleKey.Enter, '\r')]);
+        e.Completer = AaAb;
+        Assert.Equal("/a", e.ReadLine("> "));
     }
 }
