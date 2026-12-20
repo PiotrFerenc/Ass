@@ -1,0 +1,12 @@
+{
+  "prompt": "Add a public static method `Truncate(string value, int maxLength)` to `StringTools` in the Lib project. If the value is longer than maxLength it returns the first (maxLength - 3) characters followed by \"...\" (so the result is exactly maxLength long); otherwise it returns the value unchanged. Add checks for it to the Checks project in the same style as the existing ones. Do not edit the Verify project.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --nologo",
+    "dotnet run --project Verify --nologo",
+    "grep -q Truncate Checks/Program.cs"
+  ],
+  "maxTurns": 3,
+  "tags": ["feature", "small"]
+}

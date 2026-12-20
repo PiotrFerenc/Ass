@@ -12,3 +12,5 @@ TestResults/
 *.pem
 *.key
 *.pfx
+# eval results (generated)
+evals/results/

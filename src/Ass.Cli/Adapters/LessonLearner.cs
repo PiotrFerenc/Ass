@@ -49,7 +49,7 @@ public sealed partial class ModelLessonLearner(IChatClientFactory clients, ISett
         try
         {
             var s = await settings.LoadAsync(ct).ConfigureAwait(false);
-            var created = clients.Create(s);
+            var created = clients.CreateAuxiliary(s);
             if (created.IsFailure) return Result<LearnProposal>.Fail(created.Error!);
             using var client = created.Value;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

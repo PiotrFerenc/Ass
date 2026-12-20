@@ -1,0 +1,12 @@
+{
+  "prompt": "Rename the class `OrderCalc` to `PriceCalculator` everywhere (type name, file name, usages in Lib and Checks, including the `nameof` usage). Behaviour must stay the same.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --nologo",
+    "! grep -rq OrderCalc --include=*.cs Lib Checks",
+    "test -f Lib/PriceCalculator.cs"
+  ],
+  "maxTurns": 3,
+  "tags": ["refactor", "small"]
+}

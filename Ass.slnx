@@ -10,10 +10,14 @@
     <Project Path="src/Ass.Infrastructure.Refactoring/Ass.Infrastructure.Refactoring.csproj" />
     <Project Path="src/Ass.Infrastructure.Roslyn/Ass.Infrastructure.Roslyn.csproj" />
   </Folder>
+  <Folder Name="/evals/">
+    <Project Path="evals/Ass.Evals/Ass.Evals.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Ass.Agent.Tests/Ass.Agent.Tests.csproj" />
     <Project Path="tests/Ass.Application.Tests/Ass.Application.Tests.csproj" />
     <Project Path="tests/Ass.Cli.Tests/Ass.Cli.Tests.csproj" />
+    <Project Path="tests/Ass.Evals.Tests/Ass.Evals.Tests.csproj" />
     <Project Path="tests/Ass.Infrastructure.Environment.Tests/Ass.Infrastructure.Environment.Tests.csproj" />
     <Project Path="tests/Ass.Infrastructure.Git.Tests/Ass.Infrastructure.Git.Tests.csproj" />
     <Project Path="tests/Ass.Infrastructure.Persistence.Tests/Ass.Infrastructure.Persistence.Tests.csproj" />

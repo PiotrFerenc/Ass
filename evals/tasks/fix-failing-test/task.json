@@ -1,0 +1,10 @@
+{
+  "prompt": "`dotnet run --project Checks` reports failing checks. Find the bug in the Lib project and fix it. Do not change the Checks project.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --nologo"
+  ],
+  "maxTurns": 3,
+  "tags": ["bugfix", "small"]
+}
