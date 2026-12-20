@@ -42,7 +42,8 @@ internal sealed class AgentRunnerFactory(
             exploreClient.Tools = selected;      // and sees the same tool set
         }
         var bundle = await harness.CreateAsync(client.Value, s, selected, ct).ConfigureAwait(false);
-        var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard, lessons: lessons);
+        var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard, lessons: lessons,
+            pruning: s.HistoryPruning ? HistoryPruningOptions.Default : HistoryPruningOptions.Disabled);
         return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus));
     }
 }

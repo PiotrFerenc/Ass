@@ -53,7 +53,8 @@ internal sealed class AgentRunner(
     TimeProvider? clock = null,
     Tools.IApprovalAutoResolver? autoResolver = null,
     Tools.IPlanModeGuard? planGuard = null,
-    ILessonStore? lessons = null) : IAgentRunner
+    ILessonStore? lessons = null,
+    HistoryPruningOptions? pruning = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -72,13 +73,13 @@ internal sealed class AgentRunner(
     };
     internal const string VerificationReminder = "[Note from the application: You changed files but did not build. Run build_project (and the relevant tests) before finishing, or state explicitly why that is not possible.]";
 
-    private static bool Succeeded(FunctionResultContent res) =>
-        res.Exception is null && !(res.Result?.ToString() ?? "").StartsWith("ERROR", StringComparison.Ordinal);
+    private static bool Succeeded(FunctionResultContent res, string? text) =>
+        res.Exception is null && !(text ?? "").StartsWith("ERROR", StringComparison.Ordinal);
 
-    private static bool VerificationPassed(FunctionResultContent res)
+    private static bool VerificationPassed(FunctionResultContent res, string? resultText)
     {
-        if (!Succeeded(res)) return false;
-        var text = res.Result?.ToString() ?? "";
+        if (!Succeeded(res, resultText)) return false;
+        var text = resultText ?? "";
         return text.StartsWith("Build succeeded", StringComparison.Ordinal) || text.StartsWith("All tests passed", StringComparison.Ordinal)
             || text.StartsWith("Tests succeeded", StringComparison.Ordinal);
     }
@@ -87,6 +88,18 @@ internal sealed class AgentRunner(
 
     /// <summary>Same tool + identical arguments + failing/identical result this many times in a row aborts the turn (the "5 fix rounds" rule of the prompt, enforced).</summary>
     internal const int LoopThreshold = 4;
+    /// <summary>
+    /// Limit for a read-only query that keeps SUCCEEDING with the same answer (git_status on a clean tree, re-reading an unchanged file):
+    /// that is legitimate a few times, so it only counts as a loop much later. Failing calls always use <see cref="LoopThreshold"/>.
+    /// </summary>
+    internal const int ReadOnlyLoopThreshold = 10;
+
+    /// <summary>Catalog tools that only read state and need no approval; build/test runs are excluded (an identical failing build IS the loop to stop).</summary>
+    private static readonly HashSet<string> ReadOnlyQueryTools = Tools.ToolNames.All
+        .Where(n => !Tools.ToolNames.AlwaysApproval.Contains(n) && n != Tools.ToolNames.RunShell && !VerifyingTools.Contains(n) && n != Tools.ToolNames.Explore)
+        .ToHashSet(StringComparer.Ordinal);
+
+    internal static int LoopLimit(string toolName, bool failed) => !failed && ReadOnlyQueryTools.Contains(toolName) ? ReadOnlyLoopThreshold : LoopThreshold;
     private sealed class LoopDetectedException(string message) : Exception(message);
 
     public string ConfigHash => configHash;
@@ -141,9 +154,12 @@ internal sealed class AgentRunner(
     {
         var cancelled = false;
         long? inTok = null, outTok = null, lastInTok = null;
+        IReadOnlyList<string>? usedLessons = null;
         try
         {
             await hooks.BeginTurnAsync(ct).ConfigureAwait(false);
+            if (PruneHistory(handle) is { Results: > 0 } pruned)
+                await writer.WriteAsync(new HistoryPruned(pruned.Results, pruned.Characters), CancellationToken.None).ConfigureAwait(false);
             if (handle.Title is null)
             {
                 // A /mode switch prepends "[Note from the application: ...]\n\n"; the title must come from what the user typed.
@@ -161,15 +177,14 @@ internal sealed class AgentRunner(
             var messages = new List<ChatMessage>();
             if (lessons is not null && await IsPlanModeAsync(handle, ct).ConfigureAwait(false))
             {
-                var (note, ids) = await LessonRecall.RecallAsync(lessons, WithoutNote(input), handle.GivenLessons, ct).ConfigureAwait(false);
+                var (note, recalled) = await LessonRecall.RecallAsync(lessons, WithoutNote(input), handle.GivenLessons, ct).ConfigureAwait(false);
                 if (note is not null)
                 {
                     messages.Add(new ChatMessage(ChatRole.User, note));
+                    var ids = recalled.Select(l => l.Id).ToList();
                     foreach (var id in ids) handle.GivenLessons.Add(id);
-                    var titles = new List<string>();
-                    foreach (var id in ids) titles.Add((await lessons.GetAsync(id, ct).ConfigureAwait(false))?.Title ?? id);
-                    try { await lessons.MarkUsedAsync(ids, ct).ConfigureAwait(false); } catch (Exception ex) when (ex is not OperationCanceledException) { /* usage stats are best effort */ }
-                    await writer.WriteAsync(new LessonsRecalled(titles, ids), CancellationToken.None).ConfigureAwait(false);
+                    usedLessons = ids;   // usage counters are written after the turn: they must not delay the first model request
+                    await writer.WriteAsync(new LessonsRecalled(recalled.Select(l => l.Title).ToList(), ids), CancellationToken.None).ConfigureAwait(false);
                 }
             }
             messages.Add(new ChatMessage(ChatRole.User, input));
@@ -198,19 +213,21 @@ internal sealed class AgentRunner(
                                 break;
                             case FunctionResultContent res:
                                 var name = names.GetValueOrDefault(res.CallId, "?");
-                                await writer.WriteAsync(new ToolCallCompleted(res.CallId, name, res.Result?.ToString(), res.Exception is not null), CancellationToken.None).ConfigureAwait(false);
+                                var resultText = res.Result?.ToString();
+                                await writer.WriteAsync(new ToolCallCompleted(res.CallId, name, resultText, res.Exception is not null), CancellationToken.None).ConfigureAwait(false);
                                 if (name == ModeSetTool)
                                     await GateModeSwitchAsync(res.CallId, modeBefore.GetValueOrDefault(res.CallId), handle, writer, ct).ConfigureAwait(false);
-                                if (MutatingTools.Contains(name) && Succeeded(res) && !rejected.Contains(res.CallId)) { if (!unverified.Contains(name)) unverified.Add(name); }
-                                else if (VerifyingTools.Contains(name) && VerificationPassed(res)) unverified.Clear();
+                                var succeeded = Succeeded(res, resultText);
+                                if (MutatingTools.Contains(name) && succeeded && !rejected.Contains(res.CallId)) { if (!unverified.Contains(name)) unverified.Add(name); }
+                                else if (VerifyingTools.Contains(name) && VerificationPassed(res, resultText)) unverified.Clear();
                                 await EmitStateEventsAsync(name, handle, writer, ct).ConfigureAwait(false);
-                                if (callKeys.TryGetValue(res.CallId, out var key))
+                                if (callKeys.Remove(res.CallId, out var key))
                                 {
-                                    var resultText = res.Result?.ToString();
                                     var same = key == lastKey && (res.Exception is not null || resultText == lastResult);
                                     repeats = same ? repeats + 1 : 1;
                                     lastKey = key; lastResult = resultText;
-                                    if (repeats >= LoopThreshold)
+                                    // A read-only query that keeps succeeding with the same answer is not a loop yet (see ReadOnlyLoopThreshold).
+                                    if (repeats >= LoopLimit(name, !succeeded))
                                         throw new LoopDetectedException($"Stopped: '{name}' was called {repeats} times in a row with identical arguments and the same failing/identical result. " +
                                             "Change the approach or ask the user for guidance.");
                                 }
@@ -235,12 +252,13 @@ internal sealed class AgentRunner(
                 }
 
                 var responses = new List<AIContent>();
+                // The mode cannot change while the pending approvals of one model response are being resolved: read it once per batch.
+                var plan = await IsPlanModeAsync(handle, ct).ConfigureAwait(false);
                 foreach (var req in pending)
                 {
                     var (toolName, args) = Describe(req);
                     // Plan mode is checked BEFORE the silent shell allow-list: user-added AllowedCommands may mutate the workspace,
                     // so in plan mode only the built-in read-only allow-list is auto-approved.
-                    var plan = await IsPlanModeAsync(handle, ct).ConfigureAwait(false);
                     var skip = autoResolver is not null && (plan ? autoResolver.ShouldSkipPromptInPlanMode(toolName, args) : autoResolver.ShouldSkipPrompt(toolName, args));
                     if (AutoApprovedSkillTools.Contains(toolName) || skip)
                     {
@@ -289,8 +307,33 @@ internal sealed class AgentRunner(
             try { await PersistAsync(handle).ConfigureAwait(false); }
             catch (Exception ex) { await writer.WriteAsync(new TurnError(Error.Of("session.persist_failed", ex.Message)), CancellationToken.None).ConfigureAwait(false); }
             try { await hooks.EndTurnAsync(CancellationToken.None).ConfigureAwait(false); } catch { /* hook failure must not break the stream */ }
+            if (usedLessons is not null && lessons is not null)
+            {
+                try { await lessons.MarkUsedAsync(usedLessons, CancellationToken.None).ConfigureAwait(false); } catch { /* usage stats are best effort */ }
+            }
             await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok), CancellationToken.None).ConfigureAwait(false);
             writer.TryComplete();
+        }
+    }
+
+    /// <summary>
+    /// Before the turn's first model request: replaces superseded and old tool results of earlier turns by markers (see <see cref="HistoryPruner"/>).
+    /// Only between turns, never while a response is in flight; a failure leaves the history as it was and never breaks the turn.
+    /// </summary>
+    private HistoryPruneResult PruneHistory(AgentSessionHandle handle)
+    {
+        var options = pruning ?? HistoryPruningOptions.Default;
+        if (!options.Enabled) return HistoryPruneResult.Nothing;
+        try
+        {
+            if (!handle.Session.TryGetInMemoryChatHistory(out var history) || history is not { Count: > 0 }) return HistoryPruneResult.Nothing;
+            var result = HistoryPruner.Prune(history, options);
+            if (result.Results > 0) handle.Session.SetInMemoryChatHistory(history);
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return HistoryPruneResult.Nothing;
         }
     }
 
@@ -313,14 +356,16 @@ internal sealed class AgentRunner(
     private async Task<string?> GetModeAsync(AgentSessionHandle handle, CancellationToken ct) =>
         agent.GetService<AgentModeProvider>() is { } modes ? await modes.GetModeAsync(handle.Session, ct).ConfigureAwait(false) : null;
 
-    private static string CallKey(FunctionCallContent call)
+    /// <summary>Identity of a call for loop detection: tool name plus a hash of the arguments (never the arguments themselves: write_file carries whole files).</summary>
+    internal static string CallKey(FunctionCallContent call)
     {
+        if (call.Arguments is null or { Count: 0 }) return call.Name + "\n";
         try
         {
-            var args = call.Arguments is null ? "" : JsonSerializer.Serialize(call.Arguments.OrderBy(k => k.Key, StringComparer.Ordinal).ToDictionary(k => k.Key, k => k.Value));
-            return call.Name + "\n" + args;
+            var args = JsonSerializer.SerializeToUtf8Bytes(call.Arguments.OrderBy(k => k.Key, StringComparer.Ordinal).ToDictionary(k => k.Key, k => k.Value));
+            return call.Name + "\n" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(args));
         }
-        catch (Exception ex) when (ex is NotSupportedException or JsonException) { return call.Name + "\n" + call.Arguments?.Count; }
+        catch (Exception ex) when (ex is NotSupportedException or JsonException) { return call.Name + "\n" + call.Arguments.Count; }
     }
 
     /// <summary>

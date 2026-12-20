@@ -1,0 +1,160 @@
+using Ass.Agent.Tools;
+using Microsoft.Extensions.AI;
+
+namespace Ass.Agent.Runtime;
+
+/// <summary>Limits of <see cref="HistoryPruner"/>. The defaults are deliberately generous: pruning is a relief valve, not a summariser.</summary>
+public sealed record HistoryPruningOptions
+{
+    public static HistoryPruningOptions Default { get; } = new();
+    public static HistoryPruningOptions Disabled { get; } = new() { Enabled = false };
+
+    public bool Enabled { get; init; } = true;
+    /// <summary>Nothing happens while all tool results in the history together are smaller than this.</summary>
+    public int TriggerChars { get; init; } = 120_000;
+    /// <summary>A pass rewrites the history only when it frees at least this much, so the prompt cache is invalidated rarely and in one go.</summary>
+    public int MinBatchChars { get; init; } = 30_000;
+    /// <summary>Results of this many most recent user turns are never touched.</summary>
+    public int KeepRecentTurns { get; init; } = 2;
+    /// <summary>A result with at least this many newer tool results after it counts as old.</summary>
+    public int MaxAgeResults { get; init; } = 60;
+    /// <summary>Smaller results are left alone (nothing to gain).</summary>
+    public int MinResultChars { get; init; } = 500;
+}
+
+public sealed record HistoryPruneResult(int Results, int Characters)
+{
+    public static HistoryPruneResult Nothing { get; } = new(0, 0);
+}
+
+/// <summary>
+/// Cheap context relief that is independent of summarising (/compact): every model call re-sends all earlier tool results, and many of
+/// them are dead weight. A result is replaced by a one-line marker when it is SUPERSEDED (a file read of a file that was edited or
+/// read again later; an older result of a state query such as build_project that was repeated later with the same arguments) or OLD
+/// (many tool results ago). Rules that keep this safe:
+/// only the text of a tool result changes, so every call keeps its result (pairs stay intact, nothing is removed or reordered);
+/// the most recent turns are never touched; and the history is rewritten in batches (see <see cref="HistoryPruningOptions.MinBatchChars"/>),
+/// because every rewrite invalidates the provider's prompt cache from the first changed message on.
+/// </summary>
+public static class HistoryPruner
+{
+    internal const string MarkerPrefix = "[Result removed by the application to save context: ";
+
+    /// <summary>State queries whose older answer is worthless once the same query was asked again.</summary>
+    private static readonly HashSet<string> SnapshotTools = new(StringComparer.Ordinal)
+    {
+        ToolNames.BuildProject, ToolNames.RunTests, ToolNames.RunAffectedTests, ToolNames.GetDiagnostics, ToolNames.GitStatus, ToolNames.GitDiff,
+    };
+
+    private sealed record ResultRef(FunctionResultContent Content, int Message, int Order, FunctionCallContent? Call, string Text);
+
+    /// <summary>Replaces prunable tool results in place. Returns what was replaced (nothing when the thresholds are not reached).</summary>
+    public static HistoryPruneResult Prune(IList<ChatMessage> messages, HistoryPruningOptions? options = null)
+    {
+        var o = options ?? HistoryPruningOptions.Default;
+        if (!o.Enabled || messages.Count == 0) return HistoryPruneResult.Nothing;
+
+        var calls = new Dictionary<string, FunctionCallContent>(StringComparer.Ordinal);
+        var results = new List<ResultRef>();
+        long total = 0;
+        for (var i = 0; i < messages.Count; i++)
+        {
+            foreach (var c in messages[i].Contents)
+            {
+                if (c is FunctionCallContent call) calls[call.CallId] = call;
+                else if (c is FunctionResultContent res)
+                {
+                    var text = res.Result?.ToString() ?? "";
+                    total += text.Length;
+                    results.Add(new ResultRef(res, i, results.Count, calls.GetValueOrDefault(res.CallId), text));
+                }
+            }
+        }
+        if (total < o.TriggerChars) return HistoryPruneResult.Nothing;
+
+        var protectedFrom = ProtectedFrom(messages, o.KeepRecentTurns);
+        if (protectedFrom <= 0) return HistoryPruneResult.Nothing;
+
+        // What happened later, looked up from the end: the last successful change per file, the last read / state query per call key.
+        var lastChange = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lastSame = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var r in results)
+        {
+            if (r.Call is null) continue;
+            if (IsSuccessfulChange(r) && Path(r.Call) is { } changed) lastChange[changed] = r.Order;
+            if ((r.Call.Name == ToolNames.ReadFile || SnapshotTools.Contains(r.Call.Name)) && r.Content.Exception is null) lastSame[AgentRunner.CallKey(r.Call)] = r.Order;
+        }
+
+        var plan = new List<(ResultRef Result, string Reason)>();
+        long gain = 0;
+        foreach (var r in results)
+        {
+            if (r.Message >= protectedFrom) break;
+            if (r.Text.Length < o.MinResultChars || r.Text.StartsWith(MarkerPrefix, StringComparison.Ordinal)) continue;
+            var reason = Reason(r, results.Count, lastChange, lastSame, o);
+            if (reason is null) continue;
+            plan.Add((r, reason));
+            gain += r.Text.Length;
+        }
+        if (plan.Count == 0 || gain < o.MinBatchChars) return HistoryPruneResult.Nothing;
+
+        long freed = 0;
+        foreach (var (r, reason) in plan)
+        {
+            var marker = $"{MarkerPrefix}{reason}. Call {r.Call?.Name ?? "the tool"} again if you need it.]";
+            r.Content.Result = marker;
+            freed += r.Text.Length - marker.Length;
+        }
+        return new HistoryPruneResult(plan.Count, (int)Math.Min(int.MaxValue, freed));
+    }
+
+    private static string? Reason(ResultRef r, int resultCount, Dictionary<string, int> lastChange, Dictionary<string, int> lastSame, HistoryPruningOptions o)
+    {
+        if (r.Call is { } call)
+        {
+            if (call.Name == ToolNames.ReadFile)
+            {
+                if (Path(call) is { } path && lastChange.TryGetValue(path, out var changedAt) && changedAt > r.Order) return $"'{path}' was changed after this read";
+                if (lastSame.TryGetValue(AgentRunner.CallKey(call), out var again) && again > r.Order) return "the same read was repeated later";
+            }
+            else if (SnapshotTools.Contains(call.Name) && lastSame.TryGetValue(AgentRunner.CallKey(call), out var newer) && newer > r.Order)
+                return $"a newer {call.Name} result exists";
+        }
+        return resultCount - 1 - r.Order >= o.MaxAgeResults ? $"it is older than the last {o.MaxAgeResults} tool results" : null;
+    }
+
+    /// <summary>
+    /// Index of the first message of the oldest protected turn (0 = everything is protected). A turn starts at a user message with text;
+    /// neighbouring user messages (a note of the application in front of the request) belong together and the build reminder the runner
+    /// sends in the middle of a turn does not start one.
+    /// </summary>
+    internal static int ProtectedFrom(IList<ChatMessage> messages, int keepRecentTurns)
+    {
+        if (keepRecentTurns <= 0) return messages.Count;
+        var turns = 0;
+        for (var i = messages.Count - 1; i >= 0; i--)
+        {
+            if (!IsUserText(messages[i])) continue;
+            while (i > 0 && IsUserText(messages[i - 1])) i--;
+            if (++turns == keepRecentTurns) return i;
+        }
+        return 0;
+    }
+
+    private static bool IsUserText(ChatMessage m) =>
+        m.Role == ChatRole.User && m.Contents.Any(c => c is TextContent { Text.Length: > 0 }) && !string.Equals(m.Text, AgentRunner.VerificationReminder, StringComparison.Ordinal);
+
+    private static bool IsSuccessfulChange(ResultRef r) =>
+        r.Content.Exception is null && r.Call is { } call &&
+        ((call.Name == ToolNames.EditFile && r.Text.StartsWith("Edited ", StringComparison.Ordinal)) ||
+         (call.Name == ToolNames.WriteFile && r.Text.StartsWith("Wrote ", StringComparison.Ordinal)));
+
+    private static string? Path(FunctionCallContent call)
+    {
+        if (call.Arguments is null || !call.Arguments.TryGetValue("path", out var value)) return null;
+        var text = ToolArgs.Str(new Dictionary<string, object?> { ["path"] = value }, "path")?.Trim().Replace('\\', '/');
+        if (string.IsNullOrEmpty(text)) return null;
+        while (text.StartsWith("./", StringComparison.Ordinal)) text = text[2..];
+        return text;
+    }
+}

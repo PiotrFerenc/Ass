@@ -116,9 +116,11 @@ public class RunnerGateTests
     [Fact]
     public async Task Repeating_the_same_call_with_the_same_result_aborts_the_turn_with_loop_detected()
     {
-        var (runner, _, client, _, _, dir) = Make(new ScriptedApprovals(ApprovalDecision.Approve));
+        // A tool outside the read-only catalog (here a build that keeps failing the same way) is a loop after LoopThreshold repeats.
+        var build = AIFunctionFactory.Create(() => "Build FAILED: 1 error(s)", "build_project", "build");
+        var (runner, _, client, _, _, dir) = Make(new ScriptedApprovals(ApprovalDecision.Approve), null, build);
         using var _d = dir;
-        for (var i = 0; i < 8; i++) client.Call("read_file", new Dictionary<string, object?> { ["path"] = "a.cs" }, "c" + i);
+        for (var i = 0; i < 8; i++) client.Call("build_project", null, "c" + i);
         client.Say("never");
         var session = await runner.NewSessionAsync(default);
 
@@ -128,6 +130,71 @@ public class RunnerGateTests
         Assert.Equal("agent.loop_detected", err.Error.Code);
         Assert.Equal(AgentRunner.LoopThreshold, events.OfType<ToolCallCompleted>().Count());
         Assert.IsType<TurnCompleted>(events[^1]);
+    }
+
+    [Fact]
+    public async Task A_read_only_call_failing_the_same_way_is_a_loop_at_the_normal_threshold()
+    {
+        var failing = AIFunctionFactory.Create((string path) => "ERROR [path.not_found]: No such file: " + path, "read_file", "read");
+        var dir = new TempDir();
+        using var _d = dir;
+        var client = new FakeChatClient();
+        var runner = new AgentRunner(Harness.BuildAgent(client, dir.Path, [failing]), "fake", "m", "cfg", new MemorySessionStore(), new ScriptedApprovals(), new RecordingHooks());
+        for (var i = 0; i < 8; i++) client.Call("read_file", new Dictionary<string, object?> { ["path"] = "missing.cs" }, "c" + i);
+        client.Say("never");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "loop", default));
+
+        Assert.Equal("agent.loop_detected", Assert.Single(events.OfType<TurnError>()).Error.Code);
+        Assert.Equal(AgentRunner.LoopThreshold, events.OfType<ToolCallCompleted>().Count());
+    }
+
+    [Fact]
+    public async Task Identical_successful_results_of_a_read_only_call_are_not_a_loop()
+    {
+        // git_status on a clean tree legitimately answers the same several times in a row.
+        var status = AIFunctionFactory.Create(() => "Branch: main\nWorking tree clean.", "git_status", "status");
+        var (runner, _, client, _, _, dir) = Make(new ScriptedApprovals(ApprovalDecision.Approve), null, status);
+        using var _d = dir;
+        for (var i = 0; i < AgentRunner.LoopThreshold + 2; i++) client.Call("git_status", null, "c" + i);
+        client.Say("clean");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "status", default));
+
+        Assert.DoesNotContain(events, e => e is TurnError);
+        Assert.Equal(AgentRunner.LoopThreshold + 2, events.OfType<ToolCallCompleted>().Count());
+        Assert.Contains(events, e => e is TextDelta { Text: "clean" });
+    }
+
+    [Fact]
+    public async Task A_read_only_call_repeated_endlessly_is_still_stopped()
+    {
+        var (runner, _, client, _, _, dir) = Make(new ScriptedApprovals(ApprovalDecision.Approve));
+        using var _d = dir;
+        for (var i = 0; i < AgentRunner.ReadOnlyLoopThreshold + 4; i++) client.Call("read_file", new Dictionary<string, object?> { ["path"] = "a.cs" }, "c" + i);
+        client.Say("never");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "loop", default));
+
+        Assert.Equal("agent.loop_detected", Assert.Single(events.OfType<TurnError>()).Error.Code);
+        Assert.Equal(AgentRunner.ReadOnlyLoopThreshold, events.OfType<ToolCallCompleted>().Count());
+        Assert.IsType<TurnCompleted>(events[^1]);
+    }
+
+    [Fact]
+    public void Call_key_is_a_fixed_size_hash_and_ignores_argument_order()
+    {
+        var big = new string('x', 100_000);
+        var a = AgentRunner.CallKey(new FunctionCallContent("1", "write_file", new Dictionary<string, object?> { ["path"] = "a.cs", ["content"] = big }));
+        var b = AgentRunner.CallKey(new FunctionCallContent("2", "write_file", new Dictionary<string, object?> { ["content"] = big, ["path"] = "a.cs" }));
+        var c = AgentRunner.CallKey(new FunctionCallContent("3", "write_file", new Dictionary<string, object?> { ["path"] = "b.cs", ["content"] = big }));
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, c);
+        Assert.True(a.Length < 100);
+        Assert.NotEqual(AgentRunner.CallKey(new FunctionCallContent("4", "git_status", null)), AgentRunner.CallKey(new FunctionCallContent("5", "git_diff", null)));
     }
 
     [Fact]

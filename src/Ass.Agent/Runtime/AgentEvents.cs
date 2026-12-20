@@ -12,6 +12,8 @@ public sealed record TodoUpdated(IReadOnlyList<TodoItemInfo> Items) : AgentEvent
 public sealed record ModeChanged(string Mode) : AgentEvent;
 /// <summary>Lessons from earlier work were handed to the agent before it plans (plan mode only).</summary>
 public sealed record LessonsRecalled(IReadOnlyList<string> Titles, IReadOnlyList<string>? Ids = null) : AgentEvent;
+/// <summary>At the start of a turn superseded/old tool results of earlier turns were replaced by short markers to save context.</summary>
+public sealed record HistoryPruned(int Results, int Characters) : AgentEvent;
 public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
 public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
 public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null) : AgentEvent;
