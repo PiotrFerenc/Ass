@@ -105,9 +105,24 @@ public sealed class WorkspaceTests : IDisposable
         var csproj = _sln.Path_("Lib/Lib.csproj");
         var path = _sln.Path_("Lib/Shapes.cs");
         _svc.NotifyFileWritten(path, "// stale overlay");
-        _svc.NotifyFileWritten(csproj, File.ReadAllText(csproj));
+        var changed = File.ReadAllText(csproj).Replace("<Nullable>enable</Nullable>", "<Nullable>disable</Nullable>");
+        File.WriteAllText(csproj, changed);
+        _svc.NotifyFileWritten(csproj, changed);
         await using var lease = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default);
+        Assert.Equal(2, _svc.LoadCount);
         Assert.DoesNotContain("stale overlay", (await lease.FindDocument(path)!.GetTextAsync()).ToString());
+    }
+
+    [Fact]
+    public async Task Invalidate_DropsInMemoryTextThatIsNotOnDisk_WithoutReload()
+    {
+        await using (var l = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
+        var path = _sln.Path_("Lib/Shapes.cs");
+        _svc.NotifyFileWritten(path, "// in memory only");
+        _svc.Invalidate();
+        await using var lease = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default);
+        Assert.Contains("IShape", (await lease.FindDocument(path)!.GetTextAsync()).ToString());
+        Assert.Equal(1, _svc.LoadCount);
     }
 
     [Theory]
@@ -119,15 +134,19 @@ public sealed class WorkspaceTests : IDisposable
     public void IsBuildInput_Classifies(string path, bool expected) =>
         Assert.Equal(expected, RoslynWorkspaceService.IsBuildInput(path));
 
+    [Theory]
+    [InlineData("/a/obj/project.assets.json", true)]
+    [InlineData("/a/Directory.Packages.props", true)]
+    public void IsBuildInput_CoversRestoreOutput(string path, bool expected) =>
+        Assert.Equal(expected, RoslynWorkspaceService.IsBuildInput(path));
+
     [Fact]
-    public async Task BeginTurn_ReleasesWorkspace_AndNextAcquireReloads()
+    public async Task Dispose_ReleasesWorkspace()
     {
         await using (var l = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
         Assert.True(_svc.HasLoadedState);
-        _svc.BeginTurn();
+        _svc.Dispose();
         Assert.False(_svc.HasLoadedState);
-        await using var lease = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default);
-        Assert.Equal(2, lease.Solution.Projects.Count());
     }
 
     [Fact]

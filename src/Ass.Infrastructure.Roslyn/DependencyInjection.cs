@@ -13,7 +13,7 @@ public static class RoslynServiceCollectionExtensions
 {
     /// <summary>
     /// Registers workspace service, code navigation and diagnostics. Requires <see cref="IWorkspaceRoot"/> to be registered.
-    /// The workspace service is a singleton (so Prefetch can run at startup); per-turn lifetime is driven by BeginTurn (AR-3a).
+    /// The workspace service is a singleton (so Prefetch can run at startup); it keeps the loaded solution across turns and revalidates it on BeginTurn (AR-3a).
     /// </summary>
     public static IServiceCollection AddRoslynInfrastructure(this IServiceCollection services)
     {

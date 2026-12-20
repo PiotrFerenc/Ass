@@ -67,7 +67,7 @@ internal sealed class SampleSolution : IDisposable
         </Project>
         """;
 
-    private void Restore()
+    public void Restore()
     {
         var psi = new ProcessStartInfo("dotnet", "restore Sample.slnx") { WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true };
         using var p = Process.Start(psi)!;
