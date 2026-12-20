@@ -14,7 +14,9 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(options);
         services.TryAddSingleton<SettingsProvider>();
         services.TryAddSingleton<ISettingsProvider>(sp => sp.GetRequiredService<SettingsProvider>());
-        services.TryAddSingleton<ISessionStore, SessionStore>();
+        services.TryAddSingleton<SessionStore>();
+        services.TryAddSingleton<ISessionStore>(sp => sp.GetRequiredService<SessionStore>());
+        services.TryAddSingleton<ISessionSummaryStore>(sp => sp.GetRequiredService<SessionStore>());
         services.TryAddSingleton<ProjectMemory>();
         services.TryAddSingleton<IProjectMemory>(sp => sp.GetRequiredService<ProjectMemory>());
         services.TryAddSingleton<IProjectMemoryStore>(sp => sp.GetRequiredService<ProjectMemory>());

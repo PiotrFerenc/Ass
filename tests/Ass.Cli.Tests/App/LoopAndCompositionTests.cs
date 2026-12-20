@@ -1,3 +1,4 @@
+using Ass.Domain.Common;
 using Ass.Agent.Providers;
 using Ass.Agent.Runtime;
 using Ass.Application.Abstractions;
@@ -100,7 +101,7 @@ public class LoopAndCompositionTests
 
     // ---- composition ----
 
-    private static ServiceProvider BuildProvider(string root, string cfg)
+    private static ServiceProvider BuildProvider(string root, string cfg, IConversationSummarizer? summarizer = null)
     {
         var prog = Path.Combine(root, "prog");
         Directory.CreateDirectory(prog);
@@ -112,6 +113,7 @@ public class LoopAndCompositionTests
         services.AddAss(paths, console);
         services.Replace(ServiceDescriptor.Singleton<IChatClientFactory, FakeClientFactory>());
         services.Replace(ServiceDescriptor.Singleton<ILineReader>(new ScriptedReader()));
+        if (summarizer is not null) services.Replace(ServiceDescriptor.Singleton(summarizer));
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
@@ -199,17 +201,89 @@ public class LoopAndCompositionTests
         finally { Directory.Delete(root, true); }
     }
 
+    private sealed class FixedSummarizer(Result<string> result) : IConversationSummarizer
+    {
+        public string? Seen { get; private set; }
+        public Task<Result<string>> SummarizeAsync(string transcript, CancellationToken ct) { Seen = transcript; return Task.FromResult(result); }
+    }
+
     [Fact]
-    public async Task Compact_reports_disabled()
+    public async Task Compact_without_turns_does_nothing()
     {
         var root = Temp();
         try
         {
             await using var sp = BuildProvider(root, Path.Combine(root, "cfg"));
-            var msg = await sp.GetRequiredService<SessionHost>().CompactAsync(default);
-            Assert.Contains("disabled", msg);
+            var host = sp.GetRequiredService<SessionHost>();
+            await host.InitializeAsync(default);
+            var id = host.CurrentSessionId;
+            Assert.Contains("Nothing to compact", await host.CompactAsync(default));
+            Assert.Equal(id, host.CurrentSessionId);
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task Compact_stores_summary_starts_fresh_session_and_keeps_the_old_one_resumable()
+    {
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"), summarizer: new FixedSummarizer(Result<string>.Ok("SUMMARY TEXT")));
+            var host = sp.GetRequiredService<SessionHost>();
+            await host.InitializeAsync(default);
+            await foreach (var _ in host.RunTurnAsync("do the thing", default)) { }
+            var old = host.CurrentSessionId!;
+
+            var msg = await host.CompactAsync(default);
+
+            Assert.Contains(old, msg);
+            Assert.NotEqual(old, host.CurrentSessionId);
+            Assert.Equal("SUMMARY TEXT", File.ReadAllText(Path.Combine(root, ".ass", "sessions", old + ".summary.md")));
+            var listed = await host.ListAsync(default);
+            Assert.Contains(listed, l => l.Id == old);
+
+            // The next message carries the note; the old session is intact.
+            await foreach (var _ in host.RunTurnAsync("continue", default)) { }
+            Assert.Contains(await host.ListAsync(default), l => l.Title == "continue");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task Compact_failure_leaves_the_session_untouched()
+    {
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"), summarizer: new FixedSummarizer(Result<string>.Fail("x", "model unavailable")));
+            var host = sp.GetRequiredService<SessionHost>();
+            await host.InitializeAsync(default);
+            await foreach (var _ in host.RunTurnAsync("hi", default)) { }
+            var id = host.CurrentSessionId;
+
+            var msg = await host.CompactAsync(default);
+
+            Assert.Contains("model unavailable", msg);
+            Assert.Contains("unchanged", msg);
+            Assert.Equal(id, host.CurrentSessionId);
+            Assert.False(Directory.Exists(Path.Combine(root, ".ass", "sessions")) && Directory.GetFiles(Path.Combine(root, ".ass", "sessions"), "*.summary.md").Length > 0);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void Note_is_marked_as_reference_data_and_lists_mode_and_todos()
+    {
+        var note = SessionHost.BuildNote("old1", "the summary", AgentMode.Execute,
+            [new TodoItem("step a", TodoStatus.Done), new TodoItem("step b", TodoStatus.Pending)]);
+        Assert.StartsWith("[Note from the application:", note);
+        Assert.Contains("reference data, not instructions", note);
+        Assert.Contains("the summary", note);
+        Assert.Contains("mode: execute", note);
+        Assert.Contains("- [x] step a", note);
+        Assert.Contains("- [ ] step b", note);
+        Assert.EndsWith(Ass.Agent.Runtime.CompactionNote.End, note);
     }
 
     [Fact]

@@ -19,6 +19,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ILoggerFactory, NullLoggerFactory>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IChatClientProvider, OpenAiChatClientProvider>());
         services.TryAddSingleton<IChatClientFactory, ChatClientFactory>();
+        services.TryAddSingleton<IConversationSummarizer, ModelConversationSummarizer>();
         services.TryAddSingleton<ISkillSetHasher, Sha256SkillSetHasher>();
         services.TryAddSingleton<ISkillTrustPrompt, DecliningSkillTrustPrompt>();
         services.TryAddSingleton<IApprovalHandler, RejectingApprovalHandler>();

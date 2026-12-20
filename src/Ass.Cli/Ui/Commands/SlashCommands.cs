@@ -21,7 +21,7 @@ public interface ISessionControl
     Task SetModeAsync(AgentMode mode, CancellationToken ct);
     Task<ModelChangeResult> SetModelAsync(string model, CancellationToken ct);
     Task ClearAsync(CancellationToken ct);
-    /// <summary>Compacts the history; returns the message to show (e.g. that compaction is disabled).</summary>
+    /// <summary>Summarises the conversation into a fresh session (old one stays saved); returns the message to show, also on failure.</summary>
     Task<string> CompactAsync(CancellationToken ct);
     Task<bool> ResumeAsync(string sessionId, CancellationToken ct);
 }
@@ -289,7 +289,7 @@ public static class BuiltInCommands
     private sealed class CompactCommand : ISlashCommand
     {
         public string Name => "compact";
-        public string Description => "Compact the conversation history";
+        public string Description => "Summarise the conversation and continue in a fresh session";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
             var message = await ctx.Session.CompactAsync(ctx.CancellationToken);

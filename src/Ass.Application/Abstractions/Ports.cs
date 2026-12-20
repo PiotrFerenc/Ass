@@ -136,6 +136,14 @@ public interface ISessionStore
     Task<IReadOnlyList<SessionMeta>> ListAsync(CancellationToken ct);
 }
 
+/// <summary>Conversation summaries written by context compaction, stored beside the session as "&lt;id&gt;.summary.md".</summary>
+public interface ISessionSummaryStore
+{
+    /// <summary>Writes the summary atomically; returns the workspace-relative path it was written to.</summary>
+    Task<string> SaveSummaryAsync(string sessionId, string summary, CancellationToken ct);
+    Task<string?> LoadSummaryAsync(string sessionId, CancellationToken ct);
+}
+
 /// <summary>Project memory file (CLAUDE.md-style) and trust store for skill sets.</summary>
 public interface IProjectMemory { Task<string?> LoadAsync(CancellationToken ct); }
 public interface ISkillTrustStore

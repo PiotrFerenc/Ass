@@ -569,3 +569,29 @@ public class MemoryAndTrustTests
         Assert.Equal(SkillSetHasher.Compute(Path.Combine(e.Root, "nonexistent")), SkillSetHasher.Compute(Path.Combine(e.Root, "nonexistent2")));
     }
 }
+
+public class SessionSummaryStoreTests
+{
+    [Fact]
+    public async Task Summary_roundtrips_beside_the_session_and_is_not_listed_as_a_session()
+    {
+        using var e = new TestEnv();
+        var s = e.Sessions();
+        var path = await s.SaveSummaryAsync("abc123", "## Goal\nship it", default);
+        Assert.Equal(".ass/sessions/abc123.summary.md", path);
+        Assert.True(File.Exists(Path.Combine(e.Project, ".ass", "sessions", "abc123.summary.md")));
+        Assert.Equal("## Goal\nship it", await s.LoadSummaryAsync("abc123", default));
+        Assert.Empty(await s.ListAsync(default));
+        Assert.Null(await s.LoadSummaryAsync("missing", default));
+        Assert.Empty(Directory.GetFiles(Path.Combine(e.Project, ".ass", "sessions"), "*.tmp"));
+    }
+
+    [Fact]
+    public async Task Invalid_ids_are_rejected()
+    {
+        using var e = new TestEnv();
+        var s = e.Sessions();
+        await Assert.ThrowsAsync<ArgumentException>(() => s.SaveSummaryAsync("../evil", "x", default));
+        Assert.Null(await s.LoadSummaryAsync("../evil", default));
+    }
+}

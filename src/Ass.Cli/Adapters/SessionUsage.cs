@@ -21,6 +21,7 @@ public sealed class SessionUsage
     private long _lastIn;
     private int _contextWindow;
     private bool _contextWarned;
+    private int _compactionPercent = ContextWarnPercent;
 
     public long InputTokens { get { lock (_lock) return _in; } }
     public long OutputTokens { get { lock (_lock) return _out; } }
@@ -82,13 +83,16 @@ public sealed class SessionUsage
         {
             if (_contextWarned || _contextWindow <= 0) return null;
             var pct = (int)(_lastIn * 100 / _contextWindow);
-            if (pct < ContextWarnPercent) return null;
+            if (pct < (_compactionPercent > 0 ? _compactionPercent : ContextWarnPercent)) return null;
             _contextWarned = true;
             return pct;
         }
     }
 
     public const int ContextWarnPercent = 75;
+
+    /// <summary>True when automatic compaction is offered (Ass:CompactionThresholdPercent greater than 0).</summary>
+    public bool CompactionEnabled { get { lock (_lock) return _compactionPercent > 0; } }
 
     public void Block() { lock (_lock) _blocked = true; }
 
@@ -99,6 +103,7 @@ public sealed class SessionUsage
             _inPrice = settings.InputPricePerMillionTokens;
             _outPrice = settings.OutputPricePerMillionTokens;
             _contextWindow = settings.MaxContextWindowTokens;
+            _compactionPercent = Math.Clamp(settings.CompactionThresholdPercent, 0, 100);
             _budget = settings.SessionTokenBudget is > 0 ? settings.SessionTokenBudget : null;
         }
     }

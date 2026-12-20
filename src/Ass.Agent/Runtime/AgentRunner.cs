@@ -35,6 +35,8 @@ public interface IAgentRunner
     /// Returns false when the harness mode provider is unavailable or rejects the mode (caller falls back to a note to the model).
     /// </summary>
     Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct);
+    /// <summary>The session's conversation as bounded plain text for summarisation (compaction); null when the history cannot be read.</summary>
+    string? GetTranscript(AgentSessionHandle session, int maxChars);
 }
 
 internal sealed class AgentRunner(
@@ -86,6 +88,9 @@ internal sealed class AgentRunner(
         }
     }
 
+    public string? GetTranscript(AgentSessionHandle session, int maxChars) =>
+        session.Session.TryGetInMemoryChatHistory(out var messages) && messages is { Count: > 0 } ? TranscriptRenderer.Render(messages, maxChars) : null;
+
     public async Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct)
     {
         if (agent.GetService<AgentModeProvider>() is not { } modes) return false;
@@ -115,8 +120,12 @@ internal sealed class AgentRunner(
             if (handle.Title is null)
             {
                 // A /mode switch prepends "[Note from the application: ...]\n\n"; the title must come from what the user typed.
-                var typed = input.StartsWith("[Note from the application:", StringComparison.Ordinal) && input.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
-                    ? input[(end + 3)..] : input;
+                // A compaction summary note (SessionHost) is followed by this marker; strip it first.
+                var source = input;
+                if (source.StartsWith("[Note from the application:", StringComparison.Ordinal) && source.IndexOf(CompactionNote.End, StringComparison.Ordinal) is var cEnd and >= 0)
+                    source = source[(cEnd + CompactionNote.End.Length)..];
+                var typed = source.StartsWith("[Note from the application:", StringComparison.Ordinal) && source.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
+                    ? source[(end + 3)..] : source;
                 handle.Title = typed.Length <= 60 ? typed : typed[..60];
             }
             var names = new Dictionary<string, string>();

@@ -82,7 +82,7 @@ public sealed class ChatLoop(
                 }
                 await RunTurnAsync(line, ct).ConfigureAwait(false);
                 await CheckBudgetAsync(ct).ConfigureAwait(false);
-                WarnContext();
+                await WarnContextAsync(ct).ConfigureAwait(false);
             }
         }
         finally
@@ -92,12 +92,31 @@ public sealed class ChatLoop(
         }
     }
 
-    /// <summary>After a turn: once the context window is about 75% full, suggest starting a new session (compaction is off by default).</summary>
-    private void WarnContext()
+    /// <summary>
+    /// After a turn: once the context fill passes Ass:CompactionThresholdPercent, offer (y/n) to compact the conversation into a summary and
+    /// continue in a fresh session. With the offer disabled (0) only a warning is shown at 75%.
+    /// </summary>
+    private async Task WarnContextAsync(CancellationToken ct)
     {
         if (usage?.TakeContextWarning() is not { } pct) return;
-        using var _ = gate.Enter();
-        KeyPrompt.Band(console, theme, $"{theme.Bullet} context  about {pct}% of the context window is used; consider /clear to start a new session");
+        using var _ = await gate.EnterAsync(ct).ConfigureAwait(false);
+        if (!usage.CompactionEnabled)
+        {
+            KeyPrompt.Band(console, theme, $"{theme.Bullet} context  about {pct}% of the context window is used; consider /compact or /clear to start a new session");
+            return;
+        }
+        KeyPrompt.Band(console, theme, $"{theme.Bullet} context  about {pct}% of the context window is used");
+        if (!await KeyPrompt.ConfirmAsync(console, theme, "Summarise the conversation and continue in a fresh session? (the current session stays saved)", ct).ConfigureAwait(false))
+        {
+            console.Write(new Text("Not compacted. Use /compact later, or /clear.", theme.Dim));
+            console.WriteLine();
+            return;
+        }
+        string message;
+        try { message = await session.CompactAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { message = "Compaction cancelled; the session is unchanged."; }
+        console.Write(new Text(message, theme.Dim));
+        console.WriteLine();
     }
 
     /// <summary>After a turn: when the session budget is exceeded, warn and ask (y/n) whether to continue. n blocks further turns.</summary>

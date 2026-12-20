@@ -23,7 +23,7 @@ public static class SessionCompatibility
         string.Equals(meta.ConfigHash, Compute(provider, model, instructionsVersion, extra), StringComparison.Ordinal);
 }
 
-internal sealed partial class SessionStore : ISessionStore
+internal sealed partial class SessionStore : ISessionStore, ISessionSummaryStore
 {
     private sealed record Envelope(SessionMeta Meta, string Serialized);
 
@@ -42,6 +42,29 @@ internal sealed partial class SessionStore : ISessionStore
     internal static bool IsValidId(string id) => IdPattern().IsMatch(id);
 
     private string PathFor(string id) => Path.Combine(_dir, id + ".json");
+    private string SummaryPathFor(string id) => Path.Combine(_dir, id + ".summary.md");
+
+    public async Task<string> SaveSummaryAsync(string sessionId, string summary, CancellationToken ct)
+    {
+        if (!IsValidId(sessionId)) throw new ArgumentException("Invalid session id.", nameof(sessionId));
+        Directory.CreateDirectory(_dir);
+        var path = SummaryPathFor(sessionId);
+        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllTextAsync(tmp, summary, ct).ConfigureAwait(false);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        return Path.Combine(".ass", "sessions", sessionId + ".summary.md").Replace('\\', '/');
+    }
+
+    public async Task<string?> LoadSummaryAsync(string sessionId, CancellationToken ct)
+    {
+        if (!IsValidId(sessionId)) return null;
+        var path = SummaryPathFor(sessionId);
+        return File.Exists(path) ? await File.ReadAllTextAsync(path, ct).ConfigureAwait(false) : null;
+    }
 
     public async Task SaveAsync(SessionMeta meta, string serializedSession, CancellationToken ct)
     {
