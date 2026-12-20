@@ -18,6 +18,8 @@ public static class AgentToolsServiceCollectionExtensions
         services.TryAddSingleton<IApprovalPreviewProvider, ToolApprovalPreviewProvider>();
         services.TryAddSingleton<IApprovalAutoResolver, ShellApprovalAutoResolver>();
         services.TryAddSingleton<IPlanModeGuard>(sp => new PlanModeGuard(sp.GetRequiredService<Ass.Application.Abstractions.IWorkspaceRoot>()));
+        services.TryAddSingleton<ExploreClientHolder>();
+        services.TryAddSingleton(sp => new ExploreSubAgent(sp, sp.GetRequiredService<ExploreClientHolder>(), Prompt.SystemPromptBuilder.ExploreMode));
         services.TryAddSingleton<ToolCatalog>();
         foreach (var name in ToolNames.All)
         {

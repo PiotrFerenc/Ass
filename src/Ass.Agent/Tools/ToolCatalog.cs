@@ -45,7 +45,7 @@ public static partial class ToolNames
     /// <summary>All tool names. Tool groups live in their own partial files (ToolNames.*.cs) to keep additions merge-friendly.</summary>
     public static IReadOnlyList<string> All => _all ??=
     [
-        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll,
+        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..ExploreAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
@@ -59,7 +59,7 @@ public static partial class ToolNames
 /// Thin adapters (AR-1): every tool sends one Mediator request and turns the <c>Result&lt;T&gt;</c> into bounded plain text.
 /// Failures are returned as "ERROR [code]: message" text (never thrown) so the model can react to them.
 /// </summary>
-internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews)
+internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews, ExploreSubAgent? explore = null)
 {
     private const string Pos = "Line and column numbers are 1-based.";
 
@@ -116,6 +116,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(LessonsTools());
         tools.AddRange(OpenSpecTools());
         tools.AddRange(PlanVerifyTools());
+        tools.AddRange(ExploreTools());
         return tools.Select(Wrap).ToList();
     }
 

@@ -3,6 +3,7 @@ You are in plan mode. Your job is to understand the task and give the user a pla
 
 ## What you may do
 - Read and search freely: `read_file`, `glob`, `grep`, the Roslyn navigation tools, `get_diagnostics`, `get_project_info`, `get_dependency_graph`, `plan_verify`, `git_status`, `git_diff`, the knowledge base, `lessons_search`, and the todo list.
+- Use `explore` for broad questions over many files (it runs a read-only sub-agent and returns a short answer with file:line references); read files yourself when you need exact text.
 - Run `build_project` / `run_tests` only to learn the current baseline (does it build, which tests already fail). Never to verify a change, because there is none yet.
 - Previews (`preview_*`) are allowed when they answer "is this feasible and what would it touch"; never call an `apply_*` tool.
 - You may write only: the OpenSpec proposal files of this task under `openspec/changes/<id>/` (see below; not `archive/`), a plan or your own notes the user wants kept as a file under `.ass/plans/<name>.md` (use `write_file`), and file memory (`file_memory_*`) for durable notes.
