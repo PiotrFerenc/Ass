@@ -211,4 +211,167 @@ public class FileSystemTests
         using var d = new TestDir();
         Assert.Equal("grep.invalid_pattern", (await d.Fs().GrepAsync(new GrepOptions("("), Ct)).Error?.Code);
     }
+
+    [Fact]
+    public async Task Read_counts_lines_like_before_for_edge_shapes()
+    {
+        using var d = new TestDir();
+        var fs = d.Fs();
+        async Task<(string Text, int Total, bool Truncated)> Read(string content, int? offset = null, int? max = null)
+        {
+            File.WriteAllText(d.InRoot("r.txt"), content);
+            var r = (await fs.ReadAsync("r.txt", offset, max, Ct)).Value;
+            return (r.Text, r.TotalLines, r.Truncated);
+        }
+        Assert.Equal(("", 0, false), await Read(""));
+        Assert.Equal(("", 1, false), await Read("\n"));
+        Assert.Equal(("a", 1, false), await Read("a"));
+        Assert.Equal(("a", 1, false), await Read("a\n"));
+        Assert.Equal(("a\n", 2, false), await Read("a\n\n"));
+        Assert.Equal(("a\nb", 2, false), await Read("a\r\nb\r\n"));
+        Assert.Equal(("b\nc", 4, true), await Read("a\nb\nc\nd\n", 2, 2));
+        Assert.Equal(("d", 4, false), await Read("a\nb\nc\nd", 4, 5));
+        Assert.Equal(("", 4, false), await Read("a\nb\nc\nd", 9, 5));
+        Assert.Equal(("a", 4, true), await Read("a\nb\nc\nd", 0, 0));       // offset and count are clamped to 1
+        var longLine = new string('x', 2500);
+        Assert.Equal((new string('x', 2000) + "...\nshort", 2, false), await Read(longLine + "\nshort\n"));
+    }
+
+    [Fact]
+    public async Task Line_ending_detection_is_by_majority()
+    {
+        using var d = new TestDir();
+        File.WriteAllText(d.InRoot("mostly-crlf.txt"), "a\r\nb\r\nc\nd\r\n");
+        File.WriteAllText(d.InRoot("mostly-lf.txt"), "a\nb\nc\r\nd\n");
+        File.WriteAllText(d.InRoot("half.txt"), "a\r\nb\n");
+        Assert.True((await d.Fs().EditAsync("mostly-crlf.txt", "a", "A", false, Ct)).IsSuccess);
+        Assert.True((await d.Fs().EditAsync("mostly-lf.txt", "a", "A", false, Ct)).IsSuccess);
+        Assert.True((await d.Fs().EditAsync("half.txt", "a", "A", false, Ct)).IsSuccess);
+        Assert.Equal("A\r\nb\r\nc\r\nd\r\n", File.ReadAllText(d.InRoot("mostly-crlf.txt")));
+        Assert.Equal("A\nb\nc\nd\n", File.ReadAllText(d.InRoot("mostly-lf.txt")));
+        Assert.Equal("A\nb\n", File.ReadAllText(d.InRoot("half.txt")));
+    }
+
+    [Fact]
+    public async Task Edit_after_preview_returns_the_same_diff_and_a_changed_file_gets_a_fresh_one()
+    {
+        using var d = new TestDir(); d.Write("e.txt", "one\ntwo\nthree\n");
+        var fs = d.Fs();
+        var p = await fs.PreviewEditAsync("e.txt", "two", "2", false, Ct);
+        var p2 = await fs.PreviewEditAsync("e.txt", "two", "2", false, Ct);
+        Assert.Equal(p.Value, p2.Value);
+
+        // The file changes between preview and apply: the diff must describe the new content, not the previewed one.
+        d.Write("e.txt", "zero\none\ntwo\nthree\n");
+        var e = await fs.EditAsync("e.txt", "two", "2", false, Ct);
+        Assert.Contains("@@ -1,4 +1,4 @@", e.Value.UnifiedDiff);
+        Assert.Contains(" zero\n", e.Value.UnifiedDiff);
+        Assert.Equal("zero\none\n2\nthree\n", File.ReadAllText(d.InRoot("e.txt")));
+
+        // Same texts under another path are not confused either.
+        d.Write("f.txt", "zero\none\ntwo\nthree\n");
+        var f = await fs.PreviewEditAsync("f.txt", "two", "2", false, Ct);
+        Assert.Equal("f.txt", f.Value.Path);
+        Assert.Contains("+++ b/f.txt", f.Value.UnifiedDiff);
+    }
+
+    [Fact]
+    public async Task Grep_anchor_matches_first_line_of_a_file_with_bom()
+    {
+        using var d = new TestDir();
+        File.WriteAllBytes(d.InRoot("bom.cs"), [0xEF, 0xBB, 0xBF, .. "using System;\nclass A {}\n"u8]);
+        var r = await d.Fs().GrepAsync(new GrepOptions("^using"), Ct);
+        var m = Assert.Single(r.Value);
+        Assert.Equal(("bom.cs", 1, "using System;"), (m.Path, m.Line, m.Text));     // and the BOM is not part of the reported text
+        // A file that is only a BOM still has its one (empty) line.
+        File.WriteAllBytes(d.InRoot("only-bom.txt"), [0xEF, 0xBB, 0xBF]);
+        Assert.Equal(["only-bom.txt"], (await d.Fs().GrepAsync(new GrepOptions("^$", Glob: "*.txt"), Ct)).Value.Select(x => x.Path));
+    }
+
+    [Fact]
+    public async Task Grep_line_numbers_line_endings_and_long_lines()
+    {
+        using var d = new TestDir();
+        d.Write("a.txt", "one\r\ntwo\r\r\n\nfour x\n");
+        d.Write("b.txt", "no newline at end x");
+        d.Write("c.txt", "");
+        d.Write("d.txt", new string('y', 2500) + " x\n");
+        var fs = d.Fs();
+
+        var x = (await fs.GrepAsync(new GrepOptions("x$"), Ct)).Value;
+        Assert.Equal([("a.txt", 4, "four x"), ("b.txt", 1, "no newline at end x"), ("d.txt", 1, new string('y', 2000) + "...")], x.Select(m => (m.Path, m.Line, m.Text)));
+
+        // '\r' is stripped before matching; the text after the last line feed is a line too, even when empty.
+        var empty = (await fs.GrepAsync(new GrepOptions("^$"), Ct)).Value;
+        Assert.Equal([("a.txt", 3), ("a.txt", 5), ("c.txt", 1), ("d.txt", 2)], empty.Select(m => (m.Path, m.Line)));
+        Assert.Equal([("a.txt", 2, "two")], (await fs.GrepAsync(new GrepOptions("^two$"), Ct)).Value.Select(m => (m.Path, m.Line, m.Text)));
+    }
+
+    [Fact]
+    public async Task Grep_skips_binary_and_oversized_files_and_tolerates_invalid_utf8()
+    {
+        using var d = new TestDir();
+        var big = new byte[9 * 1024 * 1024];
+        Array.Fill(big, (byte)'n');
+        big[100] = 0;                                              // binary: recognised from the head alone
+        File.WriteAllBytes(d.InRoot("big.bin"), big);
+        var late = new byte[20_000];
+        Array.Fill(late, (byte)'n');
+        late[9000] = 0;                                            // a NUL after the first 8000 bytes does not make it binary
+        File.WriteAllBytes(d.InRoot("late.txt"), late);
+        using (var huge = File.Create(d.InRoot("huge.txt"))) huge.SetLength(10 * 1024 * 1024 + 1);
+        File.WriteAllBytes(d.InRoot("latin1.txt"), [(byte)'n', 0xE9, (byte)'n', (byte)'\n']);
+
+        var r = (await d.Fs().GrepAsync(new GrepOptions("^n"), Ct)).Value;
+        Assert.Equal(["late.txt", "latin1.txt"], r.Select(m => m.Path));
+        Assert.Equal("n\uFFFDn", r[1].Text);
+    }
+
+    [Fact]
+    public async Task Grep_parallel_scan_gives_the_same_matches_order_and_caps_as_sequential()
+    {
+        using var d = new TestDir();
+        var rnd = new Random(7);
+        for (var i = 0; i < 120; i++)
+        {
+            var lines = Enumerable.Range(0, rnd.Next(0, 40)).Select(n => rnd.Next(4) == 0 ? $"hit {i} {n}" : $"miss {n}");
+            d.Write($"d{i % 7}/s{i % 3}/f{i:000}.txt", string.Join('\n', lines));
+        }
+        d.Write("d3/.gitignore", "s1/\n");
+        var fs = d.Fs();
+        var before = FileSystemService.GrepParallelism;
+        try
+        {
+            foreach (var options in new[] { new GrepOptions("hit"), new GrepOptions("hit", MaxResults: 1), new GrepOptions("hit", MaxResults: 37), new GrepOptions("HIT \\d+ 1", IgnoreCase: true),
+                         new GrepOptions("hit", Glob: "d2/**/*.txt", MaxResults: 5000), new GrepOptions("nothing matches this") })
+            {
+                FileSystemService.GrepParallelism = 1;
+                var sequential = (await fs.GrepAsync(options, Ct)).Value;
+                foreach (var dop in new[] { 2, 4, 8 })
+                {
+                    FileSystemService.GrepParallelism = dop;
+                    for (var round = 0; round < 3; round++)
+                        Assert.Equal(sequential, (await fs.GrepAsync(options, Ct)).Value);
+                }
+            }
+            FileSystemService.GrepParallelism = 1;
+            var all = (await fs.GrepAsync(new GrepOptions("hit", MaxResults: 5000), Ct)).Value;
+            Assert.True(all.Count > 200);
+            Assert.DoesNotContain(all, m => m.Path.StartsWith("d3/s1/"));
+            // Walk order: by directory, then name; lines ascending within a file.
+            var ordered = all.OrderBy(m => m.Path, StringComparer.Ordinal).ThenBy(m => m.Line).ToList();
+            Assert.Equal(ordered, all);
+        }
+        finally { FileSystemService.GrepParallelism = before; }
+    }
+
+    [Fact]
+    public async Task Grep_can_be_cancelled()
+    {
+        using var d = new TestDir();
+        for (var i = 0; i < 20; i++) d.Write($"f{i}.txt", "x\n");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => d.Fs().GrepAsync(new GrepOptions("x"), cts.Token));
+    }
 }

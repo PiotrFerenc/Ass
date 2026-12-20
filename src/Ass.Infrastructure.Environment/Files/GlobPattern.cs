@@ -43,6 +43,25 @@ internal static class GlobPattern
         return sb.Append('$').ToString();
     }
 
+    private static readonly char[] Meta = ['*', '?', '[', '\\'];
+
+    /// <summary>
+    /// The leading directory names of a '/'-separated glob that contain no glob syntax ("src/app/**/*.cs" gives src, app). Every path the glob
+    /// matches lies under them, so a tree walk can start there. The last segment is never included (it names files).
+    /// </summary>
+    public static IReadOnlyList<string> LiteralDirectoryPrefix(string glob)
+    {
+        var segments = glob.Split('/');
+        var prefix = new List<string>();
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            var s = segments[i];
+            if (s.Length == 0 || s == "." || s == ".." || s.IndexOfAny(Meta) >= 0) break;
+            prefix.Add(s);
+        }
+        return prefix;
+    }
+
     public static Regex Compile(string glob, bool ignoreCase = false) =>
         new(ToRegexSource(glob), RegexOptions.CultureInvariant | RegexOptions.Singleline | (ignoreCase ? RegexOptions.IgnoreCase : 0), TimeSpan.FromSeconds(1));
 }

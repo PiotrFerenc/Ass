@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
@@ -12,9 +13,18 @@ internal sealed class FileSystemService : IFileSystem
     private const int DefaultMaxLines = 2000;
     private const int MaxGlobResults = 1000;
     private const int MaxLineChars = 2000;
+    private const long MaxCachedDiffChars = 4_000_000;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static readonly UTF8Encoding Utf8Strict = new(false, true);
+
+    /// <summary>Upper bound on files scanned at once by grep. 1 scans sequentially; the results are identical either way.</summary>
+    internal static int GrepParallelism { get; set; } = Math.Min(System.Environment.ProcessorCount, 8);
 
     private readonly WorkspaceRoot _root;
+
+    /// <summary>The last diff computed, so that applying an edit right after previewing it does not compute the same diff again.</summary>
+    private sealed record CachedDiff(string Rel, string Old, string New, FileDiff Diff);
+    private CachedDiff? _lastDiff;
 
     public FileSystemService(WorkspaceRoot root) => _root = root;
 
@@ -33,10 +43,12 @@ internal sealed class FileSystemService : IFileSystem
         if (LooksBinary(bytes)) return Result<TextFile>.Fail("file.binary", $"'{displayPath}' looks like a binary file.");
         var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
         string text;
-        try { text = new UTF8Encoding(false, true).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)); }
+        try { text = Utf8Strict.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)); }
         catch (DecoderFallbackException) { return Result<TextFile>.Fail("file.binary", $"'{displayPath}' is not valid UTF-8."); }
-        var crlf = text.Count(c => c == '\n') > 0 && text.Split("\r\n").Length - 1 > (text.Count(c => c == '\n') / 2);
-        return new TextFile(text.Replace("\r\n", "\n"), bom, crlf, text.EndsWith('\n'));
+        var lf = text.AsSpan().Count('\n');
+        var crlfCount = lf == 0 ? 0 : text.AsSpan().Count("\r\n");
+        var crlf = lf > 0 && crlfCount > lf / 2;
+        return new TextFile(crlfCount == 0 ? text : text.Replace("\r\n", "\n"), bom, crlf, text.EndsWith('\n'));
     }
 
     private async Task<Result<(string Abs, TextFile File)>> LoadAsync(string abs, string display, CancellationToken ct)
@@ -62,13 +74,30 @@ internal sealed class FileSystemService : IFileSystem
         var loaded = await LoadAsync(r.Value, rel, ct);
         if (loaded.IsFailure) return Result<FileContent>.Fail(loaded.Error!);
 
-        var lines = loaded.Value.File.Text.Split('\n').ToList();
-        if (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
         var start = Math.Max(1, offsetLine ?? 1) - 1;
         var take = Math.Max(1, maxLines ?? DefaultMaxLines);
-        var slice = lines.Skip(start).Take(take).Select(l => l.Length > MaxLineChars ? l[..MaxLineChars] + "..." : l);
-        var truncated = start + take < lines.Count;
-        return new FileContent(rel, string.Join('\n', slice), lines.Count, truncated);
+
+        // One pass: count every line, copy only the requested window. A final line feed does not start another line.
+        var rest = loaded.Value.File.Text.AsSpan();
+        var sb = new StringBuilder();
+        var count = 0;
+        var taken = 0;
+        while (rest.Length > 0)
+        {
+            var nl = rest.IndexOf('\n');
+            var line = nl < 0 ? rest : rest[..nl];
+            if (count >= start && taken < take)
+            {
+                if (taken++ > 0) sb.Append('\n');
+                if (line.Length > MaxLineChars) sb.Append(line[..MaxLineChars]).Append("...");
+                else sb.Append(line);
+            }
+            count++;
+            if (nl < 0) break;
+            rest = rest[(nl + 1)..];
+        }
+        var truncated = start + take < count;
+        return new FileContent(rel, sb.ToString(), count, truncated);
     }
 
     // ---- write ---------------------------------------------------------------------------
@@ -175,8 +204,17 @@ internal sealed class FileSystemService : IFileSystem
         var e = await ComputeEditAsync(path, oldText, newText, replaceAll, ct);
         if (e.IsFailure) return Result<FileDiff>.Fail(e.Error!);
         var (_, rel, old, updated, _) = e.Value;
+        return DiffOf(rel, old, updated);
+    }
+
+    private FileDiff DiffOf(string rel, string old, string updated)
+    {
+        var last = _lastDiff;
+        if (last is not null && last.Rel == rel && last.Old == old && last.New == updated) return last.Diff;
         var (diff, add, rem) = UnifiedDiff.Create(rel, old, updated);
-        return new FileDiff(rel, diff, add, rem);
+        var result = new FileDiff(rel, diff, add, rem);
+        _lastDiff = (long)old.Length + updated.Length <= MaxCachedDiffChars ? new CachedDiff(rel, old, updated, result) : null;
+        return result;
     }
 
     public async Task<Result<FileDiff>> EditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct)
@@ -186,18 +224,28 @@ internal sealed class FileSystemService : IFileSystem
         var (abs, rel, old, updated, file) = e.Value;
         var w = await WriteAtomicAsync(abs, Encode(updated, file.Crlf), file.Bom, ct);
         if (w.IsFailure) return Result<FileDiff>.Fail(w.Error!);
-        var (diff, add, rem) = UnifiedDiff.Create(rel, old, updated);
-        return new FileDiff(rel, diff, add, rem);
+        var result = DiffOf(rel, old, updated);
+        _lastDiff = null; // the file has changed: the same edit cannot be previewed again
+        return result;
     }
 
     // ---- glob / grep ---------------------------------------------------------------------
 
-    private static Regex CompileFileGlob(string pattern)
+    private static string NormalizeFileGlob(string pattern)
     {
         pattern = pattern.Replace('\\', '/').TrimStart('/');
         if (pattern.StartsWith("./")) pattern = pattern[2..];
         if (!pattern.Contains('/')) pattern = "**/" + pattern; // bare names match at any depth
-        return GlobPattern.Compile(pattern, ignoreCase: OperatingSystem.IsWindows());
+        return pattern;
+    }
+
+    private static bool GlobIgnoresCase => OperatingSystem.IsWindows();
+
+    /// <summary>Compiles a file glob and returns the literal directories it starts with, so the walk can be limited to that subtree.</summary>
+    private static (Regex Regex, IReadOnlyList<string> Prefix) CompileFileGlob(string pattern)
+    {
+        pattern = NormalizeFileGlob(pattern);
+        return (GlobPattern.Compile(pattern, ignoreCase: GlobIgnoresCase), GlobPattern.LiteralDirectoryPrefix(pattern));
     }
 
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct)
@@ -205,13 +253,14 @@ internal sealed class FileSystemService : IFileSystem
         if (string.IsNullOrWhiteSpace(pattern)) return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail("glob.invalid", "Pattern is empty."));
         if (pattern.Contains("..")) return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail("path.outside_root", "Glob patterns must not contain '..'."));
         Regex rx;
-        try { rx = CompileFileGlob(pattern); }
+        IReadOnlyList<string> prefix;
+        try { (rx, prefix) = CompileFileGlob(pattern); }
         catch (ArgumentException ex) { return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail("glob.invalid", ex.Message)); }
 
         return Task.Run(() =>
         {
             var list = new List<GlobMatch>();
-            foreach (var rel in WorkspaceWalker.EnumerateFiles(_root.RootPath, ct))
+            foreach (var rel in WorkspaceWalker.EnumerateFiles(_root.RootPath, ct, directoryPrefix: prefix, prefixIgnoreCase: GlobIgnoresCase))
             {
                 if (rx.IsMatch(rel)) { list.Add(new GlobMatch(rel)); if (list.Count >= MaxGlobResults) break; }
             }
@@ -224,51 +273,81 @@ internal sealed class FileSystemService : IFileSystem
         Regex rx;
         try
         {
-            rx = new Regex(options.Pattern, RegexOptions.CultureInvariant | (options.IgnoreCase ? RegexOptions.IgnoreCase : 0), TimeSpan.FromSeconds(2));
+            rx = new Regex(options.Pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant | (options.IgnoreCase ? RegexOptions.IgnoreCase : 0), TimeSpan.FromSeconds(2));
         }
         catch (ArgumentException ex) { return Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Fail("grep.invalid_pattern", ex.Message)); }
 
         Regex? fileFilter = null;
+        IReadOnlyList<string>? prefix = null;
         if (!string.IsNullOrWhiteSpace(options.Glob))
         {
             if (options.Glob.Contains("..")) return Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Fail("path.outside_root", "Glob must not contain '..'."));
-            try { fileFilter = CompileFileGlob(options.Glob); }
+            try { (fileFilter, prefix) = CompileFileGlob(options.Glob); }
             catch (ArgumentException ex) { return Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Fail("glob.invalid", ex.Message)); }
         }
         var max = Math.Clamp(options.MaxResults, 1, 5000);
+        var parallelism = Math.Max(1, GrepParallelism);
 
         return Task.Run(() =>
         {
+            var files = WorkspaceWalker.EnumerateFiles(_root.RootPath, ct, directoryPrefix: prefix, prefixIgnoreCase: GlobIgnoresCase)
+                .Where(rel => fileFilter is null || fileFilter.IsMatch(rel));
+            // Files are scanned concurrently but merged strictly in walk order, so matches, the result cap and the point at which a timeout is
+            // reported are the same as for a sequential scan.
+            var scans = parallelism == 1
+                ? files.Select(rel => ScanFile(rel, rx, max, ct))
+                : files.AsParallel().AsOrdered().WithDegreeOfParallelism(parallelism).WithCancellation(ct).Select(rel => ScanFile(rel, rx, max, ct));
+
             var results = new List<GrepMatch>();
-            foreach (var rel in WorkspaceWalker.EnumerateFiles(_root.RootPath, ct))
+            try
             {
-                if (fileFilter is not null && !fileFilter.IsMatch(rel)) continue;
-                var abs = Path.Combine(_root.RootPath, rel);
-                byte[] bytes;
-                try
+                foreach (var scan in scans)
                 {
-                    if (new FileInfo(abs).Length > MaxFileBytes) continue;
-                    bytes = File.ReadAllBytes(abs);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-                if (LooksBinary(bytes)) continue;
-                var text = Encoding.UTF8.GetString(bytes);
-                var lineNo = 0;
-                foreach (var line in text.Split('\n'))
-                {
-                    lineNo++;
-                    var l = line.TrimEnd('\r');
-                    try
+                    if (scan.Matches is not null)
                     {
-                        if (!rx.IsMatch(l)) continue;
+                        foreach (var m in scan.Matches)
+                        {
+                            results.Add(m);
+                            if (results.Count >= max) return Result<IReadOnlyList<GrepMatch>>.Ok(results);
+                        }
                     }
-                    catch (RegexMatchTimeoutException) { return Result<IReadOnlyList<GrepMatch>>.Fail("grep.timeout", "Regex evaluation timed out."); }
-                    results.Add(new GrepMatch(rel, lineNo, l.Length > MaxLineChars ? l[..MaxLineChars] + "..." : l));
-                    if (results.Count >= max) return Result<IReadOnlyList<GrepMatch>>.Ok(results);
+                    if (scan.TimedOut) return Result<IReadOnlyList<GrepMatch>>.Fail("grep.timeout", "Regex evaluation timed out.");
                 }
-                ct.ThrowIfCancellationRequested();
             }
+            catch (AggregateException) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
             return Result<IReadOnlyList<GrepMatch>>.Ok(results);
         }, ct);
+    }
+
+    /// <summary>Matches of one file in line order (at most <paramref name="max"/>), and whether the regex timed out after them.</summary>
+    private (List<GrepMatch>? Matches, bool TimedOut) ScanFile(string rel, Regex rx, int max, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!TextFileReader.TryRead(Path.Combine(_root.RootPath, rel), MaxFileBytes, out var chars, out var length)) return (null, false);
+        try
+        {
+            List<GrepMatch>? matches = null;
+            var rest = chars.AsSpan(0, length);
+            var lineNo = 0;
+            while (true)
+            {
+                // Like Split('\n'): text after the last line feed is a line too, even when empty.
+                var nl = rest.IndexOf('\n');
+                var line = (nl < 0 ? rest : rest[..nl]).TrimEnd('\r');
+                lineNo++;
+                bool hit;
+                try { hit = rx.IsMatch(line); }
+                catch (RegexMatchTimeoutException) { return (matches, true); }
+                if (hit)
+                {
+                    (matches ??= []).Add(new GrepMatch(rel, lineNo, line.Length > MaxLineChars ? string.Concat(line[..MaxLineChars], "...") : line.ToString()));
+                    if (matches.Count >= max) break;
+                }
+                if (nl < 0) break;
+                rest = rest[(nl + 1)..];
+            }
+            return (matches, false);
+        }
+        finally { ArrayPool<char>.Shared.Return(chars); }
     }
 }
