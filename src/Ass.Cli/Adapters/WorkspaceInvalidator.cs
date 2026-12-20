@@ -4,44 +4,103 @@ using Ass.Infrastructure.Roslyn.Workspace;
 
 namespace Ass.Cli.Adapters;
 
-/// <summary>Invalidates the Roslyn workspace after tool calls that can change files behind its back (AR-3f).</summary>
-public sealed class WorkspaceInvalidator
+/// <summary>
+/// Tells the Roslyn workspace about tool calls that can change files behind its back (AR-3f) and starts refreshing it in
+/// the background right away, so the refresh runs while the model is thinking instead of blocking the next Roslyn tool.
+/// </summary>
+public sealed class WorkspaceInvalidator : IDisposable
 {
+    /// <summary>More calls than this without a completion can only be leftovers of abandoned turns.</summary>
+    private const int MaxPendingCalls = 256;
+
     private readonly IWorkspaceService workspace;
     private readonly IWorkspaceRoot? root;
+    private readonly object _lock = new();
+    // Only the two arguments this class needs; never the whole argument set (write_file carries the full file content).
+    private readonly Dictionary<string, (string? Path, string? Command)> _pending = new();
+    private Timer? _prefetchTimer;
 
     public WorkspaceInvalidator(IWorkspaceService workspace) => this.workspace = workspace;
 
     public WorkspaceInvalidator(IWorkspaceService workspace, IWorkspaceRoot root) : this(workspace) => this.root = root;
 
-    private readonly Dictionary<string, IReadOnlyDictionary<string, object?>?> _args = new();
+    /// <summary>
+    /// How long to wait after an invalidating call before refreshing in the background; a further invalidating call
+    /// restarts the wait, so a burst of shell commands causes one refresh. Zero refreshes immediately.
+    /// </summary>
+    public TimeSpan PrefetchDelay { get; set; } = TimeSpan.FromMilliseconds(250);
 
-    public void OnToolStarted(string callId, IReadOnlyDictionary<string, object?>? arguments) => _args[callId] = arguments;
+    /// <summary>Number of started calls whose completion has not been seen yet.</summary>
+    internal int PendingCalls { get { lock (_lock) { return _pending.Count; } } }
 
-    /// <summary>Returns true when the workspace was invalidated.</summary>
-    public bool OnToolCompleted(string callId, string toolName)
+    public void OnToolStarted(string callId, IReadOnlyDictionary<string, object?>? arguments)
     {
-        _args.Remove(callId, out var args);
-        // write_file / edit_file change one file: push its new text into the loaded workspace instead of reloading
-        // the whole solution, so diagnostics and later refactoring previews see the edit (and stay fast on big solutions).
-        if (toolName is ToolNames.WriteFile or ToolNames.EditFile) NotifyFileChanged(args);
-
-        var mutates = toolName switch
+        var entry = (ToolArguments.GetString(arguments, "path"), ToolArguments.GetString(arguments, "command"));
+        lock (_lock)
         {
-            ToolNames.RunShell => ShellMutationClassifier.MayMutateSources(ToolArguments.GetString(args, "command")),
-            ToolNames.GitCreateBranch => true, // switches the working tree
-            // project files, packages, formatting and generated migrations change what the solution compiles
-            ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode
-                or ToolNames.EfAddMigration or ToolNames.EfRemoveMigration => true,
-            _ => false,
-        };
-        if (mutates) workspace.Invalidate();
-        return mutates;
+            if (_pending.Count >= MaxPendingCalls) { _pending.Clear(); }
+            _pending[callId] = entry;
+        }
     }
 
-    private void NotifyFileChanged(IReadOnlyDictionary<string, object?>? args)
+    /// <summary>
+    /// Forgets calls that never completed (cancelled or failed turns), so their arguments do not stay in memory for
+    /// the rest of the process. Called at the start of every turn.
+    /// </summary>
+    public void Reset()
     {
-        var path = ToolArguments.GetString(args, "path");
+        lock (_lock) { _pending.Clear(); }
+    }
+
+    /// <summary>Returns true when source or project files may have changed (the caller tells the user).</summary>
+    public bool OnToolCompleted(string callId, string toolName)
+    {
+        (string? Path, string? Command) args;
+        lock (_lock) { _pending.Remove(callId, out args); }
+        // write_file / edit_file change one file: push its new text into the loaded workspace instead of reloading
+        // the whole solution, so diagnostics and later refactoring previews see the edit (and stay fast on big solutions).
+        if (toolName is ToolNames.WriteFile or ToolNames.EditFile) NotifyFileChanged(args.Path);
+
+        var effect = toolName switch
+        {
+            ToolNames.RunShell => ShellMutationClassifier.Classify(args.Command),
+            ToolNames.GitCreateBranch => ShellEffect.Sources, // switches the working tree
+            // project files, packages, formatting and generated migrations change what the solution compiles
+            ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode
+                or ToolNames.EfAddMigration or ToolNames.EfRemoveMigration => ShellEffect.Sources,
+            _ => ShellEffect.None,
+        };
+        if (effect == ShellEffect.None) return false;
+        workspace.Invalidate();
+        SchedulePrefetch();
+        return effect == ShellEffect.Sources;
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _prefetchTimer?.Dispose();
+            _prefetchTimer = null;
+        }
+    }
+
+    private void SchedulePrefetch()
+    {
+        if (PrefetchDelay <= TimeSpan.Zero)
+        {
+            workspace.Prefetch(WorkspaceScope.WholeSolution);
+            return;
+        }
+        lock (_lock)
+        {
+            _prefetchTimer ??= new Timer(_ => workspace.Prefetch(WorkspaceScope.WholeSolution));
+            _prefetchTimer.Change(PrefetchDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void NotifyFileChanged(string? path)
+    {
         if (root is null || string.IsNullOrWhiteSpace(path)) { workspace.Invalidate(); return; }
         try
         {

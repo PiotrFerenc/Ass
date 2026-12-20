@@ -4,13 +4,15 @@ using Ass.Infrastructure.Roslyn.Workspace;
 
 namespace Ass.Cli.Adapters;
 
-/// <summary>Per-turn workspace lifecycle (AR-3a): releases the previous turn's workspace and prefetches the next one (AR-3d).
+/// <summary>Workspace lifecycle at a turn boundary (AR-3a): the loaded workspace is kept, but the user may have edited
+/// files since the last turn, so it is checked against the disk, in the background, before the first tool needs it (AR-3d).
 /// ITurnContext.BeginTurn is already handled by the agent's built-in hook.</summary>
-public sealed class WorkspaceTurnHooks(IWorkspaceService workspace, IRefactoringTurnReset? previews = null) : IAgentTurnHooks
+public sealed class WorkspaceTurnHooks(IWorkspaceService workspace, IRefactoringTurnReset? previews = null, WorkspaceInvalidator? invalidator = null) : IAgentTurnHooks
 {
     public ValueTask BeginTurnAsync(CancellationToken ct)
     {
-        previews?.Reset(); // pending refactoring previews belong to the previous turn's workspace
+        previews?.Reset(); // pending refactoring previews belong to the previous turn
+        invalidator?.Reset(); // tool calls of a cancelled turn never complete
         workspace.BeginTurn();
         workspace.Prefetch(WorkspaceScope.WholeSolution);
         return ValueTask.CompletedTask;

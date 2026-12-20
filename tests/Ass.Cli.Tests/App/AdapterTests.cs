@@ -82,7 +82,34 @@ public class AdapterTests
     [InlineData("echo $(rm x)", true)]
     [InlineData("rm file.cs", true)]
     [InlineData("", false)]
+    // stream plumbing and pipes into read-only filters write nothing
+    [InlineData("dotnet test 2>&1 | tail -20", false)]
+    [InlineData("dotnet build 2>&1", false)]
+    [InlineData("git log --oneline | head -5", false)]
+    [InlineData("cat a.cs | grep -n foo | wc -l", false)]
+    [InlineData("ls -la 2>/dev/null | sort | uniq -c", false)]
+    [InlineData("rm a.cs 2>&1 | tail", true)]
+    [InlineData("git status | tee out.txt", true)]
+    [InlineData("git status | xargs rm", true)]
+    [InlineData("git status | sort -o out.txt", true)]
+    [InlineData("git status | uniq a b", true)]
+    [InlineData("git status | sh", true)]
+    [InlineData("git status || rm x", true)]
+    [InlineData("git status |", true)]
+    [InlineData("ls 2>err.txt", true)]
+    [InlineData("ls > /dev/null; rm x", true)]
+    [InlineData("ls & rm x", true)]
+    [InlineData("env FOO=1 rm x", true)]
     public void Shell_classifier(string command, bool mutates) => Assert.Equal(mutates, ShellMutationClassifier.MayMutateSources(command));
+
+    [Theory]
+    [InlineData("git status", ShellEffect.None)]
+    [InlineData("dotnet --info", ShellEffect.None)]
+    [InlineData("dotnet build", ShellEffect.BuildOutputs)] // implicit restore: references may resolve differently afterwards
+    [InlineData("dotnet test --no-build 2>&1 | tail -5", ShellEffect.BuildOutputs)]
+    [InlineData("dotnet restore", ShellEffect.Sources)]
+    [InlineData("dotnet build && rm x", ShellEffect.Sources)]
+    public void Shell_classifier_effect(string command, ShellEffect effect) => Assert.Equal(effect, ShellMutationClassifier.Classify(command));
 
     private sealed class DirRoot(string root) : Ass.Application.Abstractions.IWorkspaceRoot
     {
@@ -129,6 +156,73 @@ public class AdapterTests
         sut.OnToolStarted("4", null);
         Assert.False(sut.OnToolCompleted("4", ToolNames.ReadFile));
         Assert.Equal(2, ws.Invalidations);
+    }
+
+    [Fact]
+    public void Build_and_test_revalidate_the_workspace_without_announcing_a_reload()
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero };
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["command"] = "dotnet build 2>&1 | tail -20" });
+        Assert.False(sut.OnToolCompleted("1", ToolNames.RunShell)); // sources untouched: nothing to tell the user
+        Assert.Equal(1, ws.Invalidations);                          // but the restore may have changed references
+        Assert.Equal(1, ws.Prefetches);
+    }
+
+    [Fact]
+    public void Invalidation_starts_a_background_refresh_at_once_when_there_is_no_delay()
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero };
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["command"] = "git status" });
+        sut.OnToolCompleted("1", ToolNames.RunShell);
+        Assert.Equal(0, ws.Prefetches);
+        sut.OnToolStarted("2", new Dictionary<string, object?> { ["command"] = "rm a.cs" });
+        sut.OnToolCompleted("2", ToolNames.RunShell);
+        Assert.Equal(1, ws.Prefetches);
+    }
+
+    [Fact]
+    public async Task A_burst_of_invalidations_is_debounced_into_one_background_refresh()
+    {
+        var ws = new FakeWorkspace();
+        using var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.FromMilliseconds(150) };
+        for (var i = 0; i < 3; i++)
+        {
+            sut.OnToolStarted("c" + i, new Dictionary<string, object?> { ["command"] = "rm a.cs" });
+            sut.OnToolCompleted("c" + i, ToolNames.RunShell);
+        }
+        Assert.Equal(3, ws.Invalidations);
+        Assert.Equal(0, ws.Prefetches); // not yet: still inside the delay
+        for (var i = 0; i < 100 && ws.Prefetches == 0; i++) await Task.Delay(50);
+        await Task.Delay(300);
+        Assert.Equal(1, ws.Prefetches);
+    }
+
+    [Fact]
+    public void Arguments_of_calls_that_never_complete_are_dropped()
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws);
+        sut.OnToolStarted("cancelled", new Dictionary<string, object?> { ["path"] = "a.cs", ["content"] = new string('x', 10_000) });
+        Assert.Equal(1, sut.PendingCalls);
+        sut.Reset();
+        Assert.Equal(0, sut.PendingCalls);
+        Assert.False(sut.OnToolCompleted("cancelled", ToolNames.RunShell)); // a late completion finds nothing and does nothing
+        Assert.Equal(0, ws.Invalidations);
+
+        for (var i = 0; i < 1000; i++) sut.OnToolStarted("lost" + i, null); // and the table cannot grow without bound
+        Assert.True(sut.PendingCalls <= 256);
+    }
+
+    [Fact]
+    public async Task Turn_hooks_forget_calls_of_the_previous_turn()
+    {
+        var ws = new FakeWorkspace();
+        var invalidator = new WorkspaceInvalidator(ws);
+        invalidator.OnToolStarted("cancelled", new Dictionary<string, object?> { ["command"] = "rm a.cs" });
+        await new WorkspaceTurnHooks(ws, null, invalidator).BeginTurnAsync(default);
+        Assert.Equal(0, invalidator.PendingCalls);
     }
 
     private sealed class CountingReset : Ass.Infrastructure.Refactoring.IRefactoringTurnReset
