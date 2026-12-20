@@ -12,6 +12,11 @@ internal static class SystemPromptBuilder
     /// <summary>Instructions of the PLAN mode, delivered by the mode provider (not part of the system prompt, which stays stable for prompt caching).</summary>
     public static string PlanMode => Plan.Value;
 
+    private static readonly Lazy<string> Explore = new(() => Load("ExploreMode.md"));
+
+    /// <summary>Instructions of the read-only explore sub-agent.</summary>
+    public static string ExploreMode => Explore.Value;
+
     /// <summary>Instructions of the EXECUTE mode, see <see cref="PlanMode"/>.</summary>
     public static string ExecuteMode => Execute.Value;
 

@@ -23,13 +23,15 @@ internal sealed class AgentRunnerFactory(
     IAgentTurnHooks hooks,
     IApprovalPreviewProvider? previews = null,
     Tools.IApprovalAutoResolver? autoResolver = null,
-    Tools.IPlanModeGuard? planGuard = null) : IAgentRunnerFactory
+    Tools.IPlanModeGuard? planGuard = null,
+    Tools.ExploreClientHolder? exploreClient = null) : IAgentRunnerFactory
 {
     public async Task<Result<AgentRuntime>> CreateAsync(CancellationToken ct)
     {
         var s = await settings.LoadAsync(ct).ConfigureAwait(false);
         var client = clients.Create(s);
         if (client.IsFailure) return Result<AgentRuntime>.Fail(client.Error!);
+        if (exploreClient is not null) exploreClient.Client = client.Value; // explore sub-agent runs on the same model
         var bundle = await harness.CreateAsync(client.Value, s, tools, ct).ConfigureAwait(false);
         var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard);
         return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus));
