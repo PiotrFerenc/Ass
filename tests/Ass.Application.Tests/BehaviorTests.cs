@@ -108,4 +108,86 @@ public class BehaviorTests
         Assert.False(t.CheckpointTaken);
         Assert.NotEqual(id, t.TurnId);
     }
+
+    [Theory]
+    [InlineData("ls")]
+    [InlineData("ls -la src")]
+    [InlineData("pwd")]
+    [InlineData("cat README.md")]
+    [InlineData("git status")]
+    [InlineData("git log --oneline -n 5")]
+    [InlineData("git diff --stat")]
+    [InlineData("git show HEAD")]
+    [InlineData("git log --oneline | head -20")]
+    [InlineData("cat a.cs | grep -n class | wc -l")]
+    public void ReadOnlyShell_RecognisesClearlyReadOnlyCommands(string command) => Assert.True(ReadOnlyShellCommands.IsReadOnly(command));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("dotnet build")]                  // writes bin/obj
+    [InlineData("dotnet test")]                   // runs arbitrary test code
+    [InlineData("dotnet --version")]
+    [InlineData("rm a.cs")]
+    [InlineData("ls > out.txt")]
+    [InlineData("cat a.cs >> b.cs")]
+    [InlineData("ls; rm a.cs")]
+    [InlineData("ls && rm a.cs")]
+    [InlineData("ls || rm a.cs")]
+    [InlineData("ls | tee out.txt")]
+    [InlineData("ls |")]
+    [InlineData("cat $(rm a.cs)")]
+    [InlineData("cat `rm a.cs`")]
+    [InlineData("ls\nrm a.cs")]
+    [InlineData("/bin/ls")]
+    [InlineData("LS")]
+    [InlineData("FOO=1 ls")]
+    [InlineData("git")]
+    [InlineData("git commit -m x")]
+    [InlineData("git checkout .")]
+    [InlineData("git stash")]
+    [InlineData("git -C other status")]
+    [InlineData("git diff --output=patch.diff")]
+    [InlineData("git log -o x")]
+    [InlineData("git show --ext-diff")]
+    [InlineData("my-allowed-tool --flag")]        // user-added allow patterns never qualify
+    public void ReadOnlyShell_TreatsEverythingElseAsMutating(string command) => Assert.False(ReadOnlyShellCommands.IsReadOnly(command));
+
+    [Fact] public async Task Checkpoint_SkippedForReadOnlyShell_ButLaterMutationStillGetsOne()
+    {
+        var h = new TestHost();
+        var turn = h.Provider.GetRequiredService<ITurnContext>();
+        await h.Mediator.Send(new RunShellCommand("git status"));
+        await h.Mediator.Send(new RunShellCommand("ls -la"));
+        Assert.Equal(2, h.Shell.Runs);
+        Assert.Equal(0, h.Checkpoints.Created);
+        Assert.False(turn.CheckpointTaken);          // not marked as done: the next real mutation must still be covered
+
+        await h.Mediator.Send(new RunShellCommand("ls > files.txt"));
+        Assert.Equal(1, h.Checkpoints.Created);
+        Assert.True(turn.CheckpointTaken);
+    }
+
+    [Theory]
+    [InlineData("dotnet build")]
+    [InlineData("dotnet test")]
+    [InlineData("my-allowed-tool")]
+    public async Task Checkpoint_StillTakenForAllowedButNotReadOnlyShell(string command)
+    {
+        var h = new TestHost();                      // the fake policy allows everything, like a user-added allow pattern would
+        await h.Mediator.Send(new RunShellCommand(command));
+        Assert.Equal(1, h.Checkpoints.Created);
+    }
+
+    [Fact] public void ResultFactory_ReadsTheErrorOfEveryResultShape()
+    {
+        var error = Ass.Domain.Common.Error.Of("x.fail", "fail");
+        Assert.Same(error, ResultFactory.ErrorOf(Ass.Domain.Common.Result.Fail(error)));
+        Assert.Null(ResultFactory.ErrorOf(Ass.Domain.Common.Result.Ok()));
+        Assert.Same(error, ResultFactory.ErrorOf(Ass.Domain.Common.Result<int>.Fail(error)));
+        Assert.Same(error, ResultFactory.ErrorOf(Ass.Domain.Common.Result<string>.Fail(error)));   // second call for a type uses the cached accessor
+        Assert.Same(error, ResultFactory.ErrorOf(Ass.Domain.Common.Result<string>.Fail(error)));
+        Assert.Null(ResultFactory.ErrorOf(Ass.Domain.Common.Result<string>.Ok("v")));
+        Assert.Null(ResultFactory.ErrorOf("not a result"));
+        Assert.Null(ResultFactory.ErrorOf<string?>(null));
+    }
 }
