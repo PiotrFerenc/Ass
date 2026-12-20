@@ -216,6 +216,90 @@ public class SettingsTests
     }
 
     [Fact]
+    public async Task Unchanged_file_is_not_read_again_but_every_change_is_visible_at_once()
+    {
+        using var e = new TestEnv();
+        var old = DateTime.UtcNow.AddHours(-1);
+        e.WriteProgram("{\"Ass\":{\"Model\":\"m1\",\"MaxOutputTokens\":100}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, old);
+        var p = e.Settings();
+        Assert.Equal("m1", (await p.LoadAsync(default)).Model);
+        Assert.Equal("m1", (await p.LoadAsync(default)).Model);
+
+        // Same size and same (old) timestamp: by design indistinguishable, so this is the cached value. It shows the file was not read.
+        File.WriteAllText(e.ProgramFile, "{\"Ass\":{\"Model\":\"zz\",\"MaxOutputTokens\":100}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, old);
+        Assert.Equal("m1", (await p.LoadAsync(default)).Model);
+
+        // A different timestamp alone is enough.
+        File.SetLastWriteTimeUtc(e.ProgramFile, old.AddMinutes(1));
+        Assert.Equal("zz", (await p.LoadAsync(default)).Model);
+
+        // A different size alone is enough.
+        File.WriteAllText(e.ProgramFile, "{\"Ass\":{\"Model\":\"longer\"}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, old.AddMinutes(1));
+        Assert.Equal("longer", (await p.LoadAsync(default)).Model);
+
+        // Deleted, then created again.
+        File.Delete(e.ProgramFile);
+        Assert.Null((await p.LoadAsync(default)).Model);
+        e.WriteProgram("{\"Ass\":{\"Model\":\"back\"}}");
+        Assert.Equal("back", (await p.LoadAsync(default)).Model);
+    }
+
+    [Fact]
+    public async Task A_file_edited_moments_ago_is_always_read_even_when_size_and_timestamp_could_collide()
+    {
+        using var e = new TestEnv();
+        var p = e.Settings();
+        for (var i = 0; i < 20; i++)
+        {
+            e.WriteProgram($"{{\"Ass\":{{\"Model\":\"m{i:00}\"}}}}");   // always the same length, written back to back
+            Assert.Equal($"m{i:00}", (await p.LoadAsync(default)).Model);
+        }
+    }
+
+    [Fact]
+    public async Task Cached_settings_follow_the_environment_own_writes_and_are_not_shared_mutably()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{\"Ass\":{\"Model\":\"file\",\"Headers\":{\"X-T\":\"v\"},\"TrustedSkillSets\":[\"a#1\"]}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, DateTime.UtcNow.AddHours(-1));
+        var p = e.Settings();
+        Assert.Equal("file", (await p.LoadAsync(default)).Model);
+
+        e.Env["ASS_Ass__Model"] = "env";
+        Assert.Equal("env", (await p.LoadAsync(default)).Model);
+        e.Env.Remove("ASS_Ass__Model");
+        Assert.Equal("file", (await p.LoadAsync(default)).Model);
+        e.Env["ASS_API_KEY"] = "k1";
+        Assert.Equal("k1", (await p.LoadAsync(default)).ApiKey);
+        e.Env["ASS_API_KEY"] = "k2";
+        Assert.Equal("k2", (await p.LoadAsync(default)).ApiKey);
+
+        var first = await p.LoadAsync(default);
+        first.Headers["X-T"] = "changed by a caller";
+        first.Headers["X-New"] = "n";
+        var second = await p.LoadAsync(default);
+        Assert.Equal("v", second.Headers["X-T"]);
+        Assert.False(second.Headers.ContainsKey("x-new"));
+        Assert.True(second.Headers.ContainsKey("x-t"));   // still case-insensitive
+
+        Assert.True(await p.IsTrustedAsync("a#1", default));
+        Assert.False(await p.IsTrustedAsync("b#2", default));
+        await p.AddTrustedSkillSetAsync("b#2", default);
+        Assert.True(await p.IsTrustedAsync("b#2", default));
+        await p.SaveSettingAsync("Model", "saved", default);
+        Assert.Equal("saved", (await p.LoadAsync(default)).Model);
+
+        // A second provider on the same file (as SkillTrustStore's would be) sees the first one's writes.
+        var other = e.Settings();
+        Assert.Equal("saved", (await other.LoadAsync(default)).Model);
+        await p.SaveSettingAsync("Model", "again", default);
+        Assert.Equal("again", (await other.LoadAsync(default)).Model);
+    }
+
+    [Fact]
     public async Task Read_only_directory_keeps_change_in_memory_with_single_warning()
     {
         if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
