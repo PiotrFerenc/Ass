@@ -67,9 +67,13 @@ internal sealed class SampleSolution : IDisposable
         </Project>
         """;
 
-    private void Restore()
+    public void Restore()
     {
-        var psi = new ProcessStartInfo("dotnet", "restore Sample.slnx") { WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true };
+        // No node reuse: a reusable MSBuild node outlives "dotnet restore" and keeps its stdout/stderr pipes open, so
+        // reading them to the end would block for as long as that node lives (minutes), i.e. hang the test run.
+        var psi = new ProcessStartInfo("dotnet", "restore Sample.slnx -nodeReuse:false") { WorkingDirectory = Root, RedirectStandardOutput = true, RedirectStandardError = true };
+        psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        psi.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         using var p = Process.Start(psi)!;
         // Read both streams concurrently (a full stderr pipe would block the child) and never wait forever (no network = restore hangs).
         var stdout = p.StandardOutput.ReadToEndAsync();
@@ -79,7 +83,9 @@ internal sealed class SampleSolution : IDisposable
             try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             throw new TimeoutException("dotnet restore did not finish within 3 minutes.");
         }
-        var output = stdout.Result + stderr.Result;
+        // The process is gone; if something else still holds the pipes, do not wait for it.
+        Task.WaitAll([stdout, stderr], TimeSpan.FromSeconds(10));
+        var output = (stdout.IsCompletedSuccessfully ? stdout.Result : "") + (stderr.IsCompletedSuccessfully ? stderr.Result : "");
         if (p.ExitCode != 0) { throw new InvalidOperationException("restore failed: " + output); }
     }
 

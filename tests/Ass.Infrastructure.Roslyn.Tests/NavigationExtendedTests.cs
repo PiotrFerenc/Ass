@@ -72,6 +72,44 @@ public sealed class NavigationExtendedTests : IDisposable
     }
 
     [Fact]
+    public async Task CallHierarchy_StopsExpandingOnceTheOutputLimitIsReached()
+    {
+        // 200 direct callers of Target, each with a caller of its own: depth 2 would mean 200 further solution-wide searches
+        // whose results cannot be reported (150 entries at most).
+        var sb = new System.Text.StringBuilder("namespace Lib;\npublic static class Fan\n{\n    public static void Target() { }\n");
+        for (var i = 0; i < 200; i++) { sb.Append($"    public static void C{i:000}() => Target();\n    public static void D{i:000}() => C{i:000}();\n"); }
+        sb.Append("}\n");
+        File.WriteAllText(_sln.Path_("Lib/Fan.cs"), sb.ToString());
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var r = await _nav.GetCallHierarchyAsync(Q("Lib.Fan.Target"), 2, true, default);
+        Console.WriteLine($"[perf] CallHierarchy 200 callers, depth 2: {sw.ElapsedMilliseconds} ms");
+        Assert.True(r.IsSuccess, r.Error?.ToString());
+        Assert.Equal(150, r.Value.Entries.Count);
+        Assert.All(r.Value.Entries, e => Assert.Equal((1, "caller"), (e.Depth, e.Direction))); // no second level, no callees
+        Assert.Equal(200, r.Value.Total);              // everything found by the searches that did run
+        Assert.True(r.Value.Total > r.Value.Entries.Count); // so the output says it is truncated
+    }
+
+    [Fact]
+    public async Task QualifiedName_OfSourceSymbol_CompilesOnlyTheDeclaringProject()
+    {
+        var r = await _nav.GetSymbolDetailsAsync(Q("Lib.Circle.Area"), default);
+        Assert.True(r.IsSuccess, r.Error?.ToString());
+        await using var lease = await _ws.AcquireAsync(WorkspaceScope.WholeSolution, default);
+        Assert.True(lease.Solution.Projects.Single(p => p.Name == "Lib").TryGetCompilation(out _));
+        Assert.False(lease.Solution.Projects.Single(p => p.Name == "App").TryGetCompilation(out _)); // App declares no "Area"
+    }
+
+    [Fact]
+    public async Task QualifiedName_MetadataStyleNestedType_StillResolves()
+    {
+        File.WriteAllText(_sln.Path_("Lib/Nest.cs"), "namespace Lib;\npublic class Outer { public class Inner { } }\n");
+        Assert.Equal("Inner", (await _nav.GetSymbolDetailsAsync(Q("Lib.Outer+Inner"), default)).Value.Name);
+        Assert.Equal("Inner", (await _nav.GetSymbolDetailsAsync(Q("Lib.Outer.Inner"), default)).Value.Name);
+    }
+
+    [Fact]
     public async Task CallHierarchy_NotAMethod_Fails()
     {
         Assert.Equal("symbol.not_a_method", (await _nav.GetCallHierarchyAsync(Q("Lib.Circle"), 1, false, default)).Error!.Code);

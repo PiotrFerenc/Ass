@@ -25,7 +25,7 @@ public class LoadBenchmark
         {
             Console.WriteLine($"[bench] OpenSolution: {sw.Elapsed.TotalSeconds:F1} s, projects={l.Solution.Projects.Count()}, mem={GC.GetTotalMemory(false) / 1048576} MB");
         }
-        svc.BeginTurn();
+        svc.Unload();
         if (file is null) { Console.WriteLine("[bench] set ASS_BENCH_FILE to also measure OpenProject"); return; }
         sw.Restart();
         await using (var l = await svc.AcquireAsync(WorkspaceScope.ProjectContaining(file), default))

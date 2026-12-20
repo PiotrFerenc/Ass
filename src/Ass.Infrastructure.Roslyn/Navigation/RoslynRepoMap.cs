@@ -12,14 +12,17 @@ namespace Ass.Infrastructure.Roslyn.Navigation;
 /// <summary>
 /// Builds the repo map syntactically from the loaded solution (no semantic model, no bodies) and caches it per
 /// workspace version: the cache key is the <see cref="Solution"/> instance, which changes when the workspace is
-/// reloaded after <c>Invalidate()</c> or when <c>NotifyFileWritten</c> pushes an edit into it.
+/// reloaded or when an edit is pushed into it. After an edit only the changed documents are collected again.
 /// </summary>
 internal sealed class RoslynRepoMap(IWorkspaceService workspace, IWorkspaceRoot root, ILogger<RoslynRepoMap> log) : IRepoMapSource
 {
     private const int MaxMembersPerType = 40;
     private const int MaxMemberChars = 140;
-    private Solution? _cachedFor;
+    // Weak key: a strong reference would keep a retired solution (with all its compilations) alive after a reload.
+    private WeakReference<Solution>? _cachedFor;
     private RepoMap? _cached;
+    // Per document, keyed by its syntax root: an edit changes one root, so only that file is collected again.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SyntaxNode, IReadOnlyList<RepoMapType>> _types = new();
 
     public async Task<Result<RepoMap>> GetAsync(CancellationToken ct)
     {
@@ -27,10 +30,10 @@ internal sealed class RoslynRepoMap(IWorkspaceService workspace, IWorkspaceRoot 
         {
             await using var lease = await workspace.AcquireAsync(WorkspaceScope.WholeSolution, ct).ConfigureAwait(false);
             var sln = lease.Solution;
-            if (_cached is not null && ReferenceEquals(_cachedFor, sln)) return Result<RepoMap>.Ok(_cached);
+            if (_cached is not null && _cachedFor is not null && _cachedFor.TryGetTarget(out var cachedFor) && ReferenceEquals(cachedFor, sln)) return Result<RepoMap>.Ok(_cached);
             var map = await BuildAsync(sln, ct).ConfigureAwait(false);
             if (map.Projects.Count == 0) return Result<RepoMap>.Fail("repo_map.no_csharp", "The workspace has no C# projects; repo_map only supports C# solutions. Use glob/grep/read_file instead.");
-            _cachedFor = sln;
+            _cachedFor = new WeakReference<Solution>(sln);
             _cached = map;
             return Result<RepoMap>.Ok(map);
         }
@@ -48,8 +51,13 @@ internal sealed class RoslynRepoMap(IWorkspaceService workspace, IWorkspaceRoot 
             {
                 var tree = await d.GetSyntaxRootAsync(ct).ConfigureAwait(false);
                 if (tree is not CompilationUnitSyntax cu) continue;
-                var types = new List<RepoMapType>();
-                Collect(cu.Members, types);
+                if (!_types.TryGetValue(cu, out var types))
+                {
+                    var collected = new List<RepoMapType>();
+                    Collect(cu.Members, collected);
+                    types = collected;
+                    _types.AddOrUpdate(cu, types);
+                }
                 if (types.Count > 0) files.Add(new RepoMapFile(Rel(d.FilePath!), types));
             }
             var refs = p.ProjectReferences.Select(r => sln.GetProject(r.ProjectId)?.Name).Where(n => n is not null).Select(n => n!).Order().ToList();

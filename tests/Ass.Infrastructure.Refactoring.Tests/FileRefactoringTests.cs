@@ -159,6 +159,9 @@ public class FileRefactoringTests : IDisposable
         Assert.Equal(["sub/Widget.cs"], applied.Value.ChangedFiles);
         Assert.False(File.Exists(Path.Combine(_f.Dir, "sub", "stuff.cs")));
         Assert.Equal(content, _f.Read("sub/Widget.cs"));
+        // the workspace is told about the rename itself, not asked to throw everything away
+        Assert.Equal([(Path.Combine(_f.Dir, "sub", "stuff.cs"), Path.Combine(_f.Dir, "sub", "Widget.cs"))], _f.Workspace.Renamed);
+        Assert.Equal(0, _f.Workspace.Invalidations);
     }
 
     [Fact]

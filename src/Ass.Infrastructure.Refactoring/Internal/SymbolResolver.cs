@@ -32,7 +32,7 @@ internal static class SymbolResolver
         if (!string.IsNullOrWhiteSpace(reference.QualifiedName))
         {
             var name = reference.QualifiedName!.Trim();
-            foreach (var project in ctx.Lease.Solution.Projects)
+            foreach (var project in await ByLikelihoodAsync(ctx.Lease.Solution, name, ct))
             {
                 var compilation = await project.GetCompilationAsync(ct);
                 if (compilation is null) continue;
@@ -50,5 +50,30 @@ internal static class SymbolResolver
             }
         }
         return Result<ISymbol>.Fail("symbol.not_found", "Symbol could not be resolved.");
+    }
+
+    /// <summary>
+    /// Projects that declare something with the name's last segment (or, for "Type.Member", the type's name) come first.
+    /// The finder consults the declaration index and compiles only projects that declare the name, so a hit costs the
+    /// declaring project instead of every project before it. The others still follow: the name may be a type from a
+    /// referenced assembly.
+    /// </summary>
+    private static async Task<IReadOnlyList<Project>> ByLikelihoodAsync(Solution solution, string name, CancellationToken ct)
+    {
+        var segments = name.Split('.', '+').Select(s => s.Split('`')[0]).Where(s => s.Length > 0).ToArray();
+        var candidates = segments.Length <= 1 ? segments : segments[^2..];
+        var likely = new List<Project>();
+        var rest = new List<Project>();
+        foreach (var project in solution.Projects)
+        {
+            var declares = false;
+            foreach (var candidate in candidates)
+            {
+                if ((await SymbolFinder.FindSourceDeclarationsAsync(project, candidate, ignoreCase: false, SymbolFilter.TypeAndMember, ct)).Any()) { declares = true; break; }
+            }
+            (declares ? likely : rest).Add(project);
+        }
+        likely.AddRange(rest);
+        return likely;
     }
 }

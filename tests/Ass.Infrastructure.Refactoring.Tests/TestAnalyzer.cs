@@ -28,6 +28,30 @@ public sealed class TestAnalyzer : DiagnosticAnalyzer
     }
 }
 
+/// <summary>Reports only when the whole compilation has been analysed.</summary>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class CompilationEndAnalyzer : DiagnosticAnalyzer
+{
+    public const string Id = "TST002";
+    private static readonly DiagnosticDescriptor Rule = new(Id, "End", "Type {0} seen at the end", "Test", DiagnosticSeverity.Warning, true,
+        customTags: [WellKnownDiagnosticTags.CompilationEnd]);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [Rule];
+    public override void Initialize(AnalysisContext context)
+    {
+        context.EnableConcurrentExecution();
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var seen = new System.Collections.Concurrent.ConcurrentBag<INamedTypeSymbol>();
+            start.RegisterSymbolAction(c => seen.Add((INamedTypeSymbol)c.Symbol), SymbolKind.NamedType);
+            start.RegisterCompilationEndAction(end =>
+            {
+                foreach (var type in seen) end.ReportDiagnostic(Diagnostic.Create(Rule, type.Locations[0], type.Name));
+            });
+        });
+    }
+}
+
 [ExportCodeFixProvider(LanguageNames.CSharp), Shared]
 public sealed class TestCodeFix : CodeFixProvider
 {
