@@ -172,6 +172,122 @@ public sealed class EvalCoreTests
     }
 
     [Fact]
+    public void Options_parse_parallel()
+    {
+        Assert.Equal(1, EvalOptions.Parse([]).Parallel);
+        Assert.Equal(4, EvalOptions.Parse(["--parallel", "4"]).Parallel);
+        Assert.Throws<ArgumentException>(() => EvalOptions.Parse(["--parallel", "0"]));
+        Assert.Throws<ArgumentException>(() => EvalOptions.Parse(["--parallel", "x"]));
+        Assert.Throws<ArgumentException>(() => EvalOptions.Parse(["--parallel"]));
+        Assert.Contains("--parallel", EvalOptions.Usage);
+    }
+
+    [Fact]
+    public void Plan_orders_runs_by_task_then_repeat()
+    {
+        EvalTask T(string n) => new(n, "p", "execute", ["x"], 1, [], ".");
+        var plan = RunScheduler.Plan([T("a"), T("b")], 2);
+        Assert.Equal(["a#1", "a#2", "b#1", "b#2"], plan.Select(j => $"{j.Task.Name}#{j.Run}"));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(16)]
+    public async Task Scheduler_bounds_concurrency_and_reports_in_job_order(int parallel)
+    {
+        var jobs = Enumerable.Range(0, 12).ToList();
+        int current = 0, peak = 0, inCallback = 0;
+        var reported = new List<int>();
+        var results = await RunScheduler.RunAsync(jobs, parallel,
+            async (j, _) =>
+            {
+                var now = Interlocked.Increment(ref current);
+                int seen;
+                while (now > (seen = Volatile.Read(ref peak)) && Interlocked.CompareExchange(ref peak, now, seen) != seen) { }
+                await Task.Delay((12 - j) * 5); // earlier jobs finish later, so completion order differs from job order
+                Interlocked.Decrement(ref current);
+                return j * 10;
+            },
+            (j, r) =>
+            {
+                Assert.Equal(1, Interlocked.Increment(ref inCallback)); // never concurrent
+                Assert.Equal(j * 10, r);
+                reported.Add(j);
+                Interlocked.Decrement(ref inCallback);
+            });
+        Assert.Equal(jobs.Select(j => j * 10), results);
+        Assert.Equal(jobs, reported);
+        Assert.InRange(peak, 1, Math.Min(parallel, jobs.Count));
+        if (parallel > 1) Assert.True(peak > 1, "jobs should overlap when parallel > 1");
+    }
+
+    [Fact]
+    public async Task Scheduler_with_parallel_one_reports_each_job_before_starting_the_next()
+    {
+        var log = new List<string>();
+        await RunScheduler.RunAsync([1, 2, 3], 1,
+            async (j, _) => { lock (log) log.Add($"start {j}"); await Task.Yield(); return j; },
+            (j, _) => { lock (log) log.Add($"done {j}"); });
+        Assert.Equal(["start 1", "done 1", "start 2", "done 2", "start 3", "done 3"], log);
+    }
+
+    [Fact]
+    public async Task Scheduler_stops_starting_jobs_after_cancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        var reported = new List<int>();
+        var results = await RunScheduler.RunAsync(Enumerable.Range(0, 10).ToList(), 2,
+            async (j, _) => { await Task.Delay(20); if (j == 1) cts.Cancel(); return j; },
+            (j, _) => reported.Add(j), cts.Token);
+        Assert.InRange(results.Count, 2, 9); // jobs in flight finish; nothing new starts once cancelled
+        Assert.Equal(Enumerable.Range(0, results.Count), results);
+        Assert.Equal(results, reported);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => RunScheduler.RunAsync([1], 0, (j, _) => Task.FromResult(j)));
+    }
+
+    private static string ShippedTasks()
+    {
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+            if (Directory.Exists(Path.Combine(d.FullName, "evals", "tasks"))) return Path.Combine(d.FullName, "evals", "tasks");
+        throw new InvalidOperationException("evals/tasks not found");
+    }
+
+    [Fact]
+    public async Task Restore_creates_project_assets_before_the_agent_opens_the_workspace()
+    {
+        var ws = Temp();
+        Fixture.Copy(Path.Combine(ShippedTasks(), "fix-failing-test", "fixture"), ws);
+        Assert.Equal("Fixture.slnx", Fixture.FindRestoreTarget(ws));
+        Assert.Equal(0, await Fixture.RestoreAsync(ws, TimeSpan.FromMinutes(5)));
+        Assert.True(File.Exists(Path.Combine(ws, "Lib", "obj", "project.assets.json")));
+        Assert.True(File.Exists(Path.Combine(ws, "Checks", "obj", "project.assets.json")));
+
+        var empty = Temp();
+        Assert.Null(Fixture.FindRestoreTarget(empty));
+        Assert.Null(await Fixture.RestoreAsync(empty, TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
+    public void Shipped_tasks_run_checks_without_rebuilding_after_the_solution_build()
+    {
+        foreach (var t in TaskLoader.LoadAll(ShippedTasks()))
+        {
+            var build = t.SuccessCommands.ToList().FindIndex(c => c.StartsWith("dotnet build Fixture.slnx"));
+            var slnx = File.ReadAllText(Path.Combine(t.FixtureDirectory, "Fixture.slnx"));
+            for (var i = 0; i < t.SuccessCommands.Count; i++)
+            {
+                var c = t.SuccessCommands[i];
+                if (!c.StartsWith("dotnet run --project ")) continue;
+                var project = c.Split(' ')[3];
+                Assert.True(build >= 0 && build < i, $"{t.Name}: '{c}' must come after the solution build");
+                Assert.Contains($"{project}/{project}.csproj", slnx); // --no-build is only valid for projects the solution build covers
+                Assert.Contains("--no-build", c);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Approval_handler_rejects_paths_outside_workspace()
     {
         var ws = Temp();

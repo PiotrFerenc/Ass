@@ -3,8 +3,8 @@
   "mode": "execute",
   "successCommands": [
     "dotnet build Fixture.slnx --nologo",
-    "dotnet run --project Checks --nologo",
-    "dotnet run --project Verify --nologo",
+    "dotnet run --project Checks --no-build --nologo",
+    "dotnet run --project Verify --no-build --nologo",
     "grep -q Truncate Checks/Program.cs"
   ],
   "maxTurns": 3,

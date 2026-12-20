@@ -48,6 +48,10 @@ public sealed class AgentEvalRunner(EvalOptions options)
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromMinutes(options.TimeoutMinutes));
 
+            // Restore before the agent exists: its workspace then loads with obj/project.assets.json present (resolved references),
+            // and the success commands do not pay for the restore. A failed restore is not fatal here; the success commands report it.
+            await Fixture.RestoreAsync(workspace, TimeSpan.FromMinutes(5), cts.Token).ConfigureAwait(false);
+
             var services = new ServiceCollection();
             services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
             var userData = Path.Combine(workspace, ".ass-eval-data");

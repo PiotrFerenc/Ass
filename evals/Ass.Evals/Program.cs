@@ -39,20 +39,26 @@ internal static class EvalProgram
         var stamp = DateTimeOffset.UtcNow;
         var baseName = $"{stamp:yyyyMMdd-HHmmss}-{(o.WithLessons ? "with" : "without")}-lessons";
         var jsonl = Path.Combine(outDir, baseName + ".jsonl");
-        var results = new List<RunMetrics>();
+        IReadOnlyList<RunMetrics> results;
 
         using (LessonsSwitch.Apply(lessons, o.WithLessons))
         {
             var runner = new AgentEvalRunner(o);
-            foreach (var task in tasks)
-                for (var r = 1; r <= o.Repeat && !cts.IsCancellationRequested; r++)
+            // Console.Out is synchronized, so one WriteLine per line keeps concurrent runs from interleaving mid-line.
+            // The result line and the jsonl row are written by the scheduler in plan order, one at a time.
+            results = await RunScheduler.RunAsync(
+                RunScheduler.Plan(tasks, o.Repeat), o.Parallel,
+                (job, ct) =>
                 {
-                    Console.WriteLine($"[{task.Name}] run {r}/{o.Repeat} ...");
-                    var m = await runner.RunAsync(task, r, lessons, cts.Token);
-                    results.Add(m);
+                    Console.WriteLine($"[{job.Task.Name}] run {job.Run}/{o.Repeat} ...");
+                    return runner.RunAsync(job.Task, job.Run, lessons, ct);
+                },
+                (job, m) =>
+                {
                     File.AppendAllText(jsonl, m.ToJsonLine() + Environment.NewLine);
-                    Console.WriteLine($"[{task.Name}] {(m.Success ? "PASS" : "FAIL")} turns={m.Turns} tools={m.ToolCalls} failed={m.FailedToolCalls} rejected={m.RejectedApprovals} {m.WallSeconds}s{(m.Error is null ? "" : " error: " + m.Error)}");
-                }
+                    Console.WriteLine($"[{job.Task.Name}]{(o.Parallel > 1 ? $" run {job.Run}/{o.Repeat}" : "")} {(m.Success ? "PASS" : "FAIL")} turns={m.Turns} tools={m.ToolCalls} failed={m.FailedToolCalls} rejected={m.RejectedApprovals} {m.WallSeconds}s{(m.Error is null ? "" : " error: " + m.Error)}");
+                },
+                cts.Token);
         }
 
         var md = Summary.RenderMarkdown(results, "Ass eval run", o.Model, o.WithLessons, stamp);
