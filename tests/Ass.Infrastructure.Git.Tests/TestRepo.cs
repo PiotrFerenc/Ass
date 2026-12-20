@@ -12,11 +12,15 @@ internal sealed class TestRepo : IDisposable
     public IGitService Git => Services.GetRequiredService<IGitService>();
     public ICheckpointService Checkpoints => Services.GetRequiredService<ICheckpointService>();
 
-    public TestRepo()
+    public TestRepo(Action<GitOptions>? configure = null)
     {
         Directory.CreateDirectory(Root);
-        Services = new ServiceCollection().AddGitInfrastructure(Root).BuildServiceProvider();
+        Services = NewServices(configure);
     }
+
+    /// <summary>A second, independent set of services over the same repository (what a new process would see).</summary>
+    public ServiceProvider NewServices(Action<GitOptions>? configure = null) =>
+        new ServiceCollection().AddGitInfrastructure(o => { o.WorkingDirectory = Root; configure?.Invoke(o); }).BuildServiceProvider();
 
     /// <summary>Initialises a repo with a local identity (for tests that need a user-made commit).</summary>
     public void InitWithUser()

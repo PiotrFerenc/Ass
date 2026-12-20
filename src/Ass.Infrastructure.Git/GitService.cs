@@ -32,6 +32,7 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
         {
             var init = await git.RunAsync(ct, "init");
             if (!init.Ok) return Result<GitInitResult>.Fail("git.init_failed", init.Error);
+            git.ResetCaches();
         }
         await AssStateExclude.EnsureAsync(git, ct);
         if (await git.HasHeadAsync(ct)) return new GitInitResult(already, null, []); // already has history: nothing to baseline
@@ -70,9 +71,8 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
 
     private async Task<Result> AppendExcludesAsync(List<string> files, CancellationToken ct)
     {
-        var p = await git.RunAsync(ct, "rev-parse", "--git-path", "info/exclude");
-        if (!p.Ok) return Result.Fail("git.exclude_failed", p.Error);
-        var path = Path.GetFullPath(p.Stdout.Trim(), git.WorkingDirectory);
+        var path = await git.InfoExcludePathAsync(ct);
+        if (path is null) return Result.Fail("git.exclude_failed", "Cannot locate .git/info/exclude.");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -108,11 +108,17 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
     /// <summary>Uses -c identity only when the user has none configured, so user commits keep their own identity.</summary>
     private async Task<string[]> IdentityArgsAsync(CancellationToken ct)
     {
-        var name = await git.RunAsync(ct, "config", "user.name");
-        var mail = await git.RunAsync(ct, "config", "user.email");
-        if (name.Ok && mail.Ok && name.Stdout.Trim().Length > 0 && mail.Stdout.Trim().Length > 0)
-            return ["-c", "commit.gpgsign=false"];
-        return GitCli.AssIdentity;
+        // One process for both keys. Output is "<key> <value>" per line, keys lower-cased by git; the last value of a key wins.
+        var r = await git.RunAsync(ct, "config", "--get-regexp", @"^user\.(name|email)$");
+        string name = "", mail = "";
+        if (r.Ok)
+            foreach (var line in r.Stdout.Split('\n'))
+            {
+                var l = line.TrimEnd('\r');
+                if (l.StartsWith("user.name", StringComparison.Ordinal)) name = l["user.name".Length..].Trim();
+                else if (l.StartsWith("user.email", StringComparison.Ordinal)) mail = l["user.email".Length..].Trim();
+            }
+        return name.Length > 0 && mail.Length > 0 ? ["-c", "commit.gpgsign=false"] : GitCli.AssIdentity;
     }
 
     public async Task<Result<GitStatus>> StatusAsync(CancellationToken ct)
