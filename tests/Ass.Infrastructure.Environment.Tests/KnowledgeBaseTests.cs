@@ -119,4 +119,58 @@ public class KnowledgeBaseTests : IDisposable
         Assert.Equal(50, r.Hits.Count);
         Assert.Equal(60, r.TotalMatchingFiles);
     }
+
+    [Fact]
+    public async Task Bom_is_not_part_of_the_first_line()
+    {
+        File.WriteAllBytes(_dir.InRoot("bom.md"), [0xEF, 0xBB, 0xBF, .. "# Release notes\nthe rollout is described here\n"u8]);
+        File.WriteAllBytes(_dir.InRoot("first.md"), [0xEF, 0xBB, 0xBF, .. "rollout\n"u8]);
+        var hits = (await Kb().SearchAsync("rollout", null, 10, default)).Value.Hits;
+        var bom = hits.Single(h => h.Path == "bom.md");
+        Assert.Equal("Release notes", bom.Lines.Single().Section);          // the heading on line 1 is recognised despite the BOM
+        var first = hits.Single(h => h.Path == "first.md");
+        Assert.Equal("rollout", first.Lines.Single().Text);                  // no stray U+FEFF in the reported text
+    }
+
+    [Fact]
+    public async Task Sections_and_line_choice_for_reported_lines()
+    {
+        _dir.Write("doc.md", "alpha before any heading\n# One\nbeta\n##  Two  \r\nalpha beta\nalpha\n### Three\nalpha beta alpha\n#Four\nALPHA Beta\n");
+        var hit = (await Kb().SearchAsync("alpha beta", null, 10, default)).Value.Hits.Single();
+        // Best three lines (both terms, then more occurrences, then earlier), reported in file order with the heading above each.
+        Assert.Equal([(5, "alpha beta", "Two"), (8, "alpha beta alpha", "Three"), (10, "ALPHA Beta", "Four")], hit.Lines.Select(l => (l.Line, l.Text, l.Section)));
+
+        _dir.Write("plain.txt", "gamma\n");
+        var plain = (await Kb().SearchAsync("gamma", null, 10, default)).Value.Hits.Single();
+        Assert.Null(plain.Lines.Single().Section);
+    }
+
+    [Fact]
+    public void Fold_ascii_shortcut_agrees_with_full_normalisation()
+    {
+        static string Reference(string s)
+        {
+            var sb = new System.Text.StringBuilder(s.Length);
+            foreach (var ch in s.Normalize(System.Text.NormalizationForm.FormD))
+            {
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+                var c = char.ToLowerInvariant(ch);
+                sb.Append(c switch { 'ł' => 'l', 'ø' => 'o', 'đ' => 'd', 'ß' => 's', _ => c });
+            }
+            return sb.ToString();
+        }
+        var all = new string(Enumerable.Range(0, 128).Select(i => (char)i).ToArray());
+        foreach (var s in new[] { "", "lower only", "MiXed Case 123", all, "Zażółć GĘŚLĄ jaźń", "ASCII then é", "Straße Ø đ Ł", "İstanbul", "K\u212A" })
+            Assert.Equal(Reference(s), KnowledgeBaseService.Fold(s));
+    }
+
+    [Fact]
+    public async Task Mixed_case_and_non_ascii_lines_in_one_file()
+    {
+        _dir.Write("m.md", "DEPLOY Wdrożenie\ndeploy\nWDROZENIE deploy DePlOy\n");
+        var hit = (await Kb().SearchAsync("deploy wdrozenie", null, 10, default)).Value.Hits.Single();
+        Assert.Equal(2, hit.MatchedTerms);
+        Assert.Equal([1, 2, 3], hit.Lines.Select(l => l.Line));
+        Assert.Equal(2 * 100 + 6, hit.Score);
+    }
 }

@@ -114,6 +114,31 @@ public class CommandPolicyTests
 
     [Fact]
     public void Empty_command_is_denied() => Assert.Equal(CommandDecision.Deny, Policy().Evaluate("  ").Decision);
+
+    [Fact]
+    public void Wildcard_patterns_give_the_same_answer_every_time_and_per_case_mode()
+    {
+        for (var round = 0; round < 3; round++)
+        {
+            Assert.True(CommandPolicy.Matches("npm run *", "npm run build", ignoreCase: false));
+            Assert.False(CommandPolicy.Matches("npm run *", "NPM RUN build", ignoreCase: false));
+            Assert.True(CommandPolicy.Matches("npm run *", "NPM RUN build", ignoreCase: true));
+            Assert.False(CommandPolicy.Matches("npm run *", "npm install", ignoreCase: true));
+            Assert.True(CommandPolicy.Matches("git * --stat", "git diff HEAD --stat", ignoreCase: false));
+            Assert.False(CommandPolicy.Matches("git * --stat", "git diff HEAD --stat x", ignoreCase: false));
+            Assert.True(CommandPolicy.Matches("a.b*", "a.b(c)\nd", ignoreCase: false));     // regex characters are literal, '*' spans lines
+            Assert.False(CommandPolicy.Matches("a.b*", "aXb", ignoreCase: false));
+            Assert.True(CommandPolicy.Matches("ls", "ls -la", ignoreCase: false));
+            Assert.False(CommandPolicy.Matches("ls", "lsblk", ignoreCase: false));
+        }
+        var policy = Policy(allow: ["make *"], deny: ["make *prod*"]);
+        for (var round = 0; round < 3; round++)
+        {
+            Assert.Equal(CommandDecision.Allow, policy.Evaluate("make test").Decision);
+            Assert.Equal(CommandDecision.Deny, policy.Evaluate("make deploy-PROD").Decision);
+            Assert.NotEqual(CommandDecision.Allow, policy.Evaluate("cmake test").Decision);
+        }
+    }
 }
 
 public class CommandPolicyHardeningTests

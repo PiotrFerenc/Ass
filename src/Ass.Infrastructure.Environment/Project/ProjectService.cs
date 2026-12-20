@@ -98,23 +98,41 @@ internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectServ
         var files = FindProjects(path);
         if (files.IsFailure) return Task.FromResult(Result<IReadOnlyList<ProjectDescription>>.Fail(files.Error!));
         var list = new List<ProjectDescription>();
+        var shared = new SharedProps();
         foreach (var f in files.Value)
         {
             ct.ThrowIfCancellationRequested();
-            var info = Load(f);
+            var info = Load(f, shared);
             if (info.IsFailure) return Task.FromResult(Result<IReadOnlyList<ProjectDescription>>.Fail(info.Error!));
             list.Add(info.Value);
         }
         return Task.FromResult<Result<IReadOnlyList<ProjectDescription>>>(list);
     }
 
-    private IEnumerable<string> PropsChain(string projectDir, string fileName)
+    /// <summary>
+    /// Directory-level files (Directory.Build.props, Directory.Packages.props) seen while describing the projects of ONE request: projects
+    /// share them, so each is located and parsed once. Never kept across requests, so edits are always picked up. The XML is only read.
+    /// </summary>
+    private sealed class SharedProps
     {
+        public Dictionary<(string Dir, string FileName), List<string>> Chains { get; } = [];
+        public Dictionary<string, XElement?> Roots { get; } = new(StringComparer.Ordinal);
+    }
+
+    private List<string> PropsChain(string projectDir, string fileName, SharedProps shared)
+    {
+        if (shared.Chains.TryGetValue((projectDir, fileName), out var cached)) return cached;
         // Directory.Build.props: every one from the workspace root down to the project directory (outermost first).
         var dirs = new List<string>();
         for (var d = projectDir; d is not null && root.Resolve(d).IsSuccess; d = Path.GetDirectoryName(d)) { dirs.Add(d); if (string.Equals(d, root.RootPath, StringComparison.Ordinal)) break; }
         dirs.Reverse();
-        return dirs.Select(d => Path.Combine(d, fileName)).Where(File.Exists);
+        return shared.Chains[(projectDir, fileName)] = dirs.Select(d => Path.Combine(d, fileName)).Where(File.Exists).ToList();
+    }
+
+    private static XElement? SharedRoot(string file, SharedProps shared)
+    {
+        if (!shared.Roots.TryGetValue(file, out var r)) shared.Roots[file] = r = TryRoot(file);
+        return r;
     }
 
     private static XElement? TryRoot(string file)
@@ -125,7 +143,7 @@ internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectServ
     private static IEnumerable<XElement> UnconditionalGroups(XElement r, string name) =>
         r.Elements().Where(g => g.Name.LocalName == name && g.Attribute("Condition") is null);
 
-    private Result<ProjectDescription> Load(string abs)
+    private Result<ProjectDescription> Load(string abs, SharedProps shared)
     {
         var rel = root.ToRelative(abs);
         var proj = TryRoot(abs);
@@ -135,7 +153,7 @@ internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectServ
         var packageRefs = new List<XElement>();
         var dir = Path.GetDirectoryName(abs)!;
 
-        var sources = PropsChain(dir, "Directory.Build.props").Select(f => (f, TryRoot(f))).Where(x => x.Item2 is not null).Select(x => (x.f, R: x.Item2!)).ToList();
+        var sources = PropsChain(dir, "Directory.Build.props", shared).Select(f => (f, SharedRoot(f, shared))).Where(x => x.Item2 is not null).Select(x => (x.f, R: x.Item2!)).ToList();
         sources.Add((abs, proj));
         foreach (var (f, r) in sources)
         {
@@ -148,8 +166,8 @@ internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectServ
 
         var central = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var cpm = props.TryGetValue("ManagePackageVersionsCentrally", out var m) && m.Equals("true", StringComparison.OrdinalIgnoreCase);
-        var pkgFile = PropsChain(dir, "Directory.Packages.props").LastOrDefault();
-        if (pkgFile is not null && TryRoot(pkgFile) is { } pr)
+        var pkgFile = PropsChain(dir, "Directory.Packages.props", shared).LastOrDefault();
+        if (pkgFile is not null && SharedRoot(pkgFile, shared) is { } pr)
         {
             foreach (var g in UnconditionalGroups(pr, "PropertyGroup"))
                 foreach (var p in g.Elements()) if (p.Name.LocalName == "ManagePackageVersionsCentrally") cpm = p.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
@@ -352,7 +370,23 @@ internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectServ
             return Result<AppliedRefactoring>.Fail("project.stale", $"'{p.Rel}' changed since the preview; create a new preview.");
         var body = new UTF8Encoding(false).GetBytes(p.NewText);
         var data = p.Bom ? [.. new byte[] { 0xEF, 0xBB, 0xBF }, .. body] : body;
-        await File.WriteAllBytesAsync(p.Abs, data, ct);
+        // Temp file plus rename, like every other write: an interrupted write must not leave a truncated project file.
+        var temp = Path.Combine(Path.GetDirectoryName(p.Abs)!, $".ass-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await fs.WriteAsync(data, ct);
+                await fs.FlushAsync(ct);
+            }
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(p.Abs));
+            File.Move(temp, p.Abs, overwrite: true);
+            temp = null;
+        }
+        finally
+        {
+            if (temp is not null) { try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+        }
         lock (_gate) _pending.Remove(previewId);
         return new AppliedRefactoring(previewId, [p.Rel]);
     }
