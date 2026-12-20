@@ -53,9 +53,10 @@ public sealed class SessionHost(
     public ProjectSkillsStatus SkillsStatus { get; private set; } = ProjectSkillsStatus.NoProjectSkills;
 
     /// <summary>Creates the runner (may prompt for skill trust) and a fresh session.</summary>
-    public async Task<Result> InitializeAsync(CancellationToken ct)
+    /// <param name="loaded">Settings the caller has just loaded (startup); null loads them here.</param>
+    public async Task<Result> InitializeAsync(CancellationToken ct, Ass.Application.Models.AssSettings? loaded = null)
     {
-        var s = await settings.LoadAsync(ct).ConfigureAwait(false);
+        var s = loaded ?? await settings.LoadAsync(ct).ConfigureAwait(false);
         var runtime = await factory.CreateAsync(ct).ConfigureAwait(false);
         if (runtime.IsFailure) return Result.Fail(runtime.Error!);
         _runner = runtime.Value.Runner;

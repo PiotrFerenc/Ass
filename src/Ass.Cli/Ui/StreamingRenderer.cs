@@ -51,29 +51,64 @@ public sealed partial class StreamingRenderer
     private const string NumPart = """(?<n>\b(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+(?:\.\d+)?)\b)""";
     private const string WordPart = """(?<w>\b[A-Za-z_][A-Za-z0-9_]*\b)""";
 
-    private static Regex Build(string? comment, bool nums, bool words)
-    {
-        var parts = new List<string>();
-        if (comment is not null) parts.Add($"(?<c>{comment})");
-        parts.Add(StrPart);
-        if (nums) parts.Add(NumPart);
-        if (words) parts.Add(WordPart);
-        return new Regex(string.Join('|', parts), RegexOptions.CultureInvariant);
-    }
+    private const string CLikePattern = "(?<c>//.*$)|" + StrPart + "|" + NumPart + "|" + WordPart;
+    private const string PythonPattern = "(?<c>#.*$)|" + StrPart + "|" + NumPart + "|" + WordPart;
+    private const string GenericPattern = "(?<c>//.*$|#.*$)|" + StrPart + "|" + NumPart + "|" + WordPart;
+    private const string HashPattern = "(?<c>#.*$)|" + StrPart;
+    private const string JsonPattern = StrPart + "|" + NumPart + "|" + WordPart;
 
-    private static readonly Regex CLikeRx = Build("//.*$", true, true);
-    private static readonly Regex PythonRx = Build("#.*$", true, true);
-    private static readonly Regex GenericRx = Build("//.*$|#.*$", true, true);
-    private static readonly Regex HashRx = Build("#.*$", false, false);
-    private static readonly Regex JsonRx = Build(null, true, true);
-    private static readonly Regex NumberOnlyRx = new(NumPart, RegexOptions.CultureInvariant);
-    private static readonly Regex LinkRx = new("""\G\[(?<t>[^\]\n]*)\]\((?<u>[^)\s]*)\)""", RegexOptions.CultureInvariant);
-    private static readonly Regex LinkPartialRx = new("""\G\[[^\]\n]*(?:\](?:\([^)\s]*)?)?$""", RegexOptions.CultureInvariant);
-    private static readonly Regex InlineLinkRx = new("""\[([^\]\n]*)\]\(([^)\s]*)\)""", RegexOptions.CultureInvariant);
-    private static readonly Regex NumberedRx = new("""^(\d{1,3})([.)]) """, RegexOptions.CultureInvariant);
-    private static readonly Regex NumberHoldRx = new("""^\d{1,3}[.)]?$""", RegexOptions.CultureInvariant);
-    private static readonly Regex HRuleRx = new("""^(?:-{3,}|\*{3,}|_{3,})$""", RegexOptions.CultureInvariant);
-    private static readonly Regex TableSepRx = new("""^:?-+:?$""", RegexOptions.CultureInvariant);
+    /// <summary>
+    /// Longest link text (between the brackets) that is still treated as a link. It bounds how long an unclosed "[" can hold back
+    /// the rest of a streamed line; a longer bracket run is written as plain text.
+    /// </summary>
+    internal const int MaxLinkText = 80;
+
+    [GeneratedRegex(CLikePattern, RegexOptions.CultureInvariant)] private static partial Regex CLikeRx();
+    [GeneratedRegex(PythonPattern, RegexOptions.CultureInvariant)] private static partial Regex PythonRx();
+    [GeneratedRegex(GenericPattern, RegexOptions.CultureInvariant)] private static partial Regex GenericRx();
+    [GeneratedRegex(HashPattern, RegexOptions.CultureInvariant)] private static partial Regex HashRx();
+    [GeneratedRegex(JsonPattern, RegexOptions.CultureInvariant)] private static partial Regex JsonRx();
+    [GeneratedRegex("""\G\[(?<t>[^\]\n]{0,80})\]\((?<u>[^)\s]*)\)""", RegexOptions.CultureInvariant)] private static partial Regex LinkRx();
+    // Every proper prefix of a link (and nothing else), so a decision made on a partial line never changes when more text arrives.
+    [GeneratedRegex("""\G\[[^\]\n]{0,80}(?:\](?:\([^)\s]*)?)?$""", RegexOptions.CultureInvariant)] private static partial Regex LinkPartialRx();
+    [GeneratedRegex("""\[([^\]\n]*)\]\(([^)\s]*)\)""", RegexOptions.CultureInvariant)] private static partial Regex InlineLinkRx();
+    [GeneratedRegex("""^(\d{1,3})([.)]) """, RegexOptions.CultureInvariant)] private static partial Regex NumberedRx();
+    [GeneratedRegex("""^\d{1,3}[.)]?$""", RegexOptions.CultureInvariant)] private static partial Regex NumberHoldRx();
+    [GeneratedRegex("""^(?:-{3,}|\*{3,}|_{3,})$""", RegexOptions.CultureInvariant)] private static partial Regex HRuleRx();
+    [GeneratedRegex("""^:?-+:?$""", RegexOptions.CultureInvariant)] private static partial Regex TableSepRx();
+
+    /// <summary>
+    /// Several styled runs written with a single console write. Plain runs are passed through as they are (the terminal wraps them, as
+    /// it did when they arrived one character at a time); parts marked <c>wrap</c> are rendered as a <see cref="Text"/>, exactly as
+    /// when each of them was its own write.
+    /// </summary>
+    private sealed class Batch : IRenderable
+    {
+        private readonly List<(string Text, Style Style, bool Wrap)> _parts = [];
+        private bool _newLine;
+
+        public bool IsEmpty => _parts.Count == 0 && !_newLine;
+
+        public void Add(string text, Style style, bool wrap = false)
+        {
+            if (text.Length > 0) _parts.Add((text, style, wrap));
+        }
+
+        public void NewLine() => _newLine = true;
+
+        public Measurement Measure(RenderOptions options, int maxWidth) => new(0, maxWidth);
+
+        public IEnumerable<Segment> Render(RenderOptions options, int maxWidth)
+        {
+            foreach (var (text, style, wrap) in _parts)
+            {
+                if (!wrap) { yield return new Segment(text, style); continue; }
+                foreach (var seg in ((IRenderable)new Text(text, style)).Render(options, maxWidth)) yield return seg;
+            }
+            if (_newLine)
+                foreach (var seg in ((IRenderable)Text.NewLine).Render(options, maxWidth)) yield return seg;
+        }
+    }
 
     private readonly IAnsiConsole _console;
     private readonly Theme _theme;
@@ -85,6 +120,7 @@ public sealed partial class StreamingRenderer
     private bool _prefixDone;
     private bool _bold, _italic, _code;
     private Style? _base;
+    private Batch? _head;   // list / heading marker of the current line, written together with the first text after it
     private bool _tableLine;
     private readonly List<string> _table = [];
     private Lang _lang = Lang.Unknown;
@@ -98,19 +134,29 @@ public sealed partial class StreamingRenderer
 
     public bool InCodeBlock => _inFence;
 
-    /// <summary>Appends a streamed text delta. Prose is written immediately; code is highlighted line by line.</summary>
+    /// <summary>
+    /// Appends a streamed text delta. Prose is written once per delta (what can already be decided; a trailing "*", a link or a
+    /// code fence that is still arriving is held back); code is highlighted line by line.
+    /// </summary>
     public void Append(string delta)
     {
+        var touched = false;
         foreach (var c in delta)
         {
             if (c == '\r') continue;
-            if (c == '\n') { EndLine(); continue; }
-            if (_table.Count > 0 && _line.Length == 0 && !char.IsWhiteSpace(c) && c != '|') FlushTable();
+            if (c == '\n') { EndLine(); touched = false; continue; }
             _line.Append(c);
-            if (!_decided) Decide();
-            if (_decided && !_fenceLine && !_inFence && !_tableLine) Flush();
+            touched = true;
+            if (_decided) continue;
+            Decide();
+            if (!_decided) continue;
+            if (!_tableLine) FlushTable();      // a table ends with the first line that is not a row, before any of that line is written
+            if (IsProse) BeginProse();
         }
+        if (touched && _decided && IsProse) Flush(final: false);
     }
+
+    private bool IsProse => !_fenceLine && !_inFence && !_tableLine;
 
     /// <summary>Flushes any partial line and ends the message.</summary>
     public void Complete()
@@ -129,82 +175,93 @@ public sealed partial class StreamingRenderer
         if ("```".StartsWith(t, StringComparison.Ordinal)) return; // still ambiguous: hold back
         if (t.Length <= 6 && t.All(ch => ch == '#')) return; // heading marker: wait for next char
         if (t.All(ch => ch == t[0]) && t[0] is '-' or '*' or '_' && t.Length < 80) return; // bullet / emphasis / horizontal rule: wait
-        if (NumberHoldRx.IsMatch(t)) return; // possible numbered list marker
+        if (NumberHoldRx().IsMatch(t)) return; // possible numbered list marker
         _decided = true;
     }
 
-    private void Flush(bool final = false)
+    /// <summary>
+    /// Start of a prose line: recognises the list / heading marker from the text seen when the line was decided (or the whole line when
+    /// it ends undecided) and queues it for the next write.
+    /// </summary>
+    private void BeginProse()
     {
+        _prefixDone = true;
         var text = _line.ToString();
-        var i = _emitted;
-        if (!_prefixDone)
+        var n = text.Length - text.TrimStart().Length;
+        var rest = text[n..];
+        if (rest.Length >= 2 && (rest[0] is '-' or '*') && rest[1] == ' ')
         {
-            _prefixDone = true;
-            var n = text.Length - text.TrimStart().Length;
-            var rest = text[n..];
-            if (rest.Length >= 2 && (rest[0] is '-' or '*') && rest[1] == ' ')
-            {
-                _console.Write(new Text(new string(' ', n) + (_theme.Unicode ? "•" : "-") + " ", _theme.Accent));
-                i = n + 2;
-            }
-            else if (NumberedRx.Match(rest) is { Success: true } nm)
-            {
-                _console.Write(new Text(new string(' ', n) + nm.Groups[1].Value + nm.Groups[2].Value + " ", _theme.Dim));
-                i = n + nm.Length;
-            }
-            else if (rest.StartsWith('#'))
-            {
-                var h = 0;
-                while (h < rest.Length && rest[h] == '#') h++;
-                var bold = new Style(decoration: Decoration.Bold);
-                _base = h switch
-                {
-                    1 => _theme.Accent.Combine(bold),
-                    2 => _theme.Heading.Combine(bold),
-                    _ => _theme.Dim.Combine(bold),
-                };
-                if (h <= 6 && h < rest.Length && rest[h] == ' ') i = n + h + 1;
-            }
-            else if (rest.StartsWith("> ", StringComparison.Ordinal))
-            {
-                _base = _theme.Dim;
-            }
+            (_head ??= new Batch()).Add(new string(' ', n) + (_theme.Unicode ? "•" : "-") + " ", _theme.Accent, wrap: true);
+            _emitted = n + 2;
         }
-        var buf = new StringBuilder();
+        else if (NumberedRx().Match(rest) is { Success: true } nm)
+        {
+            (_head ??= new Batch()).Add(new string(' ', n) + nm.Groups[1].Value + nm.Groups[2].Value + " ", _theme.Dim, wrap: true);
+            _emitted = n + nm.Length;
+        }
+        else if (rest.StartsWith('#'))
+        {
+            var h = 0;
+            while (h < rest.Length && rest[h] == '#') h++;
+            var bold = new Style(decoration: Decoration.Bold);
+            _base = h switch
+            {
+                1 => _theme.Accent.Combine(bold),
+                2 => _theme.Heading.Combine(bold),
+                _ => _theme.Dim.Combine(bold),
+            };
+            if (h <= 6 && h < rest.Length && rest[h] == ' ') _emitted = n + h + 1;
+        }
+        else if (rest.StartsWith("> ", StringComparison.Ordinal))
+        {
+            _base = _theme.Dim;
+        }
+    }
+
+    /// <summary>
+    /// Writes the part of the current prose line that has not been written yet, as one console write. Only the unwritten tail is
+    /// looked at, and every decision depends on that tail alone, so the result does not depend on how the text was cut into deltas.
+    /// </summary>
+    private void Flush(bool final, bool newLine = false)
+    {
+        var batch = _head ?? new Batch();
+        _head = null;
+        var text = _line.ToString(_emitted, _line.Length - _emitted);
+        var i = 0;
+        var run = 0;
         void Emit()
         {
-            if (buf.Length == 0) return;
-            _console.Write(new Text(buf.ToString(), CurrentStyle()));
-            buf.Clear();
+            if (i > run) batch.Add(text[run..i], CurrentStyle());
         }
         while (i < text.Length)
         {
             var ch = text[i];
-            if (ch == '`') { Emit(); _code = !_code; i++; continue; }
+            if (ch == '`') { Emit(); _code = !_code; run = ++i; continue; }
             if (ch == '[' && !_code)
             {
-                if (LinkRx.Match(text, i) is { Success: true } lm)
+                if (LinkRx().Match(text, i) is { Success: true } lm)
                 {
                     Emit();
-                    _console.Write(new Text(lm.Groups["t"].Value, CurrentStyle()));
-                    if (lm.Groups["u"].Length > 0) _console.Write(new Text($" ({lm.Groups["u"].Value})", _theme.Dim));
-                    i += lm.Length;
+                    batch.Add(lm.Groups["t"].Value, CurrentStyle(), wrap: true);
+                    if (lm.Groups["u"].Length > 0) batch.Add($" ({lm.Groups["u"].Value})", _theme.Dim, wrap: true);
+                    run = i += lm.Length;
                     continue;
                 }
-                if (!final && LinkPartialRx.IsMatch(text.AsSpan(i).ToString())) break; // maybe a link still streaming in
+                if (!final && LinkPartialRx().IsMatch(text, i)) break; // maybe a link still streaming in
             }
             if (ch == '*' && !_code)
             {
                 if (i + 1 >= text.Length && !final) break; // could be the start of "**"
-                if (i + 1 < text.Length && text[i + 1] == '*') { Emit(); _bold = !_bold; i += 2; continue; }
+                if (i + 1 < text.Length && text[i + 1] == '*') { Emit(); _bold = !_bold; run = i += 2; continue; }
                 var next = i + 1 < text.Length ? text[i + 1] : ' ';
-                if (_italic || !char.IsWhiteSpace(next)) { Emit(); _italic = !_italic; i++; continue; }
+                if (_italic || !char.IsWhiteSpace(next)) { Emit(); _italic = !_italic; run = ++i; continue; }
             }
-            buf.Append(ch);
             i++;
         }
         Emit();
-        _emitted = i;
+        _emitted += i;
+        if (newLine) batch.NewLine();
+        if (!batch.IsEmpty) _console.Write(batch);
     }
 
     private Style CurrentStyle()
@@ -216,18 +273,20 @@ public sealed partial class StreamingRenderer
 
     private void EndLine()
     {
-        var text = _line.ToString();
-        if (!_decided && text.Length > 0) _decided = true;
         if (_tableLine)
         {
-            _table.Add(text);
+            _table.Add(_line.ToString());
             ResetLine();
             return;
         }
         FlushTable();
         if (_fenceLine)
         {
-            _console.Write(new Text(text, _theme.Dim));
+            var text = _line.ToString();
+            var batch = new Batch();
+            batch.Add(text, _theme.Dim, wrap: true);
+            batch.NewLine();
+            _console.Write(batch);
             if (!_inFence)
             {
                 var tag = text.Trim().TrimStart('`').Trim();
@@ -239,17 +298,18 @@ public sealed partial class StreamingRenderer
         }
         else if (_inFence)
         {
-            WriteHighlighted(text);
+            WriteHighlighted(_line.ToString());
         }
-        else if (!_prefixDone && HRuleRx.IsMatch(text.Trim()))
+        else if (!_prefixDone && HRuleRx().IsMatch(_line.ToString().Trim()))
         {
             WriteRule();
+            _console.WriteLine();
         }
         else
         {
-            Flush(final: true);
+            if (!_prefixDone) BeginProse();
+            Flush(final: true, newLine: true);
         }
-        _console.WriteLine();
         ResetLine();
     }
 
@@ -258,6 +318,7 @@ public sealed partial class StreamingRenderer
         _line.Clear();
         _emitted = 0;
         _prefixDone = false;
+        _head = null;
         _bold = _italic = _code = false;
         _base = null;
         _decided = false;
@@ -279,7 +340,7 @@ public sealed partial class StreamingRenderer
     }
 
     private static string StripInline(string cell) =>
-        InlineLinkRx.Replace(cell.Replace("**", "").Replace("`", ""), m => m.Groups[2].Length > 0 ? $"{m.Groups[1].Value} ({m.Groups[2].Value})" : m.Groups[1].Value);
+        InlineLinkRx().Replace(cell.Replace("**", "").Replace("`", ""), m => m.Groups[2].Length > 0 ? $"{m.Groups[1].Value} ({m.Groups[2].Value})" : m.Groups[1].Value);
 
     private void FlushTable()
     {
@@ -287,7 +348,7 @@ public sealed partial class StreamingRenderer
         var raw = _table.ToList();
         _table.Clear();
         var rows = raw.Select(SplitRow).ToList();
-        var isSep = rows.Select(r => r.Length > 0 && r.All(c => TableSepRx.IsMatch(c))).ToArray();
+        var isSep = rows.Select(r => r.Length > 0 && r.All(c => TableSepRx().IsMatch(c))).ToArray();
         var cols = rows.Max(r => r.Length);
         var cells = rows.Select(r => Enumerable.Range(0, cols).Select(i => i < r.Length ? StripInline(r[i]) : "").ToArray()).ToList();
         var widths = new int[cols];
@@ -329,14 +390,23 @@ public sealed partial class StreamingRenderer
 
     private static bool LooksLikeCode(string line) => line.IndexOfAny([';', '{', '}', '(', ')', '=', '<', '>']) >= 0 || line.Contains("//", StringComparison.Ordinal);
 
+    /// <summary>One line of a code block, tokens and line end in a single console write.</summary>
     private void WriteHighlighted(string code)
+    {
+        var batch = new Batch();
+        Highlight(code, batch);
+        batch.NewLine();
+        _console.Write(batch);
+    }
+
+    private void Highlight(string code, Batch batch)
     {
         var lang = _lang;
         if (lang == Lang.Unknown) lang = !_langEmpty || LooksLikeCode(code) ? Lang.Generic : Lang.Plain;
         switch (lang)
         {
             case Lang.Plain:
-                _console.Write(new Text(code, _theme.Code));
+                batch.Add(code, _theme.Code, wrap: true);
                 return;
             case Lang.Diff:
                 var t = code;
@@ -344,29 +414,29 @@ public sealed partial class StreamingRenderer
                     : t.StartsWith('+') ? _theme.Added
                     : t.StartsWith('-') ? _theme.Removed
                     : _theme.Code;
-                _console.Write(new Text(code, style));
+                batch.Add(code, style, wrap: true);
                 return;
         }
         var (rx, kw) = lang switch
         {
-            Lang.CLike => (CLikeRx, CLikeKeywords),
-            Lang.Python => (PythonRx, PythonKeywords),
-            Lang.Json => (JsonRx, JsonKeywords),
-            Lang.Hash => (HashRx, (HashSet<string>?)null),
-            _ => (GenericRx, GenericKeywords),
+            Lang.CLike => (CLikeRx(), CLikeKeywords),
+            Lang.Python => (PythonRx(), PythonKeywords),
+            Lang.Json => (JsonRx(), JsonKeywords),
+            Lang.Hash => (HashRx(), (HashSet<string>?)null),
+            _ => (GenericRx(), GenericKeywords),
         };
         var pos = 0;
         foreach (Match m in rx.Matches(code))
         {
-            if (m.Index > pos) _console.Write(new Text(code[pos..m.Index], _theme.Code));
+            if (m.Index > pos) batch.Add(code[pos..m.Index], _theme.Code, wrap: true);
             var st = m.Groups["c"].Success ? _theme.Comment
                 : m.Groups["s"].Success ? _theme.StringLiteral
                 : m.Groups["n"].Success ? _theme.Number
                 : kw is not null && kw.Contains(m.Value) ? _theme.Keyword : _theme.Code;
-            _console.Write(new Text(m.Value, st));
+            batch.Add(m.Value, st, wrap: true);
             pos = m.Index + m.Length;
         }
-        if (pos < code.Length) _console.Write(new Text(code[pos..], _theme.Code));
+        if (pos < code.Length) batch.Add(code[pos..], _theme.Code, wrap: true);
     }
 
     // ---- tool status ----

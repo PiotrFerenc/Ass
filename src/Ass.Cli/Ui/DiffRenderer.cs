@@ -12,6 +12,9 @@ public sealed partial class DiffRenderer
     /// <summary>Shared width of the approval banner and the tinted diff lines, so their edges line up.</summary>
     public static int ContentWidth(IAnsiConsole console) => Math.Clamp(console.Profile.Width - 1, 20, 110);
 
+    /// <summary>The characters string.ReplaceLineEndings and span.EnumerateLines treat as line ends.</summary>
+    internal const string LineEndings = "\r\n\f\u0085\u2028\u2029";
+
     private readonly IAnsiConsole _console;
     private readonly Theme _theme;
 
@@ -25,22 +28,26 @@ public sealed partial class DiffRenderer
     /// behind a hint; pass <c>null</c> to expand fully. Returns the number of hidden lines.</summary>
     public int Render(string diff, int? maxLines = DefaultMaxLines)
     {
-        var lines = diff.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
+        // Only the lines that are shown become strings; the collapsed rest of a large diff is just counted.
+        var text = diff.AsSpan().TrimEnd(LineEndings);
         var oldNo = 0;
         var newNo = 0;
         var shown = 0;
-        foreach (var line in lines)
+        var lines = text.EnumerateLines();
+        while (lines.MoveNext())
         {
             if (maxLines is { } max && shown >= max)
             {
-                var hidden = lines.Length - shown;
+                var hidden = 1;
+                while (lines.MoveNext()) hidden++;
                 _console.Write(new Text($"{_theme.Ellipsis} {hidden} more lines (expand to see the full diff)", _theme.Dim));
                 _console.WriteLine();
                 return hidden;
             }
             shown++;
+            var line = lines.Current.ToString();
 
-            var h = HunkRegex().Match(line);
+            var h = line.StartsWith("@@", StringComparison.Ordinal) ? HunkRegex().Match(line) : Match.Empty;
             if (h.Success)
             {
                 oldNo = int.Parse(h.Groups[1].Value, CultureInfo.InvariantCulture);

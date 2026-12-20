@@ -6,11 +6,42 @@ namespace Ass.Cli.Ui;
 public interface IKeySource
 {
     ConsoleKeyInfo ReadKey();
+
+    /// <summary>Reads a key, giving up with <see cref="OperationCanceledException"/> when the token is cancelled (sources that cannot be interrupted ignore it).</summary>
+    ConsoleKeyInfo ReadKey(CancellationToken ct) => ReadKey();
 }
 
 public sealed class ConsoleKeySource : IKeySource
 {
     public ConsoleKeyInfo ReadKey() => Console.ReadKey(intercept: true);
+}
+
+/// <summary>
+/// Makes a blocking key read cancellable without ever having two reads in flight. The blocking read runs on a worker; a caller that
+/// is cancelled stops waiting, and the read it left behind is handed to the next caller, which therefore receives the next key.
+/// (A blocked <see cref="Console.ReadKey()"/> cannot be interrupted, so the alternative is a second reader competing for the keys.)
+/// </summary>
+public sealed class HandoffKeySource : IKeySource
+{
+    private readonly Func<ConsoleKeyInfo> _read;
+    private readonly object _lock = new();
+    private Task<ConsoleKeyInfo>? _pending;
+
+    public HandoffKeySource(Func<ConsoleKeyInfo>? read = null) => _read = read ?? (() => Console.ReadKey(intercept: true));
+
+    /// <summary>True while a read left behind by a cancelled caller is still waiting for a key.</summary>
+    public bool HasPendingRead { get { lock (_lock) return _pending is { IsCompleted: false }; } }
+
+    public ConsoleKeyInfo ReadKey() => ReadKey(CancellationToken.None);
+
+    public ConsoleKeyInfo ReadKey(CancellationToken ct)
+    {
+        Task<ConsoleKeyInfo> read;
+        lock (_lock) read = _pending ??= Task.Run(_read);
+        if (!read.IsCompleted) Task.WaitAny([read], ct);   // throws when cancelled; the read stays in flight for the next caller
+        lock (_lock) if (ReferenceEquals(_pending, read)) _pending = null;
+        return read.GetAwaiter().GetResult();
+    }
 }
 
 public sealed class InputHistory
@@ -46,16 +77,24 @@ public sealed class InputHistory
 /// <summary>One Tab-completion candidate: the full replacement line plus a short description shown in the menu.</summary>
 public sealed record CompletionItem(string Value, string Hint = "");
 
-/// <summary>Minimal line editor: cursor movement, history (up/down), multi-line via trailing backslash or Shift+Enter.</summary>
+/// <summary>
+/// Minimal line editor: cursor movement, history (up/down), multi-line via trailing backslash or Shift+Enter.
+/// A character typed at the end of the line is written on its own; every other change redraws the line with one write. With a known
+/// terminal width the editor follows the line over as many rows as it wraps to (one cell per character is assumed, so double-width
+/// characters are only placed right while the line fits in one row).
+/// </summary>
 public sealed class LineEditor
 {
     private readonly IKeySource _keys;
     private readonly TextWriter _out;
+    private readonly Func<int>? _width;
 
-    public LineEditor(IKeySource keys, TextWriter output, InputHistory? history = null)
+    /// <param name="width">Current terminal width in columns; null or a value below 2 means unknown (the line is treated as one row).</param>
+    public LineEditor(IKeySource keys, TextWriter output, InputHistory? history = null, Func<int>? width = null)
     {
         _keys = keys;
         _out = output;
+        _width = width;
         History = history ?? new InputHistory();
     }
 
@@ -65,20 +104,26 @@ public sealed class LineEditor
     /// <summary>Invoked on Shift+Tab (also the raw ESC [ Z sequence). The typed text is left untouched.</summary>
     public Action? OnToggleMode { get; set; }
 
-    /// <summary>Tab completion: given the current text, returns the full candidate lines (empty when nothing applies).</summary>
+    /// <summary>
+    /// Tab completion: given the current text, returns the full candidate lines (empty when nothing applies). Asked only for text
+    /// that starts with "/", and only when the text has changed.
+    /// </summary>
     public Func<string, IReadOnlyList<CompletionItem>>? Completer { get; set; }
 
     /// <summary>Most candidates shown at once in the menu below the line.</summary>
     public int MaxMenuItems { get; set; } = 8;
 
-    /// <summary>Reads one (possibly multi-line) entry. Returns null on Ctrl+D at an empty line (EOF).</summary>
-    public string? ReadLine(string prompt)
+    /// <summary>
+    /// Reads one (possibly multi-line) entry. Returns null on Ctrl+D at an empty line (EOF). Throws
+    /// <see cref="OperationCanceledException"/> when the token is cancelled while waiting for a key.
+    /// </summary>
+    public string? ReadLine(string prompt, CancellationToken ct = default)
     {
         var result = new StringBuilder();
         var currentPrompt = prompt;
         while (true)
         {
-            var (text, newline) = ReadSingle(currentPrompt);
+            var (text, newline) = ReadSingle(currentPrompt, ct);
             if (text is null) return result.Length == 0 ? null : result.ToString();
             if (newline)
             {
@@ -99,60 +144,106 @@ public sealed class LineEditor
         }
     }
 
-    private (string? Text, bool Newline) ReadSingle(string prompt)
+    private int Width()
+    {
+        var w = _width?.Invoke() ?? 0;
+        return w > 1 ? w : int.MaxValue;
+    }
+
+    /// <summary>Number of terminal cells the prompt takes: its characters without ANSI control sequences.</summary>
+    internal static int VisibleLength(string text)
+    {
+        var n = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\x1b' && i + 1 < text.Length && text[i + 1] == '[')
+            {
+                i += 2;
+                while (i < text.Length && (text[i] < '@' || text[i] > '~')) i++;
+                continue;
+            }
+            n++;
+        }
+        return n;
+    }
+
+    private (string? Text, bool Newline) ReadSingle(string prompt, CancellationToken ct)
     {
         var buf = new StringBuilder();
         var pos = 0;
         var histIndex = History.Items.Count;
         var draft = "";
-        var drawn = 0;
+        var promptCells = VisibleLength(prompt);
+        var drawn = 0;          // characters of the buffer that are on screen
+        var row = 0;            // terminal row of the cursor, counted from the row the prompt starts on
+        var changed = false;    // the text changed since the completer was last asked
+        IReadOnlyList<CompletionItem> candidates = [];
         IReadOnlyList<CompletionItem> items = [];
         var sel = -1;
-        var menuText = "";
         var menuLines = 0;
         var menuOff = false;
         _out.Write(prompt);
         _out.Flush();
 
+        bool MayComplete() => !menuOff && Completer is not null && buf.Length > 0 && buf[0] == '/';
+
+        // The line, the menu below it and the cursor position, composed into a single write.
         void Redraw()
         {
+            var w = Width();
+            var sb = new StringBuilder();
+            if (row > 0) sb.Append($"\x1b[{row}A");
             var pad = Math.Max(0, drawn - buf.Length);
-            _out.Write('\r');
-            _out.Write(prompt);
-            _out.Write(buf.ToString());
-            _out.Write(new string(' ', pad));
-            DrawMenu();
-            _out.Write('\r');
-            _out.Write(prompt);
-            _out.Write(buf.ToString(0, pos));
-            _out.Flush();
+            sb.Append('\r').Append(prompt).Append(buf).Append(' ', pad);
+            var end = promptCells + buf.Length + pad;
+            // A row filled to its last column leaves the cursor on that column until the next character; one more space makes the
+            // terminal wrap now, so the cursor really is where the row arithmetic says.
+            if (end > 0 && end % w == 0) sb.Append(" \r");
+            var endRow = end / w;
+            DrawMenu(sb, w);
+            var cur = promptCells + pos;
+            if (pad > 0 || pos < buf.Length || menuLines > 0)
+            {
+                // the cursor is not where it belongs: go back to the prompt and write up to the cursor again
+                if (endRow > 0) sb.Append($"\x1b[{endRow}A");
+                sb.Append('\r').Append(prompt).Append(buf, 0, pos);
+                if (cur > 0 && cur % w == 0) sb.Append("\r\x1b[1B");
+            }
+            row = cur / w;
             drawn = buf.Length;
+            _out.Write(sb.ToString());
+            _out.Flush();
         }
 
-        void DrawMenu()
+        void DrawMenu(StringBuilder sb, int w)
         {
-            var text = buf.ToString();
-            if (text != menuText) { sel = -1; menuText = text; }
-            items = !menuOff && Completer is not null && pos == buf.Length && text.Length > 0 ? Completer(text) : [];
+            if (changed)
+            {
+                changed = false;
+                sel = -1;
+                candidates = Completer is not null && buf.Length > 0 && buf[0] == '/' ? Completer(buf.ToString()) : [];
+            }
+            items = !menuOff && pos == buf.Length ? candidates : [];
             if (sel >= items.Count) sel = -1;
-            if (menuLines > 0 || items.Count > 0) _out.Write("\x1b[J");
+            if (menuLines > 0 || items.Count > 0) sb.Append("\x1b[J");
             var start = sel >= MaxMenuItems ? sel - MaxMenuItems + 1 : 0;
             var shown = items.Skip(start).Take(MaxMenuItems).ToList();
             var width = shown.Count == 0 ? 0 : shown.Max(i => i.Value.TrimEnd().Length);
             for (var n = 0; n < shown.Count; n++)
             {
                 var line = $"  {shown[n].Value.TrimEnd().PadRight(width)}  {shown[n].Hint}";
-                _out.Write("\n\r");
-                _out.Write(start + n == sel ? $"\x1b[7m{line}\x1b[0m" : $"\x1b[2m{line}\x1b[0m");
+                if (line.Length >= w) line = line[..(w - 1)];   // a wrapped menu line would break the way back up
+                sb.Append("\n\r");
+                sb.Append(start + n == sel ? $"\x1b[7m{line}\x1b[0m" : $"\x1b[2m{line}\x1b[0m");
             }
-            if (shown.Count > 0) _out.Write($"\x1b[{shown.Count}A");
+            if (shown.Count > 0) sb.Append($"\x1b[{shown.Count}A");
             menuLines = shown.Count;
         }
 
         ConsoleKeyInfo? replay = null;
         while (true)
         {
-            var k = replay ?? _keys.ReadKey();
+            var k = replay ?? _keys.ReadKey(ct);
             replay = null;
             if (k.Key == ConsoleKey.Tab && !k.Modifiers.HasFlag(ConsoleModifiers.Shift) && items.Count > 0)
             {
@@ -170,10 +261,10 @@ public sealed class LineEditor
             if (k.Key == ConsoleKey.Escape)
             {
                 // Some terminals deliver Shift+Tab as the raw back-tab sequence ESC [ Z.
-                var next = _keys.ReadKey();
+                var next = _keys.ReadKey(ct);
                 if (next.KeyChar != '[') { replay = next; continue; }
                 char last;
-                do last = _keys.ReadKey().KeyChar; while (last is not '\0' && (last < '@' || last > '~'));
+                do last = _keys.ReadKey(ct).KeyChar; while (last is not '\0' && (last < '@' || last > '~'));
                 if (last == 'Z') ToggleMode();
                 continue;
             }
@@ -183,15 +274,16 @@ public sealed class LineEditor
                     Set(items[sel].Value);
                     continue;
                 case ConsoleKey.Enter:
-                    if (menuLines > 0) { menuOff = true; pos = buf.Length; Redraw(); }
+                    // leave the cursor after the last character (the line may span several rows) and take the menu away
+                    if (menuLines > 0 || pos != buf.Length) { menuOff = true; pos = buf.Length; Redraw(); }
                     _out.Write('\n');
                     _out.Flush();
                     return (buf.ToString(), k.Modifiers.HasFlag(ConsoleModifiers.Shift));
                 case ConsoleKey.Backspace:
-                    if (pos > 0) { buf.Remove(--pos, 1); Redraw(); }
+                    if (pos > 0) { buf.Remove(--pos, 1); changed = true; Redraw(); }
                     continue;
                 case ConsoleKey.Delete:
-                    if (pos < buf.Length) { buf.Remove(pos, 1); Redraw(); }
+                    if (pos < buf.Length) { buf.Remove(pos, 1); changed = true; Redraw(); }
                     continue;
                 case ConsoleKey.LeftArrow: if (pos > 0) { pos--; Redraw(); } continue;
                 case ConsoleKey.RightArrow: if (pos < buf.Length) { pos++; Redraw(); } continue;
@@ -220,13 +312,27 @@ public sealed class LineEditor
                     if (buf.Length == 0) { _out.Write('\n'); return (null, false); }
                     continue;
                 case ConsoleKey.U when k.Modifiers.HasFlag(ConsoleModifiers.Control):
-                    buf.Clear(); pos = 0; Redraw(); continue;
+                    buf.Clear(); pos = 0; changed = true; Redraw(); continue;
             }
             if (!char.IsControl(k.KeyChar))
             {
                 buf.Insert(pos++, k.KeyChar);
-                Redraw();
+                changed = true;
+                if (pos == buf.Length && menuLines == 0 && !MayComplete()) AppendTyped(k.KeyChar);
+                else Redraw();
             }
+        }
+
+        // Fast path for typing and pasting: a character added at the end, with no menu on screen or about to appear, needs no redraw.
+        void AppendTyped(char c)
+        {
+            var end = promptCells + buf.Length;
+            var w = Width();
+            if (end % w == 0) _out.Write(c + " \r");   // complete the wrap, as in Redraw
+            else _out.Write(c);
+            _out.Flush();
+            row = end / w;
+            drawn = buf.Length;
         }
 
         void ToggleMode()
@@ -240,6 +346,7 @@ public sealed class LineEditor
             buf.Clear();
             buf.Append(s.Replace("\n", " "));
             pos = buf.Length;
+            changed = true;
             Redraw();
         }
     }

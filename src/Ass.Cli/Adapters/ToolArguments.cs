@@ -12,11 +12,20 @@ internal static class ToolArguments
         foreach (var (k, v) in args)
         {
             if (sb.Length > 0) sb.Append(", ");
-            var text = (v?.ToString() ?? "null").ReplaceLineEndings(" ");
-            if (text.Length > maxValue) text = text[..(maxValue - 1)] + "…";
-            sb.Append(k).Append('=').Append(text);
+            sb.Append(k).Append('=').Append(Shorten(v?.ToString() ?? "null", maxValue));
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The value on one line, cut to <paramref name="max"/> characters. Only the start of a long value is normalised: a line ending
+    /// shrinks to one space from at most two characters, so twice the limit is always enough to fill it.
+    /// </summary>
+    internal static string Shorten(string value, int max)
+    {
+        var head = value.Length > 2 * max + 2 ? value[..(2 * max + 2)] : value;
+        var text = head.ReplaceLineEndings(" ");
+        return text.Length > max ? text[..(max - 1)] + "…" : text;
     }
 
     public static string? GetString(IReadOnlyDictionary<string, object?>? args, string key)

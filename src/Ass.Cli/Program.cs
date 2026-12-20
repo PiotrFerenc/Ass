@@ -2,6 +2,7 @@ using Ass.Cli.Adapters;
 using Ass.Cli.Hosting;
 using Ass.Cli.Startup;
 using Ass.Cli.Ui;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -34,9 +35,7 @@ internal static class CliProgram
         var paths = AppPaths.Resolve(root);
         var secrets = new SecretRegistry();
 
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = root, DisableDefaults = false });
-        var dev = builder.Environment.IsDevelopment();
-        builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions { ValidateOnBuild = dev, ValidateScopes = dev }));
+        var builder = CreateHostBuilder();
 
         // Logs go to a file only (never the console, which is the TUI) and are scrubbed of secrets.
         builder.Logging.ClearProviders();
@@ -82,7 +81,7 @@ internal static class CliProgram
             if (!startup.ShouldRun) return startup.ExitCode;
 
             var session = sp.GetRequiredService<SessionHost>();
-            var init = await session.InitializeAsync(cancellation.ExitToken);
+            var init = await session.InitializeAsync(cancellation.ExitToken, startup.Settings);
             if (init.IsFailure)
             {
                 console.Write(new Text($"Cannot start the agent: {init.Error!.Message}", theme.Error));
@@ -109,6 +108,28 @@ internal static class CliProgram
             await host.StopAsync();   // disposes the workspace and flushes logs when the container is disposed
         }
         return exit;
+    }
+
+    /// <summary>
+    /// The host without the default configuration sources. The defaults would load appsettings.json from the content root, which
+    /// here would be the user's project rather than Ass, and watch it for changes (on Linux a recursive watch over the whole workspace).
+    /// Ass reads its own settings through ISettingsProvider; the host configuration only carries environment variables (the OTLP
+    /// exporter reads its OTEL_* settings from it). The environment name still comes from DOTNET_ENVIRONMENT.
+    /// </summary>
+    internal static HostApplicationBuilder CreateHostBuilder(Func<string, string?>? env = null)
+    {
+        env ??= Environment.GetEnvironmentVariable;
+        var environment = env("DOTNET_ENVIRONMENT");
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            DisableDefaults = true,
+            ContentRootPath = AppContext.BaseDirectory,
+            EnvironmentName = string.IsNullOrWhiteSpace(environment) ? Environments.Production : environment,
+        });
+        builder.Configuration.AddEnvironmentVariables();
+        var dev = builder.Environment.IsDevelopment();
+        builder.ConfigureContainer(new DefaultServiceProviderFactory(new ServiceProviderOptions { ValidateOnBuild = dev, ValidateScopes = dev }));
+        return builder;
     }
 }
 

@@ -99,7 +99,7 @@ public sealed class ApprovalPrompt : IApprovalPresenter
         if (string.IsNullOrEmpty(diff)) return (0, 0);
         var added = 0;
         var removed = 0;
-        foreach (var line in diff.ReplaceLineEndings("\n").Split('\n'))
+        foreach (var line in diff.AsSpan().EnumerateLines())
         {
             if (line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal)) continue;
             if (line.StartsWith('+')) added++;
