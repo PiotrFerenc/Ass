@@ -1,0 +1,65 @@
+namespace Ass.Evals;
+
+public sealed record EvalOptions
+{
+    public IReadOnlyList<string> Tasks { get; init; } = [];
+    public string? Tag { get; init; }
+    public int Repeat { get; init; } = 1;
+    public bool WithLessons { get; init; } = true;
+    public string? Model { get; init; }
+    public string? TasksDirectory { get; init; }
+    public string? OutputDirectory { get; init; }
+    public string? LessonsDirectory { get; init; }
+    public int TimeoutMinutes { get; init; } = 15;
+    public bool KeepWorkspaces { get; init; }
+    public bool List { get; init; }
+    public bool Help { get; init; }
+
+    public static EvalOptions Parse(IReadOnlyList<string> args)
+    {
+        var o = new EvalOptions();
+        for (var i = 0; i < args.Count; i++)
+        {
+            string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
+            switch (args[i])
+            {
+                case "--tasks": o = o with { Tasks = Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) }; break;
+                case "--tag": o = o with { Tag = Value() }; break;
+                case "--repeat":
+                    if (!int.TryParse(Value(), out var n) || n < 1) throw new ArgumentException("--repeat needs an integer >= 1.");
+                    o = o with { Repeat = n }; break;
+                case "--timeout":
+                    if (!int.TryParse(Value(), out var t) || t < 1) throw new ArgumentException("--timeout needs minutes >= 1.");
+                    o = o with { TimeoutMinutes = t }; break;
+                case "--with-lessons": o = o with { WithLessons = true }; break;
+                case "--without-lessons": o = o with { WithLessons = false }; break;
+                case "--model": o = o with { Model = Value() }; break;
+                case "--tasks-dir": o = o with { TasksDirectory = Value() }; break;
+                case "--out": o = o with { OutputDirectory = Value() }; break;
+                case "--lessons-dir": o = o with { LessonsDirectory = Value() }; break;
+                case "--keep-workspaces": o = o with { KeepWorkspaces = true }; break;
+                case "--list": o = o with { List = true }; break;
+                case "-h" or "--help": o = o with { Help = true }; break;
+                default: throw new ArgumentException($"Unknown argument '{args[i]}'.");
+            }
+        }
+        return o;
+    }
+
+    public const string Usage = """
+        Usage: dotnet run --project evals/Ass.Evals -- [options]
+          --tasks a,b            run only these tasks (default: all)
+          --tag <tag>            run only tasks with this tag
+          --repeat N             runs per task (default 1)
+          --with-lessons         keep .ass/lessons visible to the agent (default)
+          --without-lessons      move .ass/lessons away for the run
+          --model <id>           override the model (sets ASS_Ass__Model)
+          --timeout <minutes>    wall-clock limit per run (default 15)
+          --tasks-dir <dir>      tasks directory (default: evals/tasks found upwards from cwd)
+          --out <dir>            results directory (default: evals/results)
+          --lessons-dir <dir>    lessons directory (default: .ass/lessons found upwards from cwd)
+          --keep-workspaces      do not delete the temp workspaces
+          --list                 list tasks and exit
+        Requires ASS_API_KEY (or OPENAI_API_KEY) for a real run.
+        """;
+}
