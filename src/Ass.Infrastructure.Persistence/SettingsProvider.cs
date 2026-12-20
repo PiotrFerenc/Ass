@@ -12,7 +12,8 @@ namespace Ass.Infrastructure.Persistence;
 /// Settings from Microsoft.Extensions.Configuration, section "Ass". Priority (low to high): the single appsettings.json beside the
 /// program, environment variables (ASS_ prefix, "__" = section separator), plus the ASS_API_KEY / OPENAI_API_KEY shortcuts.
 /// Runtime writes (/model, declined git init, trusted skill sets) go to that same appsettings.json; never ApiKey or Headers.
-/// Every LoadAsync re-reads the file, so changes are visible immediately; if the file is read-only they live in memory for the process.
+/// Changes are visible immediately: every LoadAsync checks the file's modification time and size (and the ASS_ environment variables) and
+/// re-reads only when something changed; if the file is read-only, changes live in memory for the process.
 /// </summary>
 internal sealed class SettingsProvider : ISettingsProvider
 {
@@ -36,18 +37,29 @@ internal sealed class SettingsProvider : ISettingsProvider
         _file = new JsonSettingsFile(options.ResolveAppSettingsFile(), logger, options.WriteWarning);
     }
 
-    private async Task<IConfigurationSection> BuildSectionAsync(CancellationToken ct)
+    /// <summary>Everything derived from one read of the file and the environment. Immutable; replaced as a whole.</summary>
+    private sealed record Loaded(JsonSettingsFile.Stamp Stamp, string EnvironmentKey, DateTime ReadAtUtc, AssSettings Settings, List<string> Trusted);
+
+    private Loaded? _loaded;
+
+    /// <summary>
+    /// The parsed settings, re-read only when the file's stamp (existence, modification time, size, own writes) or the ASS_ environment
+    /// changed since the last read. A file modified within the last moments is always re-read (see <see cref="JsonSettingsFile.Stamp.IsTooFreshToTrust"/>).
+    /// </summary>
+    private async Task<Loaded> GetAsync(CancellationToken ct)
     {
+        var stamp = _file.GetStamp();   // before the read: a change that lands in between gives a newer stamp next time
+        var environmentKey = EnvironmentKey();
+        var cached = _loaded;
+        if (cached is not null && cached.Stamp == stamp && cached.EnvironmentKey == environmentKey && !stamp.IsTooFreshToTrust(cached.ReadAtUtc))
+            return cached;
+
+        var readAt = DateTime.UtcNow;
         var doc = await _file.ReadAsync(ct).ConfigureAwait(false);
         var builder = new ConfigurationBuilder();
         AddJson(builder, doc);
         AddEnvironment(builder);
-        return builder.Build().GetSection(SectionName);
-    }
-
-    public async Task<AssSettings> LoadAsync(CancellationToken ct)
-    {
-        var section = await BuildSectionAsync(ct).ConfigureAwait(false);
+        var section = builder.Build().GetSection(SectionName);
 
         AssSettings settings;
         try { settings = section.Get<AssSettings>() ?? new AssSettings(); }
@@ -63,14 +75,41 @@ internal sealed class SettingsProvider : ISettingsProvider
         settings = settings with
         {
             OfferGitInit = !declined.Any(d => !string.IsNullOrWhiteSpace(d) && SamePath(CanonicalRoot(d), current)),
-            TrustedSkillSets = trusted,
+            TrustedSkillSets = trusted.AsReadOnly(),
         };
+        return _loaded = new Loaded(stamp, environmentKey, readAt, settings, trusted);
+    }
 
-        // Key shortcut variables win over files.
+    public async Task<AssSettings> LoadAsync(CancellationToken ct)
+    {
+        var loaded = await GetAsync(ct).ConfigureAwait(false);
+        // The cached instance is shared, so the one mutable member is handed out as a copy.
+        var settings = loaded.Settings with { Headers = new Dictionary<string, string>(loaded.Settings.Headers, loaded.Settings.Headers.Comparer) };
+
+        // Key shortcut variables win over files. Read every time: cheap, and they are not part of the cached state.
         var key = _options.ReadEnv("ASS_API_KEY");
         if (string.IsNullOrWhiteSpace(key)) key = _options.ReadEnv("OPENAI_API_KEY");
         if (!string.IsNullOrWhiteSpace(key)) settings = settings with { ApiKey = key };
         return settings;
+    }
+
+    /// <summary>The ASS_ variables that feed the configuration, as one comparable string (they can change while the process runs).</summary>
+    private string EnvironmentKey()
+    {
+        var pairs = new List<string>();
+        if (_options.Environment is { } fake)
+        {
+            foreach (var (k, v) in fake)
+                if (k.StartsWith(PersistenceOptions.EnvironmentPrefix, StringComparison.OrdinalIgnoreCase)) pairs.Add(k + "=" + v);
+        }
+        else
+        {
+            foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables())
+                if (e.Key is string k && k.StartsWith(PersistenceOptions.EnvironmentPrefix, StringComparison.OrdinalIgnoreCase)) pairs.Add(k + "=" + e.Value);
+        }
+        if (pairs.Count == 0) return "";
+        pairs.Sort(StringComparer.Ordinal);
+        return string.Join('\0', pairs);
     }
 
     private void AddEnvironment(ConfigurationBuilder builder)
@@ -129,7 +168,7 @@ internal sealed class SettingsProvider : ISettingsProvider
         }, ct);
 
     internal async Task<bool> IsTrustedAsync(string key, CancellationToken ct) =>
-        ReadTrusted(await BuildSectionAsync(ct).ConfigureAwait(false)).Contains(key);
+        (await GetAsync(ct).ConfigureAwait(false)).Trusted.Contains(key);
 
     // ---- helpers ----
 

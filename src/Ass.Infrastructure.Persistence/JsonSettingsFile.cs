@@ -17,8 +17,31 @@ internal sealed class JsonSettingsFile(string path, ILogger logger, Action<strin
 
     private JsonObject? _memory; // set only while the file is not writable
     private bool _warned;
+    private int _version;        // bumped by every update made through this instance
 
     public string Path => path;
+
+    /// <summary>What the file looked like at one moment: enough to tell, without reading it, whether a later read could give something else.</summary>
+    internal readonly record struct Stamp(bool Exists, long ModifiedTicks, long Length, int Version)
+    {
+        /// <summary>
+        /// True when the file was modified so close to <paramref name="readAtUtc"/> that another write of the same size could carry the
+        /// same timestamp on a file system with coarse timestamps. Such a stamp must not be used to skip a read.
+        /// </summary>
+        public bool IsTooFreshToTrust(DateTime readAtUtc) => Exists && ModifiedTicks >= readAtUtc.Ticks - TimeSpan.FromSeconds(2).Ticks;
+    }
+
+    /// <summary>Current stamp of the file (one stat call, no read). Take it before <see cref="ReadAsync"/>, never after.</summary>
+    public Stamp GetStamp()
+    {
+        var version = Volatile.Read(ref _version);
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? new Stamp(true, info.LastWriteTimeUtc.Ticks, info.Length, version) : new Stamp(false, 0, 0, version);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new Stamp(false, -1, -1, version); }
+    }
 
     /// <summary>Reads the file (or the in-memory document if writes failed). Missing => empty object. Corrupt => null (with warning).</summary>
     public async Task<JsonObject?> ReadAsync(CancellationToken ct)
@@ -57,6 +80,7 @@ internal sealed class JsonSettingsFile(string path, ILogger logger, Action<strin
             var current = await ReadCoreAsync(ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException($"Settings file '{path}' is corrupt; fix or remove it before saving.");
             var updated = mutate(current);
+            Interlocked.Increment(ref _version);
             try
             {
                 await WriteAtomicAsync(updated, ct).ConfigureAwait(false);

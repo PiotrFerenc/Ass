@@ -11,6 +11,7 @@ namespace Ass.Infrastructure.Persistence;
 internal sealed class SharedLessonSource : ISharedLessons
 {
     private readonly string? _dir;
+    private readonly LessonFileCache _files = new(shared: true);
 
     /// <param name="configuredPath">Value of Ass:SharedLessonsPath: absolute, or starting with '~'. Anything else (blank, relative) means "not configured".</param>
     public SharedLessonSource(string? configuredPath)
@@ -32,27 +33,14 @@ internal sealed class SharedLessonSource : ISharedLessons
     public bool IsConfigured => _dir is not null;
     public string? SharedDirectory => _dir;
 
-    public async Task<IReadOnlyList<Lesson>> LoadAllAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<Lesson>> LoadAllAsync(CancellationToken ct) =>
+        (await LoadIndexedAsync(ct).ConfigureAwait(false)).Select(x => x.Lesson).ToList();
+
+    /// <summary>The shared lessons with their scoring index; files are parsed once and re-read only when they change.</summary>
+    internal async Task<IReadOnlyList<IndexedLesson>> LoadIndexedAsync(CancellationToken ct)
     {
         if (_dir is null || !Directory.Exists(_dir)) return [];
-        string[] files;
-        try { files = Directory.GetFiles(_dir, "*.md", SearchOption.TopDirectoryOnly); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
-        var list = new List<Lesson>();
-        foreach (var f in files.Order(StringComparer.Ordinal))
-        {
-            var id = Path.GetFileNameWithoutExtension(f);
-            if (!LessonStore.IsValidId(id) || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(f)), _dir, StringComparison.Ordinal)) continue;
-            try
-            {
-                var info = new FileInfo(f);
-                if (!info.Exists || info.Length > LessonStore.MaxFileBytes || info.LinkTarget is not null) continue;
-                var text = await File.ReadAllTextAsync(f, ct).ConfigureAwait(false);
-                if (LessonStore.Parse(id, text) is { } l) list.Add(l with { Shared = true });
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
-        return list;
+        return await _files.LoadAllAsync(_dir, ct).ConfigureAwait(false);
     }
 
     public Task<bool> ExistsAsync(string id, CancellationToken ct) =>
@@ -70,7 +58,8 @@ internal sealed class SharedLessonSource : ISharedLessons
             if (File.Exists(path) && !overwrite) return Result.Fail("lessons.exists", $"A shared lesson '{lesson.Id}' already exists.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Result.Fail("lessons.write_failed", ex.Message); }
-        return await LessonStore.WriteAsync(_dir, lesson with { Shared = true, Retired = false }, ct, overwrite).ConfigureAwait(false);
+        try { return await LessonStore.WriteAsync(_dir, lesson with { Shared = true, Retired = false }, ct, overwrite).ConfigureAwait(false); }
+        finally { _files.Forget(_dir, lesson.Id); }
     }
 }
 
@@ -88,36 +77,40 @@ internal sealed class CompositeLessonStore(LessonStore local, SharedLessonSource
     public Task<bool> ExistsAsync(string id, CancellationToken ct) => shared.ExistsAsync(id, ct);
     public Task<Result> PublishAsync(Lesson lesson, bool overwrite, CancellationToken ct) => shared.PublishAsync(lesson, overwrite, ct);
 
-    private async Task<IReadOnlyList<Lesson>> VisibleSharedAsync(CancellationToken ct)
+    /// <summary>Shared lessons that no local file (active or retired) shadows. <paramref name="localIds"/> saves a second pass over the local directory when the caller already has it.</summary>
+    private async Task<IReadOnlyList<IndexedLesson>> VisibleSharedAsync(CancellationToken ct, IReadOnlyCollection<string>? localIds = null)
     {
         if (!shared.IsConfigured) return [];
-        var all = await shared.LoadAllAsync(ct).ConfigureAwait(false);
+        var all = await shared.LoadIndexedAsync(ct).ConfigureAwait(false);
         if (all.Count == 0) return [];
-        var ids = await local.LocalIdsAsync(ct).ConfigureAwait(false);
-        return all.Where(l => !ids.Contains(l.Id)).ToList();
+        var ids = localIds is null ? await local.LocalIdsAsync(ct).ConfigureAwait(false) : localIds.ToHashSet(StringComparer.Ordinal);
+        return all.Where(l => !ids.Contains(l.Lesson.Id)).ToList();
     }
 
     public async Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct)
     {
-        var mine = await local.ListAsync(includeRetired, ct).ConfigureAwait(false);
-        var theirs = (await VisibleSharedAsync(ct).ConfigureAwait(false)).Where(l => includeRetired || !l.Retired);
+        var all = (await local.LoadIndexedAsync(ct).ConfigureAwait(false)).Select(x => x.Lesson).ToList();   // the local directory once: the list and the shadowing ids
+        var mine = LessonStore.Listed(all, includeRetired);
+        var theirs = (await VisibleSharedAsync(ct, all.Select(l => l.Id).ToList()).ConfigureAwait(false)).Select(x => x.Lesson).Where(l => includeRetired || !l.Retired);
         return mine.Concat(theirs.OrderByDescending(l => l.Created).ThenBy(l => l.Id, StringComparer.Ordinal)).ToList();
     }
 
     public async Task<Lesson?> GetAsync(string id, CancellationToken ct) =>
         await local.GetAsync(id, ct).ConfigureAwait(false)
-        ?? (await VisibleSharedAsync(ct).ConfigureAwait(false)).FirstOrDefault(l => l.Id == id);
+        ?? (await VisibleSharedAsync(ct).ConfigureAwait(false)).FirstOrDefault(l => l.Lesson.Id == id)?.Lesson;
 
     public async Task<IReadOnlyList<LessonMatch>> SearchAsync(string query, int max, int minScore, CancellationToken ct)
     {
         var terms = LessonStore.QueryTerms(query);
         if (terms.Count == 0 || max <= 0) return [];
-        var mine = await local.SearchAsync(query, 1000, minScore, ct).ConfigureAwait(false);
+        var all = await local.LoadIndexedAsync(ct).ConfigureAwait(false);   // the local directory once: the matches and the shadowing ids
+        var mine = LessonStore.Rank(all, terms, minScore).Take(1000).ToList();
         var theirs = new List<LessonMatch>();
-        foreach (var l in (await VisibleSharedAsync(ct).ConfigureAwait(false)).Where(l => !l.Retired))
+        foreach (var l in await VisibleSharedAsync(ct, all.Select(x => x.Lesson.Id).ToList()).ConfigureAwait(false))
         {
-            var score = LessonStore.Score(l, terms);
-            if (score >= Math.Max(1, minScore)) theirs.Add(new LessonMatch(l, score));
+            if (l.Lesson.Retired) continue;
+            var score = l.Score(terms);
+            if (score >= Math.Max(1, minScore)) theirs.Add(new LessonMatch(l.Lesson, score));
         }
         // Same score: the repository's own lesson first, then the shared one (the order of each group is the local store's order).
         return mine.Select(m => (m, rank: 0)).Concat(theirs.OrderByDescending(m => m.Score).ThenByDescending(m => m.Lesson.Created).ThenBy(m => m.Lesson.Id, StringComparer.Ordinal).Select(m => (m, rank: 1)))
@@ -144,5 +137,5 @@ internal sealed class CompositeLessonStore(LessonStore local, SharedLessonSource
     }
 
     private async Task<Lesson?> GetSharedAsync(string id, CancellationToken ct) =>
-        LessonStore.IsValidId(id) ? (await VisibleSharedAsync(ct).ConfigureAwait(false)).FirstOrDefault(l => l.Id == id) : null;
+        LessonStore.IsValidId(id) ? (await VisibleSharedAsync(ct).ConfigureAwait(false)).FirstOrDefault(l => l.Lesson.Id == id)?.Lesson : null;
 }

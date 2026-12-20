@@ -1,22 +1,23 @@
 namespace Ass.Infrastructure.Git;
 
 /// <summary>
-/// Keeps the agent's own state (session transcripts and file memory under .ass/) out of commits and checkpoints by
-/// listing it in the repository-local .git/info/exclude. Transcripts can contain anything the agent read, secrets included.
-/// .ass/skills stays trackable.
+/// Keeps the agent's own state (session transcripts, file memory and per-machine state such as lesson usage counters under .ass/)
+/// out of commits and checkpoints by listing it in the repository-local .git/info/exclude. Transcripts can contain anything the agent
+/// read, secrets included. .ass/skills and .ass/lessons stay trackable.
 /// </summary>
 internal static class AssStateExclude
 {
     private const string Header = "# ass: agent state (never commit)";
-    private static readonly string[] Lines = ["**/.ass/sessions/", "**/.ass/memory/"];
+    private static readonly string[] Lines = ["**/.ass/sessions/", "**/.ass/memory/", "**/.ass/state/"];
 
     public static async Task EnsureAsync(GitCli git, CancellationToken ct)
     {
         try
         {
-            var p = await git.RunAsync(ct, "rev-parse", "--git-path", "info/exclude");
-            if (!p.Ok) return;
-            var path = Path.GetFullPath(p.Stdout.Trim(), git.WorkingDirectory);
+            // The path is cached by GitCli (no git process after the first call); the small file itself is re-checked every time,
+            // so lines removed by hand come back.
+            var path = await git.InfoExcludePathAsync(ct);
+            if (path is null) return;
             var existing = File.Exists(path) ? File.ReadAllText(path) : "";
             var present = existing.Split('\n').Select(l => l.TrimEnd('\r')).ToHashSet();
             var add = new List<string>();

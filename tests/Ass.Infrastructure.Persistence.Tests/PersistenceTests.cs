@@ -216,6 +216,90 @@ public class SettingsTests
     }
 
     [Fact]
+    public async Task Unchanged_file_is_not_read_again_but_every_change_is_visible_at_once()
+    {
+        using var e = new TestEnv();
+        var old = DateTime.UtcNow.AddHours(-1);
+        e.WriteProgram("{\"Ass\":{\"Model\":\"m1\",\"MaxOutputTokens\":100}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, old);
+        var p = e.Settings();
+        Assert.Equal("m1", (await p.LoadAsync(default)).Model);
+        Assert.Equal("m1", (await p.LoadAsync(default)).Model);
+
+        // Same size and same (old) timestamp: by design indistinguishable, so this is the cached value. It shows the file was not read.
+        File.WriteAllText(e.ProgramFile, "{\"Ass\":{\"Model\":\"zz\",\"MaxOutputTokens\":100}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, old);
+        Assert.Equal("m1", (await p.LoadAsync(default)).Model);
+
+        // A different timestamp alone is enough.
+        File.SetLastWriteTimeUtc(e.ProgramFile, old.AddMinutes(1));
+        Assert.Equal("zz", (await p.LoadAsync(default)).Model);
+
+        // A different size alone is enough.
+        File.WriteAllText(e.ProgramFile, "{\"Ass\":{\"Model\":\"longer\"}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, old.AddMinutes(1));
+        Assert.Equal("longer", (await p.LoadAsync(default)).Model);
+
+        // Deleted, then created again.
+        File.Delete(e.ProgramFile);
+        Assert.Null((await p.LoadAsync(default)).Model);
+        e.WriteProgram("{\"Ass\":{\"Model\":\"back\"}}");
+        Assert.Equal("back", (await p.LoadAsync(default)).Model);
+    }
+
+    [Fact]
+    public async Task A_file_edited_moments_ago_is_always_read_even_when_size_and_timestamp_could_collide()
+    {
+        using var e = new TestEnv();
+        var p = e.Settings();
+        for (var i = 0; i < 20; i++)
+        {
+            e.WriteProgram($"{{\"Ass\":{{\"Model\":\"m{i:00}\"}}}}");   // always the same length, written back to back
+            Assert.Equal($"m{i:00}", (await p.LoadAsync(default)).Model);
+        }
+    }
+
+    [Fact]
+    public async Task Cached_settings_follow_the_environment_own_writes_and_are_not_shared_mutably()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{\"Ass\":{\"Model\":\"file\",\"Headers\":{\"X-T\":\"v\"},\"TrustedSkillSets\":[\"a#1\"]}}");
+        File.SetLastWriteTimeUtc(e.ProgramFile, DateTime.UtcNow.AddHours(-1));
+        var p = e.Settings();
+        Assert.Equal("file", (await p.LoadAsync(default)).Model);
+
+        e.Env["ASS_Ass__Model"] = "env";
+        Assert.Equal("env", (await p.LoadAsync(default)).Model);
+        e.Env.Remove("ASS_Ass__Model");
+        Assert.Equal("file", (await p.LoadAsync(default)).Model);
+        e.Env["ASS_API_KEY"] = "k1";
+        Assert.Equal("k1", (await p.LoadAsync(default)).ApiKey);
+        e.Env["ASS_API_KEY"] = "k2";
+        Assert.Equal("k2", (await p.LoadAsync(default)).ApiKey);
+
+        var first = await p.LoadAsync(default);
+        first.Headers["X-T"] = "changed by a caller";
+        first.Headers["X-New"] = "n";
+        var second = await p.LoadAsync(default);
+        Assert.Equal("v", second.Headers["X-T"]);
+        Assert.False(second.Headers.ContainsKey("x-new"));
+        Assert.True(second.Headers.ContainsKey("x-t"));   // still case-insensitive
+
+        Assert.True(await p.IsTrustedAsync("a#1", default));
+        Assert.False(await p.IsTrustedAsync("b#2", default));
+        await p.AddTrustedSkillSetAsync("b#2", default);
+        Assert.True(await p.IsTrustedAsync("b#2", default));
+        await p.SaveSettingAsync("Model", "saved", default);
+        Assert.Equal("saved", (await p.LoadAsync(default)).Model);
+
+        // A second provider on the same file (as SkillTrustStore's would be) sees the first one's writes.
+        var other = e.Settings();
+        Assert.Equal("saved", (await other.LoadAsync(default)).Model);
+        await p.SaveSettingAsync("Model", "again", default);
+        Assert.Equal("again", (await other.LoadAsync(default)).Model);
+    }
+
+    [Fact]
     public async Task Read_only_directory_keeps_change_in_memory_with_single_warning()
     {
         if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
@@ -331,6 +415,120 @@ public class SessionTests
         Assert.Equal(["good"], (await s.ListAsync(default)).Select(m => m.Id));
         Assert.Null(await s.LoadAsync("bad", default));
         Assert.Contains(e.Log.Messages, m => m.StartsWith("Warning"));
+    }
+
+    private static string SessionFile(TestEnv e, string name) => Path.Combine(e.Project, ".ass", "sessions", name);
+
+    [Fact]
+    public async Task Session_json_is_stored_as_a_raw_value_and_reads_back_exactly()
+    {
+        using var e = new TestEnv();
+        var s = e.Sessions();
+        var deep = string.Concat(Enumerable.Repeat("[", 200)) + string.Concat(Enumerable.Repeat("]", 200));
+        var json = "{\"messages\":[{\"role\":\"user\",\"text\":\"za\u017c\u00f3\u0142\u0107 \\\"quoted\\\" \\\\ path\\n\"}],  \"n\": 1.50,\n \"deep\":" + deep + "}";
+        await s.SaveAsync(Meta("raw", DateTimeOffset.UtcNow), json, default);
+
+        var onDisk = File.ReadAllText(SessionFile(e, "raw.json"));
+        Assert.Contains("\"Session\":{\"messages\"", onDisk);
+        Assert.DoesNotContain("Serialized", onDisk);
+        using (var doc = System.Text.Json.JsonDocument.Parse(onDisk, new System.Text.Json.JsonDocumentOptions { MaxDepth = 1000 }))
+            Assert.Equal("user", doc.RootElement.GetProperty("Session").GetProperty("messages")[0].GetProperty("role").GetString());
+
+        var loaded = await s.LoadAsync("raw", default);
+        Assert.Equal(json, loaded!.Value.Serialized);
+        Assert.Equal("raw", loaded.Value.Meta.Id);
+        Assert.Empty(e.Log.Messages);
+    }
+
+    [Theory]
+    [InlineData("x")]                              // not JSON
+    [InlineData("{\"a\":1}\n\"quoted\"")]          // two values
+    [InlineData(" {\"a\":1}")]                     // surrounding whitespace would be lost as a raw value
+    [InlineData("{\"a\":1}\n")]
+    [InlineData("{\"a\":1,}")]                     // not strict JSON
+    [InlineData("\"just a string\"")]              // a JSON primitive
+    [InlineData("42")]
+    [InlineData("null")]
+    [InlineData("")]
+    public async Task Any_payload_string_round_trips(string payload)
+    {
+        using var e = new TestEnv();
+        var s = e.Sessions();
+        await s.SaveAsync(Meta("p", DateTimeOffset.UtcNow), payload, default);
+        Assert.Equal(payload, (await s.LoadAsync("p", default))!.Value.Serialized);
+        Assert.Equal(["p"], (await s.ListAsync(default)).Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task Session_files_in_the_old_format_still_load_and_list()
+    {
+        using var e = new TestEnv();
+        Directory.CreateDirectory(Path.Combine(e.Project, ".ass", "sessions"));
+        var payload = "{\"messages\":[{\"text\":\"he said \\\"hi\\\"\\n\"}]}";
+        var when = new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.FromHours(1));
+        // Exactly what earlier versions wrote: JsonSerializer.Serialize(new Envelope(meta, serialized)), the session as an escaped string.
+        var old = System.Text.Json.JsonSerializer.Serialize(new { Meta = Meta("legacy", when), Serialized = payload });
+        Assert.Contains("\"Serialized\":\"{\\u0022messages", old);
+        File.WriteAllText(SessionFile(e, "legacy.json"), old);
+
+        var s = e.Sessions();
+        var loaded = await s.LoadAsync("legacy", default);
+        Assert.Equal(payload, loaded!.Value.Serialized);
+        Assert.Equal(Meta("legacy", when), loaded.Value.Meta);
+        Assert.Equal(old, File.ReadAllText(SessionFile(e, "legacy.json")));   // reading does not rewrite the session
+
+        // Listing reads the old file once and leaves a meta file for the next time.
+        Assert.False(File.Exists(SessionFile(e, "legacy.meta.json")));
+        Assert.Equal(Meta("legacy", when), Assert.Single(await s.ListAsync(default)));
+        Assert.True(File.Exists(SessionFile(e, "legacy.meta.json")));
+        Assert.Equal(Meta("legacy", when), Assert.Single(await s.ListAsync(default)));
+
+        // Saving again moves it to the new form.
+        await s.SaveAsync(Meta("legacy", when.AddHours(1)), payload, default);
+        Assert.Contains("\"Session\":{", File.ReadAllText(SessionFile(e, "legacy.json")));
+        Assert.Equal(payload, (await s.LoadAsync("legacy", default))!.Value.Serialized);
+        Assert.Empty(e.Log.Messages);
+    }
+
+    [Fact]
+    public async Task Listing_uses_the_meta_file_and_falls_back_to_the_session_file()
+    {
+        using var e = new TestEnv();
+        var s = e.Sessions();
+        var now = DateTimeOffset.UtcNow;
+        await s.SaveAsync(Meta("a", now.AddMinutes(-2)), "{\"big\":true}", default);
+        await s.SaveAsync(Meta("b", now.AddMinutes(-1)), "{\"big\":true}", default);
+        Assert.True(File.Exists(SessionFile(e, "a.meta.json")));
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(Meta("a", now.AddMinutes(-2))), File.ReadAllText(SessionFile(e, "a.meta.json")));
+        Assert.Equal(["b", "a"], (await s.ListAsync(default)).Select(m => m.Id));   // meta files are not sessions
+
+        // Proof that listing does not open the session file: make it unreadable as a session but leave it older than its meta file.
+        var stamp = File.GetLastWriteTimeUtc(SessionFile(e, "a.json"));
+        File.WriteAllText(SessionFile(e, "a.json"), "{{{");
+        File.SetLastWriteTimeUtc(SessionFile(e, "a.json"), stamp);
+        Assert.Equal(["b", "a"], (await s.ListAsync(default)).Select(m => m.Id));
+        Assert.Empty(e.Log.Messages);
+
+        // Missing meta file: the session file is read.
+        File.Delete(SessionFile(e, "b.meta.json"));
+        Assert.Contains("b", (await s.ListAsync(default)).Select(m => m.Id));
+
+        // Meta file older than the session file (the write after it was lost): not trusted, the session file wins.
+        await s.SaveAsync(Meta("c", now), "{}", default);
+        File.WriteAllText(SessionFile(e, "c.meta.json"), System.Text.Json.JsonSerializer.Serialize(Meta("c", now.AddYears(-5)) with { Title = "stale" }));
+        File.SetLastWriteTimeUtc(SessionFile(e, "c.meta.json"), File.GetLastWriteTimeUtc(SessionFile(e, "c.json")).AddSeconds(-10));
+        Assert.Equal("title", (await s.ListAsync(default)).Single(m => m.Id == "c").Title);
+
+        // Meta file that is garbage or names another session: ignored.
+        File.WriteAllText(SessionFile(e, "c.meta.json"), "not json");
+        Assert.Equal("title", (await s.ListAsync(default)).Single(m => m.Id == "c").Title);
+        File.WriteAllText(SessionFile(e, "c.meta.json"), System.Text.Json.JsonSerializer.Serialize(Meta("other", now) with { Title = "wrong" }));
+        Assert.Equal("c", (await s.ListAsync(default)).Single(m => m.Title == "title" && m.UpdatedAt == now).Id);
+
+        // An orphaned meta file is not a session.
+        File.WriteAllText(SessionFile(e, "ghost.meta.json"), System.Text.Json.JsonSerializer.Serialize(Meta("ghost", now)));
+        Assert.DoesNotContain("ghost", (await s.ListAsync(default)).Select(m => m.Id));
+        Assert.Empty(Directory.GetFiles(Path.Combine(e.Project, ".ass", "sessions"), "*.tmp"));
     }
 
     [Fact]

@@ -10,6 +10,12 @@ namespace Ass.Infrastructure.Persistence;
 /// Lessons as Markdown files with a small front matter in <c>&lt;workspace&gt;/.ass/lessons/</c>. Every path is confined to the workspace
 /// (a symlinked .ass/lessons that leaves it contributes nothing and cannot be written), ids are slugs so a lesson can never name another path,
 /// writes are atomic (temp file + move) and serialised.
+/// <para>
+/// Parsed files are cached (<see cref="LessonFileCache"/>), so a search costs a directory listing, not a read and parse of every file.
+/// The use counters (Hits, LastUsed) live in <see cref="LessonUsageFile"/> rather than in the lesson files: every lesson returned by this
+/// store carries the counters from that file when it has an entry for the lesson, and the values from the lesson's own file otherwise.
+/// The hits and last_used lines of a lesson file are kept as they are and no longer updated.
+/// </para>
 /// </summary>
 internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = null) : ILessonStore
 {
@@ -22,59 +28,65 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly LessonFileCache _files = new(shared: false);
+    private readonly LessonUsageFile _usage = new(root);
 
     public string DirectoryPath => ".ass/lessons";
 
     // ---- read side ----
 
-    public async Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct)
-    {
-        var all = await LoadAllAsync(ct).ConfigureAwait(false);
-        return all.Where(l => includeRetired || !l.Retired).OrderByDescending(l => l.Created).ThenBy(l => l.Id, StringComparer.Ordinal).ToList();
-    }
+    public async Task<IReadOnlyList<Lesson>> ListAsync(bool includeRetired, CancellationToken ct) =>
+        Listed((await LoadIndexedAsync(ct).ConfigureAwait(false)).Select(x => x.Lesson), includeRetired);
+
+    internal static IReadOnlyList<Lesson> Listed(IEnumerable<Lesson> all, bool includeRetired) =>
+        all.Where(l => includeRetired || !l.Retired).OrderByDescending(l => l.Created).ThenBy(l => l.Id, StringComparer.Ordinal).ToList();
 
     public async Task<Lesson?> GetAsync(string id, CancellationToken ct)
     {
         if (!IsValidId(id)) return null;
         var dir = ReadDirectory();
         if (dir is null) return null;
-        return await TryLoadAsync(Path.Combine(dir, id + ".md"), ct).ConfigureAwait(false);
+        var raw = await _files.LoadOneAsync(dir, id, ct).ConfigureAwait(false);
+        return raw is null ? null : WithUsage(raw.Lesson, await _usage.ReadAsync(ct).ConfigureAwait(false));
     }
 
     public async Task<IReadOnlyList<LessonMatch>> SearchAsync(string query, int max, int minScore, CancellationToken ct)
     {
         var terms = QueryTerms(query);
         if (terms.Count == 0 || max <= 0) return [];
-        var active = (await LoadAllAsync(ct).ConfigureAwait(false)).Where(l => !l.Retired);
+        return Rank(await LoadIndexedAsync(ct).ConfigureAwait(false), terms, minScore).Take(max).ToList();
+    }
+
+    /// <summary>Active lessons that reach <paramref name="minScore"/>, best first (score, then confirmations + hits, then newest, then id).</summary>
+    internal static IEnumerable<LessonMatch> Rank(IEnumerable<IndexedLesson> lessons, IReadOnlyList<string> terms, int minScore)
+    {
         var matches = new List<LessonMatch>();
-        foreach (var l in active)
+        foreach (var l in lessons)
         {
-            var score = Score(l, terms);
-            if (score >= Math.Max(1, minScore)) matches.Add(new LessonMatch(l, score));
+            if (l.Lesson.Retired) continue;
+            var score = l.Score(terms);
+            if (score >= Math.Max(1, minScore)) matches.Add(new LessonMatch(l.Lesson, score));
         }
         return matches.OrderByDescending(m => m.Score).ThenByDescending(m => m.Lesson.Confirmations + m.Lesson.Hits)
-            .ThenByDescending(m => m.Lesson.Created).ThenBy(m => m.Lesson.Id, StringComparer.Ordinal).Take(max).ToList();
+            .ThenByDescending(m => m.Lesson.Created).ThenBy(m => m.Lesson.Id, StringComparer.Ordinal);
     }
+
+    /// <summary>Every lesson file of this repository (retired ones included) with its scoring index and the current use counters. One directory pass.</summary>
+    internal async Task<IReadOnlyList<IndexedLesson>> LoadIndexedAsync(CancellationToken ct)
+    {
+        var raw = await LoadRawAsync(ct).ConfigureAwait(false);
+        if (raw.Count == 0) return raw;
+        var usage = await _usage.ReadAsync(ct).ConfigureAwait(false);
+        return usage.Count == 0 ? raw : raw.Select(x => x.WithCounters(WithUsage(x.Lesson, usage))).ToList();
+    }
+
+    private static Lesson WithUsage(Lesson l, IReadOnlyDictionary<string, LessonUsage> usage) =>
+        usage.TryGetValue(l.Id, out var u) ? l with { Hits = u.Hits, LastUsed = u.LastUsed } : l;
 
     internal static List<string> QueryTerms(string query) => Tokens(query).Select(Stem).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>Keyword score of a lesson for the (stemmed) query terms; shared with the shared-lessons source so both rank alike.</summary>
-    internal static int Score(Lesson l, IReadOnlyList<string> terms)
-    {
-        var tags = Tokens(string.Join(' ', l.Tags)).Select(Stem).ToHashSet(StringComparer.Ordinal);
-        var title = Tokens(l.Title).Select(Stem).ToHashSet(StringComparer.Ordinal);
-        var body = Tokens(l.Situation + " " + l.Rule).Select(Stem).ToHashSet(StringComparer.Ordinal);
-        var paths = Normalize(string.Join(' ', l.Paths));
-        var score = 0;
-        foreach (var t in terms)
-        {
-            if (tags.Contains(t)) score += 3;
-            if (title.Contains(t)) score += 2;
-            if (body.Contains(t)) score += 1;
-            if (t.Length >= 4 && paths.Contains(t, StringComparison.Ordinal)) score += 1;
-        }
-        return score;
-    }
+    internal static int Score(Lesson l, IReadOnlyList<string> terms) => new IndexedLesson(l).Score(terms);
 
     /// <summary>Writes a retired copy of <paramref name="shared"/> as .ass/lessons/&lt;id&gt;.md: the local tombstone that hides a shared lesson in this repository.</summary>
     internal async Task<Result> WriteTombstoneAsync(Lesson shared, CancellationToken ct)
@@ -84,14 +96,16 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         {
             var dir = WriteDirectory();
             if (dir.IsFailure) return Result.Fail(dir.Error!);
-            return await WriteAsync(dir.Value, shared with { Shared = false, Retired = true, Hits = 0, Helped = 0, Misled = 0, LastUsed = null }, ct).ConfigureAwait(false);
+            // Counters left behind by an earlier local lesson of the same id do not belong to the tombstone.
+            await _usage.UpdateAsync(u => u.Remove(shared.Id), ct).ConfigureAwait(false);
+            return await WriteLocalAsync(dir.Value, shared with { Shared = false, Retired = true, Hits = 0, Helped = 0, Misled = 0, LastUsed = null }, ct).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
     }
 
     /// <summary>Ids of every lesson file in this repository, retired ones included (they shadow shared lessons of the same id).</summary>
     internal async Task<HashSet<string>> LocalIdsAsync(CancellationToken ct) =>
-        (await LoadAllAsync(ct).ConfigureAwait(false)).Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
+        (await LoadRawAsync(ct).ConfigureAwait(false)).Select(l => l.Lesson.Id).ToHashSet(StringComparer.Ordinal);
 
     // ---- write side ----
 
@@ -105,7 +119,8 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         {
             var dir = WriteDirectory();
             if (dir.IsFailure) return Result<LessonSaved>.Fail(dir.Error!);
-            var existing = await LoadAllAsync(ct).ConfigureAwait(false);
+            // File values throughout: what is written back must not copy counters out of the usage file into the lesson file.
+            var existing = (await LoadRawAsync(ct).ConfigureAwait(false)).Select(x => x.Lesson);
             var active = existing.Where(l => !l.Retired).ToList();
 
             var similar = active.Where(l => l.Kind == d.Kind).Select(l => (Lesson: l, Sim: Similarity(l, d))).Where(x => x.Sim >= MergeSimilarity)
@@ -121,8 +136,9 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
                     Paths = Union(target.Paths, d.Paths, 5),
                     Confirmations = target.Confirmations + 1,
                 };
-                var w = await WriteAsync(dir.Value, merged, ct).ConfigureAwait(false);
-                return w.IsFailure ? Result<LessonSaved>.Fail(w.Error!) : Result<LessonSaved>.Ok(new LessonSaved(merged, true));
+                var w = await WriteLocalAsync(dir.Value, merged, ct).ConfigureAwait(false);
+                return w.IsFailure ? Result<LessonSaved>.Fail(w.Error!)
+                    : Result<LessonSaved>.Ok(new LessonSaved(WithUsage(merged, await _usage.ReadAsync(ct).ConfigureAwait(false)), true));
             }
 
             if (active.Count >= MaxActiveLessons)
@@ -130,12 +146,15 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
 
             var id = UniqueId(dir.Value, Slug(d.Title));
             var lesson = new Lesson(id, d.Title, d.Kind, d.Situation, d.Rule, d.Evidence, d.Tags, d.Paths, _clock.GetUtcNow(), null, 0, 1, false);
-            var written = await WriteAsync(dir.Value, lesson, ct).ConfigureAwait(false);
+            var written = await WriteLocalAsync(dir.Value, lesson, ct).ConfigureAwait(false);
+            // A new lesson starts at zero even when its id was used before (the file was deleted, its counters stayed behind).
+            if (written.IsSuccess) await _usage.UpdateAsync(u => u.Remove(id), ct).ConfigureAwait(false);
             return written.IsFailure ? Result<LessonSaved>.Fail(written.Error!) : Result<LessonSaved>.Ok(new LessonSaved(lesson, false));
         }
         finally { _gate.Release(); }
     }
 
+    /// <summary>Counts a use of each existing lesson. The lesson files are not touched: all counters go to the usage file in one write.</summary>
     public async Task MarkUsedAsync(IEnumerable<string> ids, CancellationToken ct)
     {
         var wanted = ids.Where(IsValidId).Distinct(StringComparer.Ordinal).ToList();
@@ -145,12 +164,17 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         {
             var dir = ReadDirectory();
             if (dir is null) return;
+            var found = new List<Lesson>();
             foreach (var id in wanted)
+                if (await _files.LoadOneAsync(dir, id, ct).ConfigureAwait(false) is { } l) found.Add(l.Lesson);
+            if (found.Count == 0) return;
+            var now = _clock.GetUtcNow();
+            await _usage.UpdateAsync(usage =>   // best effort
             {
-                var l = await TryLoadAsync(Path.Combine(dir, id + ".md"), ct).ConfigureAwait(false);
-                if (l is null) continue;
-                await WriteAsync(dir, l with { Hits = l.Hits + 1, LastUsed = _clock.GetUtcNow() }, ct).ConfigureAwait(false);   // best effort
-            }
+                foreach (var l in found)
+                    usage[l.Id] = new LessonUsage((usage.TryGetValue(l.Id, out var u) ? u.Hits : l.Hits) + 1, now);
+                return true;
+            }, ct).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
     }
@@ -162,11 +186,11 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         try
         {
             var dir = ReadDirectory();
-            var l = dir is null ? null : await TryLoadAsync(Path.Combine(dir, id + ".md"), ct).ConfigureAwait(false);
+            var l = dir is null ? null : (await _files.LoadOneAsync(dir, id, ct).ConfigureAwait(false))?.Lesson;
             if (l is null) return Result<Lesson>.Fail("lessons.not_found", $"No lesson '{id}'.");
             var rated = verdict == LessonVerdict.Helped ? l with { Helped = l.Helped + 1 } : l with { Misled = l.Misled + 1 };
-            var w = await WriteAsync(dir!, rated, ct).ConfigureAwait(false);
-            return w.IsFailure ? Result<Lesson>.Fail(w.Error!) : Result<Lesson>.Ok(rated);
+            var w = await WriteLocalAsync(dir!, rated, ct).ConfigureAwait(false);
+            return w.IsFailure ? Result<Lesson>.Fail(w.Error!) : Result<Lesson>.Ok(WithUsage(rated, await _usage.ReadAsync(ct).ConfigureAwait(false)));
         }
         finally { _gate.Release(); }
     }
@@ -178,10 +202,10 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         try
         {
             var dir = ReadDirectory();
-            var l = dir is null ? null : await TryLoadAsync(Path.Combine(dir, id + ".md"), ct).ConfigureAwait(false);
+            var l = dir is null ? null : (await _files.LoadOneAsync(dir, id, ct).ConfigureAwait(false))?.Lesson;
             if (l is null) return Result.Fail("lessons.not_found", $"No lesson '{id}'.");
             if (l.Retired) return Result.Ok();
-            var w = await WriteAsync(dir!, l with { Retired = true }, ct).ConfigureAwait(false);
+            var w = await WriteLocalAsync(dir!, l with { Retired = true }, ct).ConfigureAwait(false);
             return w;
         }
         finally { _gate.Release(); }
@@ -207,29 +231,18 @@ internal sealed class LessonStore(IWorkspaceRoot root, TimeProvider? clock = nul
         return dir is null ? Result<string>.Fail("path.outside_root", "The lessons directory resolves outside the workspace.") : Result<string>.Ok(dir);
     }
 
-    private async Task<IReadOnlyList<Lesson>> LoadAllAsync(CancellationToken ct)
+    /// <summary>The lesson files as they are on disk (counters as written in the files), through the cache.</summary>
+    private async Task<IReadOnlyList<IndexedLesson>> LoadRawAsync(CancellationToken ct)
     {
         var dir = ReadDirectory();
-        if (dir is null) return [];
-        string[] files;
-        try { files = Directory.GetFiles(dir, "*.md", SearchOption.TopDirectoryOnly); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
-        var list = new List<Lesson>();
-        foreach (var f in files.Order(StringComparer.Ordinal))
-            if (await TryLoadAsync(f, ct).ConfigureAwait(false) is { } l) list.Add(l);
-        return list;
+        return dir is null ? [] : await _files.LoadAllAsync(dir, ct).ConfigureAwait(false);
     }
 
-    private async Task<Lesson?> TryLoadAsync(string path, CancellationToken ct)
+    /// <summary>Writes a lesson file of this repository and makes sure the cache reads it again.</summary>
+    private async Task<Result> WriteLocalAsync(string dir, Lesson l, CancellationToken ct)
     {
-        try
-        {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaxFileBytes || info.LinkTarget is not null) return null;   // symlinked lesson files are ignored
-            var text = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
-            return Parse(Path.GetFileNameWithoutExtension(path), text) is { } l ? l with { Shared = false } : null;   // a "scope: shared" marker in a repository file means nothing
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        try { return await WriteAsync(dir, l, ct).ConfigureAwait(false); }
+        finally { _files.Forget(dir, l.Id); }
     }
 
     internal static async Task<Result> WriteAsync(string dir, Lesson l, CancellationToken ct, bool overwrite = true)
