@@ -90,7 +90,7 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton<AgentEventRenderer>();
         services.AddSingleton<SlashCommandRegistry>(_ => SlashCommandRegistry.CreateDefault());
         services.AddSingleton<TurnCancellation>(_ => new TurnCancellation());
-        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile));
+        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>()));
         services.AddSingleton<StartupCoordinator>();
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<ChatLoop>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
         return services;

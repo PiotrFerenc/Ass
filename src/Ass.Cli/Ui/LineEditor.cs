@@ -62,6 +62,9 @@ public sealed class LineEditor
     /// <summary>Invoked on Shift+Tab (also the raw ESC [ Z sequence). The typed text is left untouched.</summary>
     public Action? OnToggleMode { get; set; }
 
+    /// <summary>Tab completion: given the current text, returns the full candidate lines (empty when nothing applies).</summary>
+    public Func<string, IReadOnlyList<string>>? Completer { get; set; }
+
     /// <summary>Reads one (possibly multi-line) entry. Returns null on Ctrl+D at an empty line (EOF).</summary>
     public string? ReadLine(string prompt)
     {
@@ -115,10 +118,34 @@ public sealed class LineEditor
         }
 
         ConsoleKeyInfo? replay = null;
+        IReadOnlyList<string>? cycle = null;
+        var cycleIdx = 0;
         while (true)
         {
             var k = replay ?? _keys.ReadKey();
             replay = null;
+            if (k.Key == ConsoleKey.Tab && !k.Modifiers.HasFlag(ConsoleModifiers.Shift) && Completer is not null)
+            {
+                if (cycle is null)
+                {
+                    var text = buf.ToString();
+                    var matches = pos == buf.Length ? Completer(text) : [];
+                    if (matches.Count == 1) Set(matches[0]);
+                    else if (matches.Count > 1)
+                    {
+                        var common = CommonPrefix(matches);
+                        if (common.Length > text.Length) Set(common);
+                        else { cycle = matches; cycleIdx = 0; Set(cycle[0]); }
+                    }
+                }
+                else
+                {
+                    cycleIdx = (cycleIdx + 1) % cycle.Count;
+                    Set(cycle[cycleIdx]);
+                }
+                continue;
+            }
+            cycle = null;
             if (k.Key == ConsoleKey.Tab && k.Modifiers.HasFlag(ConsoleModifiers.Shift)) { ToggleMode(); continue; }
             if (k.Key == ConsoleKey.Escape)
             {
@@ -187,5 +214,17 @@ public sealed class LineEditor
             pos = buf.Length;
             Redraw();
         }
+    }
+
+    private static string CommonPrefix(IReadOnlyList<string> items)
+    {
+        var p = items[0];
+        foreach (var i in items)
+        {
+            var n = 0;
+            while (n < p.Length && n < i.Length && char.ToLowerInvariant(p[n]) == char.ToLowerInvariant(i[n])) n++;
+            p = p[..n];
+        }
+        return p;
     }
 }

@@ -115,6 +115,18 @@ public sealed class SlashCommandRegistry
 
     public bool TryGet(string name, out ISlashCommand command) => _commands.TryGetValue(name, out command!);
 
+    /// <summary>Tab-completion candidates for a partially typed "/name" (no arguments yet); each result is the full line, with a trailing space.</summary>
+    public IReadOnlyList<string> Complete(string text)
+    {
+        if (text.Length == 0 || text[0] != '/' || text.Any(char.IsWhiteSpace)) return [];
+        var prefix = text[1..];
+        return _commands.Keys
+            .Where(n => n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.Ordinal)
+            .Select(n => "/" + n + " ")
+            .ToList();
+    }
+
     public string? ClosestMatch(string name)
     {
         string? best = null;

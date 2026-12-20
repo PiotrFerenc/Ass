@@ -110,4 +110,20 @@ public class LineEditorTests
         }
         finally { File.Delete(p); }
     }
+
+    [Fact]
+    public void Tab_completes_unique_slash_command()
+    {
+        var e = Editor([.. Type("/he"), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Enter, '\r')]);
+        e.Completer = Ass.Cli.Ui.Commands.SlashCommandRegistry.CreateDefault().Complete;
+        Assert.Equal("/help ", e.ReadLine("> "));
+    }
+
+    [Fact]
+    public void Tab_cycles_ambiguous_matches()
+    {
+        var e = Editor([.. Type("/"), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Tab, '\t'), K(ConsoleKey.Enter, '\r')]);
+        e.Completer = t => t == "/" || t.StartsWith("/a") ? ["/aa ", "/ab "] : [];
+        Assert.Equal("/ab ", e.ReadLine("> "));
+    }
 }

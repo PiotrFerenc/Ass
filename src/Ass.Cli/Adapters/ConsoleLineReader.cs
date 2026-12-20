@@ -1,4 +1,5 @@
 using Ass.Cli.Ui;
+using Ass.Cli.Ui.Commands;
 
 namespace Ass.Cli.Adapters;
 
@@ -21,11 +22,11 @@ public sealed class ConsoleLineReader : ILineReader
     private readonly InputHistory _history = new();
     private readonly string? _historyFile;
 
-    public ConsoleLineReader(string? historyFile)
+    public ConsoleLineReader(string? historyFile, SlashCommandRegistry? registry = null)
     {
         _historyFile = historyFile;
         try { if (historyFile is not null) _history.Load(historyFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        if (!Console.IsInputRedirected) _editor = new LineEditor(new ConsoleKeySource(), Console.Out, _history);
+        if (!Console.IsInputRedirected) _editor = new LineEditor(new ConsoleKeySource(), Console.Out, _history) { Completer = registry is null ? null : registry.Complete };
     }
 
     public Action? OnToggleMode
