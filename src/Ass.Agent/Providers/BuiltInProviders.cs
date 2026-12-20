@@ -18,6 +18,19 @@ internal sealed class OpenAiChatClientProvider : IChatClientProvider
     public const string DefaultEndpoint = "https://api.openai.com/v1";
     internal const string PlaceholderKey = "not-configured";
 
+    /// <summary>
+    /// Timeout of ONE network operation (sending the request, waiting for the response headers, one read of the response stream), not of
+    /// the whole call: a streamed answer may take as long as it needs while data keeps arriving, but a silent connection is given up.
+    /// Generous because a reasoning model can stay silent for a while before the first token. (The library default would be 100 s.)
+    /// </summary>
+    internal static readonly TimeSpan NetworkIdleTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Retries of transient failures (connection errors, 408, 429, 5xx; exponential back-off, Retry-After honoured) before the error is
+    /// reported. Only requests whose response has not started are retried, so a streamed answer is never duplicated.
+    /// </summary>
+    internal const int MaxRetries = 3;
+
     private readonly ILogger _logger;
     private readonly PipelineTransport? _transport;
 
@@ -26,8 +39,14 @@ internal sealed class OpenAiChatClientProvider : IChatClientProvider
         _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<OpenAiChatClientProvider>();
     }
 
-    /// <summary>Test seam: replaces the HTTP transport.</summary>
-    internal OpenAiChatClientProvider(ILoggerFactory? loggerFactory, PipelineTransport transport) : this(loggerFactory) => _transport = transport;
+    private readonly PipelinePolicy? _retryPolicy;
+
+    /// <summary>Test seam: replaces the HTTP transport (and optionally the retry policy, to test retries without waiting).</summary>
+    internal OpenAiChatClientProvider(ILoggerFactory? loggerFactory, PipelineTransport transport, PipelinePolicy? retryPolicy = null) : this(loggerFactory)
+    {
+        _transport = transport;
+        _retryPolicy = retryPolicy;
+    }
 
     public string Name => AssSettings.DefaultProvider;
 
@@ -41,7 +60,13 @@ internal sealed class OpenAiChatClientProvider : IChatClientProvider
         if (endpoint.Value.Scheme == Uri.UriSchemeHttp)
             _logger.LogWarning("Endpoint {EndpointHost} uses plain http; traffic (including credentials) is not encrypted.", endpoint.Value.Host);
 
-        var options = new OpenAIClientOptions { Endpoint = endpoint.Value };
+        var options = new OpenAIClientOptions
+        {
+            Endpoint = endpoint.Value,
+            // Both stated explicitly instead of relying on library defaults: see the constants.
+            NetworkTimeout = NetworkIdleTimeout,
+            RetryPolicy = _retryPolicy ?? new ClientRetryPolicy(MaxRetries),
+        };
         if (_transport is not null) options.Transport = _transport;
         if (headers.Value.Count > 0)
             // BeforeTransport runs after the client's own auth policy, so a configured Authorization header wins over the key.

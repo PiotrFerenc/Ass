@@ -33,6 +33,64 @@ public class ProviderTests
         return Assert.Single(handler.Requests);
     }
 
+    private sealed class FlakyHandler(params HttpStatusCode[] failuresFirst) : HttpMessageHandler
+    {
+        public int Calls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var i = Calls++;
+            if (i < failuresFirst.Length) return Task.FromResult(new HttpResponseMessage(failuresFirst[i]) { Content = new StringContent("{\"error\":{\"message\":\"busy\"}}", Encoding.UTF8, "application/json") });
+            const string body = """{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        }
+    }
+
+    /// <summary>The library policy with the waiting removed, so retries can be tested quickly.</summary>
+    private sealed class ImmediateRetryPolicy(int maxRetries) : ClientRetryPolicy(maxRetries)
+    {
+        protected override TimeSpan GetNextDelay(PipelineMessage message, int tryCount) => TimeSpan.Zero;
+    }
+
+    private static IChatClient FlakyClient(FlakyHandler handler)
+    {
+        var provider = new OpenAiChatClientProvider(null, new HttpClientPipelineTransport(new HttpClient(handler)), new ImmediateRetryPolicy(OpenAiChatClientProvider.MaxRetries));
+        var r = provider.Create(new AssSettings { Model = "m", ApiKey = "k" });
+        Assert.True(r.IsSuccess, r.Error?.ToString());
+        return r.Value;
+    }
+
+    [Fact]
+    public async Task Transient_failures_are_retried_before_the_request_fails()
+    {
+        var handler = new FlakyHandler(HttpStatusCode.ServiceUnavailable, HttpStatusCode.TooManyRequests);
+        using var client = FlakyClient(handler);
+        var response = await client.GetResponseAsync("hello");
+        Assert.Equal("hi", response.Text);
+        Assert.Equal(3, handler.Calls);
+    }
+
+    [Fact]
+    public async Task Retries_are_bounded_and_client_errors_are_not_retried()
+    {
+        var always = new FlakyHandler(Enumerable.Repeat(HttpStatusCode.ServiceUnavailable, 20).ToArray());
+        using var client = FlakyClient(always);
+        await Assert.ThrowsAnyAsync<Exception>(() => client.GetResponseAsync("hello"));
+        Assert.Equal(OpenAiChatClientProvider.MaxRetries + 1, always.Calls);
+
+        var bad = new FlakyHandler(HttpStatusCode.BadRequest);
+        using var client2 = FlakyClient(bad);
+        await Assert.ThrowsAnyAsync<Exception>(() => client2.GetResponseAsync("hello"));
+        Assert.Equal(1, bad.Calls);
+    }
+
+    [Fact]
+    public void The_timeout_is_per_network_operation_and_generous()
+    {
+        // An idle timeout, never a limit on the whole (streamed) answer: see OpenAiChatClientProvider.NetworkIdleTimeout.
+        Assert.True(OpenAiChatClientProvider.NetworkIdleTimeout >= TimeSpan.FromMinutes(2));
+        Assert.InRange(OpenAiChatClientProvider.MaxRetries, 1, 5);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
