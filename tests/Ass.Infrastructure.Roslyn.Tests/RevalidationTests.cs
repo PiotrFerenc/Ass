@@ -183,6 +183,49 @@ public sealed class RevalidationTests : IDisposable
     }
 
     [Fact]
+    public async Task NonSourceFileWrittenByOurToolAndDeletedLater_DoesNotReload()
+    {
+        await LoadAsync();
+        var readme = _sln.Path_("README.md");
+        File.WriteAllText(readme, "notes");
+        _svc.NotifyFileWritten(readme, "notes");
+        File.Delete(readme);
+        _svc.BeginTurn();
+        await LoadAsync();
+        Assert.Equal(1, _svc.LoadCount);
+    }
+
+    [Fact]
+    public async Task FileCreatedByOurToolAndDeletedAgain_IsNotLeftInTheWorkspace()
+    {
+        await LoadAsync();
+        var path = _sln.Path_("Lib/Temp.cs");
+        File.WriteAllText(path, "namespace Lib; public class Temp { }");
+        _svc.NotifyFileWritten(path, "namespace Lib; public class Temp { }");
+        File.Delete(path); // e.g. by a shell command
+        _svc.Invalidate();
+        await using var lease = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default);
+        Assert.Null(lease.FindDocument(path));
+    }
+
+    [Fact]
+    public async Task EditedThenRenamedFile_SurvivesTheNextCheckWithoutReload()
+    {
+        var from = _sln.Path_("Lib/Shapes.cs");
+        var to = _sln.Path_("Lib/Circle.cs");
+        await LoadAsync();
+        var text = File.ReadAllText(from) + "\npublic class EditedFirst { }\n";
+        File.WriteAllText(from, text);
+        _svc.NotifyFileWritten(from, text);
+        File.Move(from, to);
+        _svc.NotifyFileRenamed(from, to);
+        _svc.BeginTurn();
+        await using var lease = await _svc.AcquireAsync(WorkspaceScope.WholeSolution, default);
+        Assert.Contains("EditedFirst", (await lease.FindDocument(to)!.GetTextAsync()).ToString());
+        Assert.Equal(1, _svc.LoadCount);
+    }
+
+    [Fact]
     public async Task WriteReportedWhileLoading_IsNotLost()
     {
         var path = _sln.Path_("Lib/Shapes.cs");

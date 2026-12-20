@@ -90,6 +90,9 @@ internal sealed partial class RoslynCodeNavigation
             var entries = new List<CallEntry>();
             var total = 0;
             void Add(CallEntry e) { total++; if (entries.Count < MaxCallEntries) { entries.Add(e); } }
+            // Every further target costs a solution-wide search whose results could not be reported any more.
+            bool Full() => entries.Count >= MaxCallEntries;
+            var cutShort = false;
 
             var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { sym.OriginalDefinition };
             var frontier = new List<ISymbol> { sym };
@@ -98,6 +101,7 @@ internal sealed partial class RoslynCodeNavigation
                 var next = new List<ISymbol>();
                 foreach (var target in frontier)
                 {
+                    if (Full()) { cutShort = true; break; }
                     var callers = await SymbolFinder.FindCallersAsync(target, lease.Solution, ct).ConfigureAwait(false);
                     foreach (var c in callers.OrderBy(c => c.CallingSymbol.ToDisplayString(), StringComparer.Ordinal))
                     {
@@ -118,6 +122,7 @@ internal sealed partial class RoslynCodeNavigation
                     var next = new List<ISymbol>();
                     foreach (var owner in level)
                     {
+                        if (Full()) { cutShort = true; break; }
                         foreach (var (callee, location) in await CalleesAsync(owner, lease.Solution, ct).ConfigureAwait(false))
                         {
                             Add(new CallEntry(d, "callee", callee.ToDisplayString(), location));
@@ -128,6 +133,8 @@ internal sealed partial class RoslynCodeNavigation
                 }
             }
 
+            // Stopped early: the real total is unknown, but it must still say that the list is incomplete.
+            if (cutShort && total <= entries.Count) { total = entries.Count + 1; }
             return Result<CallHierarchy>.Ok(new CallHierarchy(sym.ToDisplayString(), entries, total));
         }
         catch (OperationCanceledException) { throw; }

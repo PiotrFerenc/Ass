@@ -107,8 +107,10 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
             if (_loading) { _writesDuringLoad[full] = newText; }
             if (_state is null) { return; }
             _state.WritesDuringCheck?.Add(full);
-            _state.Unverified.Add(full);
-            _state.Solution = ApplyWrite(_state, _state.Solution, full, SourceText.From(newText));
+            var sol = ApplyWrite(_state, _state.Solution, full, SourceText.From(newText));
+            _state.Solution = sol;
+            // Only documents are checked against the disk later; the tools also report README edits and the like.
+            if (sol.GetDocumentIdsWithFilePath(full).Length > 0) { _state.Unverified.Add(full); }
         }
     }
 
@@ -153,6 +155,7 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         state.Solution = sol;
         if (state.Overlay.Remove(from, out var text)) { state.Overlay[to] = text; }
         if (state.AddedDocuments.Remove(from, out var owner)) { state.AddedDocuments[to] = owner; }
+        if (state.Unverified.Remove(from)) { state.Unverified.Add(to); }
         // File.Move keeps the write time and length, so the stamp moves with the file.
         if (state.Snapshot.Sources.Remove(from, out var stamp)) { state.Snapshot.Sources[to] = stamp; }
         else if (state.OtherDocuments.Remove(from, out var other)) { state.OtherDocuments[to] = other; }

@@ -11,6 +11,8 @@ namespace Ass.Infrastructure.Roslyn.Diagnostics;
 
 internal sealed class RoslynDiagnosticsService(IWorkspaceService workspace, IWorkspaceRoot root, ILogger<RoslynDiagnosticsService> log) : IDiagnosticsService
 {
+    private static readonly int SolutionParallelism = Math.Clamp(Environment.ProcessorCount, 1, 4);
+
     public async Task<Result<IReadOnlyList<DiagnosticInfo>>> GetDiagnosticsAsync(string? path, CancellationToken ct)
     {
         try
@@ -28,7 +30,13 @@ internal sealed class RoslynDiagnosticsService(IWorkspaceService workspace, IWor
             var raw = new List<Diagnostic>();
             if (abs is null)
             {
-                foreach (var p in lease.Solution.Projects) { raw.AddRange(await ProjectDiagnosticsAsync(p, ct).ConfigureAwait(false)); }
+                // Independent projects are analysed side by side; results keep the solution's project order.
+                var projects = lease.Solution.Projects.ToList();
+                var perProject = new IEnumerable<Diagnostic>[projects.Count];
+                await Parallel.ForEachAsync(Enumerable.Range(0, projects.Count),
+                    new ParallelOptions { MaxDegreeOfParallelism = SolutionParallelism, CancellationToken = ct },
+                    async (i, token) => perProject[i] = await ProjectDiagnosticsAsync(projects[i], token).ConfigureAwait(false)).ConfigureAwait(false);
+                foreach (var diagnostics in perProject) { raw.AddRange(diagnostics); }
             }
             else if (abs.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             {

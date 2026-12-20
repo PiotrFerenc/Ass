@@ -55,12 +55,8 @@ internal static class SymbolResolver
     private static async Task<Result<ISymbol>> ResolveByNameAsync(string name, Solution solution, CancellationToken ct)
     {
         var bare = name.Contains('(') ? name[..name.IndexOf('(')] : name;
-        foreach (var project in solution.Projects)
-        {
-            var comp = await project.GetCompilationAsync(ct).ConfigureAwait(false);
-            var type = comp?.GetTypeByMetadataName(bare);
-            if (type is not null) { return Result<ISymbol>.Ok(type); }
-        }
+        // Source declarations first: the finder consults the declaration index and compiles only the projects that
+        // declare the last segment at all. Looking the name up as a metadata type in every project (below) compiles them all.
         var last = bare[(bare.LastIndexOf('.') + 1)..];
         var matches = new List<ISymbol>();
         foreach (var project in solution.Projects)
@@ -69,10 +65,19 @@ internal static class SymbolResolver
             matches.AddRange(found.Where(s => s.ToDisplayString(Qualified) == bare));
         }
         var distinct = matches.GroupBy(s => s.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First()).ToList();
-        return distinct.Count switch
+        if (distinct.Count > 0)
         {
-            0 => Result<ISymbol>.Fail("symbol.not_found", $"Symbol '{name}' not found."),
-            _ => Result<ISymbol>.Ok(distinct[0])   // overloads: first declaration
-        };
+            // a type wins over a member of the same name, as the metadata lookup used to; overloads: first declaration
+            return Result<ISymbol>.Ok(distinct.FirstOrDefault(s => s is INamedTypeSymbol) ?? distinct[0]);
+        }
+
+        // Not declared in source under that spelling: a type from a referenced assembly, or a metadata-style name (A+B, A`1).
+        foreach (var project in solution.Projects)
+        {
+            var comp = await project.GetCompilationAsync(ct).ConfigureAwait(false);
+            var type = comp?.GetTypeByMetadataName(bare);
+            if (type is not null) { return Result<ISymbol>.Ok(type); }
+        }
+        return Result<ISymbol>.Fail("symbol.not_found", $"Symbol '{name}' not found.");
     }
 }

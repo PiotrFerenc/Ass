@@ -50,6 +50,9 @@ public sealed class RepoMapTests : IDisposable
         var second = (await _map.GetAsync(default)).Value;
         Assert.NotSame(first, second);
         Assert.Contains(second.Projects.SelectMany(p => p.Files).SelectMany(f => f.Types), t => t.Name == "Added");
+        // only the edited file was collected again
+        Assert.Same(first.Projects.Single(p => p.Name == "App").Files[0].Types, second.Projects.Single(p => p.Name == "App").Files[0].Types);
+        Assert.NotSame(first.Projects.Single(p => p.Name == "Lib").Files[0].Types, second.Projects.Single(p => p.Name == "Lib").Files[0].Types);
 
         _ws.Invalidate();
         Assert.NotSame(second, (await _map.GetAsync(default)).Value);
