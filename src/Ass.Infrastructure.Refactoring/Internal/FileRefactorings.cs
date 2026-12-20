@@ -356,18 +356,13 @@ internal static class FileRefactorings
     private static async Task<Error?> VerifyAsync(Project project, IReadOnlyList<(DocumentId Id, string Text)> replaced,
         IReadOnlyList<(string Path, string Text)> added, CancellationToken ct)
     {
-        var before = await project.GetCompilationAsync(ct);
-        if (before is null) return null;
-        var existing = before.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error)
-            .Select(d => d.Id + "|" + d.GetMessage()).ToHashSet(StringComparer.Ordinal);
-
         var solution = project.Solution;
         foreach (var (id, text) in replaced) solution = solution.WithDocumentText(id, SourceText.From(text));
         var p = solution.GetProject(project.Id)!;
         foreach (var (path, text) in added) p = p.AddDocument(Path.GetFileName(path), SourceText.From(text), filePath: path).Project;
         var after = await p.GetCompilationAsync(ct);
         if (after is null) return null;
-        var fresh = after.GetDiagnostics(ct).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error && !existing.Contains(d.Id + "|" + d.GetMessage()));
+        var fresh = await GeneratorSupport.FirstNewErrorAsync(project, after, ct);
         return fresh is null ? null
             : Error.Of("refactoring.invalid_result", $"The refactoring would introduce a compile error ({fresh.Id}: {fresh.GetMessage()}); not generated.");
     }

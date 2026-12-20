@@ -206,6 +206,25 @@ public class RefactoringTests : IDisposable
     }
 
     [Fact]
+    public async Task CodeFix_DiagnosticOnAnotherLine_IsNotFound()
+    {
+        _f.Workspace.Analyzers = [new TestAnalyzer()];
+        _f.Write("A.cs", "class Foo { }\nclass Bar { int x; }\n");
+        var p = await _f.Refactoring.PreviewApplyCodeFixAsync("A.cs", TestAnalyzer.Id, 2, default);
+        Assert.Equal("refactoring.no_diagnostic", p.Error?.Code);
+    }
+
+    [Fact]
+    public async Task CodeFix_DiagnosticReportedAtCompilationEnd_IsStillFound()
+    {
+        // Not visible through the line-scoped lookup: only the full pass sees it. Found, but nothing can fix it.
+        _f.Workspace.Analyzers = [new CompilationEndAnalyzer()];
+        _f.Write("A.cs", "class Foo { }\n");
+        var p = await _f.Refactoring.PreviewApplyCodeFixAsync("A.cs", CompilationEndAnalyzer.Id, 1, default);
+        Assert.Equal("refactoring.no_codefix", p.Error?.Code);
+    }
+
+    [Fact]
     public async Task CodeFix_NoProvider_Fails()
     {
         _f.Write("A.cs", "class Foo { int x = \"s\"; }\n");

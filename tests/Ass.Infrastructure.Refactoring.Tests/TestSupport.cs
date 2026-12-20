@@ -68,8 +68,11 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
     }
 
     public void Prefetch(WorkspaceScope scope) { }
-    public void Invalidate() { }
+    public void Invalidate() => Invalidations++;
     public void NotifyFileWritten(string absolutePath, string newText) => Notified.Add((absolutePath, newText));
+    public List<(string From, string To)> Renamed { get; } = [];
+    public int Invalidations { get; private set; }
+    public void NotifyFileRenamed(string fromAbsolutePath, string toAbsolutePath) => Renamed.Add((fromAbsolutePath, toAbsolutePath));
     public void BeginTurn() { }
 
     private sealed class Lease(AdhocWorkspace ws) : IWorkspaceLease

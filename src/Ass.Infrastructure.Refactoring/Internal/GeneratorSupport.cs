@@ -39,13 +39,25 @@ internal static class GeneratorSupport
 
     public static async Task<Result<Solution>> VerifyAsync(Project before, Solution after, CancellationToken ct)
     {
-        var old = await before.GetCompilationAsync(ct);
         var now = await after.GetProject(before.Id)!.GetCompilationAsync(ct);
-        if (old is null || now is null) return after;
-        var existing = old.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.Id + "|" + d.GetMessage()).ToHashSet(StringComparer.Ordinal);
-        var fresh = now.GetDiagnostics(ct).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error && !existing.Contains(d.Id + "|" + d.GetMessage()));
+        if (now is null) return after;
+        var fresh = await FirstNewErrorAsync(before, now, ct);
         return fresh is null ? after
             : Result<Solution>.Fail("refactoring.invalid_result", $"The generated code would not compile ({fresh.Id}: {fresh.GetMessage()}); nothing generated.");
+    }
+
+    /// <summary>
+    /// First compile error of <paramref name="after"/> that the project did not already have. The original project is
+    /// only bound (a second full pass over every method body) when the result has errors at all, which is the rare case.
+    /// </summary>
+    public static async Task<Diagnostic?> FirstNewErrorAsync(Project before, Compilation after, CancellationToken ct)
+    {
+        var errors = after.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        if (errors.Count == 0) return null;
+        var old = await before.GetCompilationAsync(ct);
+        if (old is null) return null;
+        var existing = old.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.Id + "|" + d.GetMessage()).ToHashSet(StringComparer.Ordinal);
+        return errors.FirstOrDefault(d => !existing.Contains(d.Id + "|" + d.GetMessage()));
     }
 
     /// <summary>Name of a well-known type as it should be written at <paramref name="position"/> (honours usings in scope).</summary>

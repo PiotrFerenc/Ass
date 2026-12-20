@@ -92,6 +92,16 @@ public class GeneratorTests : IDisposable
     }
 
     [Fact]
+    public async Task GenerateConstructor_ErrorsThatWereAlreadyThere_DoNotRejectTheResult()
+    {
+        _f.Write("Broken.cs", "namespace N;\npublic class Broken { int x = \"text\"; }\n");
+        _f.Write("A.cs", "namespace N;\npublic class C\n{\n    public int B { get; set; }\n}\n");
+        var p = await _f.Generators.PreviewGenerateConstructorAsync(Q("N.C"), ["B"], false, default);
+        var text = await ApplyAsync(p, "A.cs");
+        Assert.Contains("public C(int b)", text);
+    }
+
+    [Fact]
     public async Task GenerateConstructor_SameSignatureExists_IsRejected()
     {
         _f.Write("A.cs", "namespace N;\npublic class C\n{\n    public int A { get; set; }\n    public C(int a) { A = a; }\n}\n");

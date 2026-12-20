@@ -75,7 +75,8 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                             break;
                         case FileChangeKind.Rename:
                             File.Move(change.SourceAbsolutePath!, change.AbsolutePath, overwrite: false);
-                            workspace.Invalidate();
+                            // content is unchanged: the workspace renames the document in place when it can
+                            workspace.NotifyFileRenamed(change.SourceAbsolutePath!, change.AbsolutePath);
                             break;
                         default:
                             await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct);

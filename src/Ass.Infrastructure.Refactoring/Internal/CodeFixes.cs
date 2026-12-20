@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Ass.Infrastructure.Refactoring.Internal;
 
@@ -21,10 +22,7 @@ internal static class CodeFixes
         var lineSpan = text.Lines[line - 1].Span;
 
         var analyzers = document.Project.AnalyzerReferences.SelectMany(r => r.GetAnalyzers(document.Project.Language)).ToImmutableArray();
-        var diagnostics = analyzers.IsEmpty
-            ? compilation.GetDiagnostics(ct)
-            : (await compilation.WithAnalyzers(analyzers).GetAllDiagnosticsAsync(ct));
-        var target = diagnostics.FirstOrDefault(d => d.Id == diagnosticId && d.Location.SourceTree == tree && d.Location.SourceSpan.IntersectsWith(lineSpan));
+        var target = await FindDiagnosticAsync(compilation, tree, analyzers, diagnosticId, lineSpan, ct);
         if (target is null) return Result<Solution>.Fail("refactoring.no_diagnostic", $"Diagnostic {diagnosticId} not found on line {line}.");
 
         var assemblies = analyzers.Select(a => a.GetType().Assembly).Distinct().ToList();
@@ -49,6 +47,41 @@ internal static class CodeFixes
             }
         }
         return Result<Solution>.Fail("refactoring.no_codefix", $"No code fix provider available for {diagnosticId}.");
+    }
+
+    /// <summary>
+    /// Looks for the diagnostic on the line using only that line's part of the semantic model (compiler first, then the
+    /// analyzers that can report the id). Diagnostics reported at the end of the compilation are not visible that way,
+    /// so a miss falls back to the full pass over the project.
+    /// </summary>
+    private static async Task<Diagnostic?> FindDiagnosticAsync(Compilation compilation, SyntaxTree tree,
+        ImmutableArray<DiagnosticAnalyzer> analyzers, string diagnosticId, TextSpan lineSpan, CancellationToken ct)
+    {
+        Diagnostic? Pick(IEnumerable<Diagnostic> diagnostics) => diagnostics
+            .Where(d => d.Id == diagnosticId && d.Location.SourceTree == tree && d.Location.SourceSpan.IntersectsWith(lineSpan))
+            .OrderBy(d => d.Location.SourceSpan.Start)
+            .FirstOrDefault();
+
+        var model = compilation.GetSemanticModel(tree);
+        if (Pick(model.GetDiagnostics(lineSpan, ct)) is { } fromCompiler) return fromCompiler;
+
+        if (analyzers.IsEmpty) return Pick(compilation.GetDiagnostics(ct));
+
+        try
+        {
+            var relevant = analyzers.Where(a => a.SupportedDiagnostics.Any(d => d.Id == diagnosticId)).ToImmutableArray();
+            if (!relevant.IsEmpty)
+            {
+                var scoped = compilation.WithAnalyzers(relevant);
+                if (Pick(await scoped.GetAnalyzerSemanticDiagnosticsAsync(model, lineSpan, ct)) is { } semantic) return semantic;
+                if (Pick(await scoped.GetAnalyzerSyntaxDiagnosticsAsync(tree, ct)) is { } syntactic) return syntactic;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // a misbehaving analyzer: the full pass below decides
+        }
+        return Pick(await compilation.WithAnalyzers(analyzers).GetAllDiagnosticsAsync(ct));
     }
 
     private static IEnumerable<Type> SafeTypes(Assembly asm)
