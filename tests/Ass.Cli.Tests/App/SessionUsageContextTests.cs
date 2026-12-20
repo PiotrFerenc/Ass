@@ -29,4 +29,22 @@ public class SessionUsageContextTests
         u.Add(900, 1, 900);
         Assert.NotNull(u.TakeContextWarning());
     }
+
+    [Fact]
+    public void Threshold_comes_from_settings_and_zero_disables_the_offer()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { MaxContextWindowTokens = 1000, CompactionThresholdPercent = 50 });
+        Assert.True(u.CompactionEnabled);
+        u.Add(600, 1, 600);
+        Assert.Equal(60, u.TakeContextWarning());
+
+        var off = new SessionUsage();
+        off.Configure(new AssSettings { MaxContextWindowTokens = 1000, CompactionThresholdPercent = 0 });
+        Assert.False(off.CompactionEnabled);
+        off.Add(600, 1, 600);
+        Assert.Null(off.TakeContextWarning());   // plain warning stays at 75%
+        off.Add(800, 1, 800);
+        Assert.Equal(80, off.TakeContextWarning());
+    }
 }

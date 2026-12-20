@@ -23,6 +23,7 @@ public sealed record AssSettings
     public decimal? InputPricePerMillionTokens { get; init; }  // optional; cost on the status bar and /usage is shown only when both prices are set
     public decimal? OutputPricePerMillionTokens { get; init; }
     public long? SessionTokenBudget { get; init; }             // optional; when the session total exceeds it the user is asked whether to continue
+    public int CompactionThresholdPercent { get; init; } = 75; // context fill (last input tokens / MaxContextWindowTokens) at which compaction is offered; 0 disables the offer (/compact still works)
     public bool OfferGitInit { get; init; } = true;           // computed: false when the current root is in Ass:GitInitDeclinedRoots
     public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // from appsettings.json (or env) only, never from the project: "<dir>#<hash>"
 

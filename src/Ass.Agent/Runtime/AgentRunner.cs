@@ -37,6 +37,8 @@ public interface IAgentRunner
     /// Returns false when the harness mode provider is unavailable or rejects the mode (caller falls back to a note to the model).
     /// </summary>
     Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct);
+    /// <summary>The session's conversation as bounded plain text for summarisation (compaction); null when the history cannot be read.</summary>
+    string? GetTranscript(AgentSessionHandle session, int maxChars);
 }
 
 internal sealed class AgentRunner(
@@ -88,6 +90,9 @@ internal sealed class AgentRunner(
             return new SessionCorrupt(sessionId, ex.Message);
         }
     }
+
+    public string? GetTranscript(AgentSessionHandle session, int maxChars) =>
+        session.Session.TryGetInMemoryChatHistory(out var messages) && messages is { Count: > 0 } ? TranscriptRenderer.Render(messages, maxChars) : null;
 
     public async Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct)
     {
@@ -251,9 +256,15 @@ internal sealed class AgentRunner(
     }
 
     /// <summary>What the user typed: a /mode switch prepends "[Note from the application: ...]\n\n" that is not part of the request.</summary>
-    internal static string WithoutNote(string input) =>
-        input.StartsWith("[Note from the application:", StringComparison.Ordinal) && input.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
-            ? input[(end + 3)..] : input;
+    internal static string WithoutNote(string input)
+    {
+        // A compaction summary note (SessionHost) is followed by a marker line; strip it first, then a /mode switch note.
+        var source = input;
+        if (source.StartsWith("[Note from the application:", StringComparison.Ordinal) && source.IndexOf(CompactionNote.End, StringComparison.Ordinal) is var cEnd and >= 0)
+            source = source[(cEnd + CompactionNote.End.Length)..];
+        return source.StartsWith("[Note from the application:", StringComparison.Ordinal) && source.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
+            ? source[(end + 3)..] : source;
+    }
 
     private const string ModeSetTool = "mode_set";
 
