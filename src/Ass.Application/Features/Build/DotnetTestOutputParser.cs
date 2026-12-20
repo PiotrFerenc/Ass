@@ -36,7 +36,11 @@ public static class DotnetTestOutputParser
         public int? Line { get; set; }
     }
 
-    public static TestRunReport Parse(string? output, string? workspaceRoot = null, int maxFailures = MaxFailures)
+    public static TestRunReport Parse(string? output, string? workspaceRoot = null, int maxFailures = MaxFailures) =>
+        ParseLines(MSBuildOutputParser.SplitLines(output), workspaceRoot, maxFailures);
+
+    /// <summary>Same as <see cref="Parse"/> for output that is already split by <see cref="MSBuildOutputParser.SplitLines"/>.</summary>
+    internal static TestRunReport ParseLines(IReadOnlyList<string> lines, string? workspaceRoot = null, int maxFailures = MaxFailures)
     {
         var failures = new List<Builder>();
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -48,7 +52,7 @@ public static class DotnetTestOutputParser
         var legacy = false;
         var mtp = false;
 
-        foreach (var raw in (output ?? string.Empty).Split('\n'))
+        foreach (var raw in lines)
         {
             var line = raw.TrimEnd('\r');
             if (line.Length > 4000) line = line[..4000];

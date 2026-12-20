@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Ass.Application.Abstractions;
 using Ass.Application.Common;
 using Ass.Application.Models;
@@ -40,14 +41,27 @@ public sealed record PlanVerifyQuery(IReadOnlyList<string>? Files, IReadOnlyList
 internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : IRequestHandler<PlanVerifyQuery, Result<PlanVerification>>
 {
     private const string NewPrefix = "new:";
-    private readonly Dictionary<string, IReadOnlyList<string>> _globCache = new(StringComparer.Ordinal);
+    private const int MaxConcurrentProbes = 8;
+    /// <summary>A glob that returns this many paths was probably cut off by the file-system port (it stops at 1000 matches).</summary>
+    private const int GlobCap = 1000;
+
+    /// <summary>Caches that live for one request only. The handler is a singleton, so nothing may be kept in fields:
+    /// path suggestions would go stale as soon as a file is created or renamed.</summary>
+    private sealed class Scope
+    {
+        public ConcurrentDictionary<string, Lazy<Task<IReadOnlyList<string>>>> Globs { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, Result<IReadOnlyList<SymbolInfo>>> Symbols { get; } = new(StringComparer.Ordinal);
+    }
 
     public async ValueTask<Result<PlanVerification>> Handle(PlanVerifyQuery r, CancellationToken ct)
     {
+        var scope = new Scope();
         var items = new List<PlanRefCheck>();
-        foreach (var f in Distinct(r.Files)) items.Add(await CheckFile(f, ct));
-        foreach (var s in Distinct(r.Symbols)) items.Add(await CheckSymbol(s, ct));
-        foreach (var p in Distinct(r.Projects)) items.Add(await CheckProject(p, ct));
+        // File and project probes only touch the file system and are independent: a few at a time. Results keep the input order.
+        items.AddRange(await Bounded.MapAsync(Distinct(r.Files).ToList(), MaxConcurrentProbes, f => CheckFile(f, scope, ct), ct));
+        // Symbols stay sequential: they go through the code-navigation workspace.
+        foreach (var s in Distinct(r.Symbols)) items.Add(await CheckSymbol(s, scope, ct));
+        items.AddRange(await Bounded.MapAsync(Distinct(r.Projects).ToList(), MaxConcurrentProbes, p => CheckProject(p, scope, ct), ct));
         return Result<PlanVerification>.Ok(new PlanVerification(items));
     }
 
@@ -59,17 +73,15 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
 
     private async Task<(Probe Kind, string? Message)> Exists(string path, CancellationToken ct)
     {
-        var r = await fs.ReadAsync(path, 1, 1, ct);
-        if (r.IsSuccess) return (Probe.Exists, null);
+        var r = await fs.ExistsAsync(path, ct);
+        if (r.IsSuccess) return (r.Value switch { PathKind.File => Probe.Exists, PathKind.Directory => Probe.Directory, _ => Probe.Missing }, null);
         var code = r.Error!.Code;
-        if (code == "file.is_directory") return (Probe.Directory, null);
-        if (code is "file.binary" or "file.too_large") return (Probe.Exists, null);
         if (code.Contains("outside", StringComparison.Ordinal)) return (Probe.Outside, r.Error.Message);
         if (code.Contains("not_found", StringComparison.Ordinal)) return (Probe.Missing, null);
         return (Probe.Error, r.Error.Message);
     }
 
-    private async Task<PlanRefCheck> CheckFile(string raw, CancellationToken ct)
+    private async Task<PlanRefCheck> CheckFile(string raw, Scope scope, CancellationToken ct)
     {
         var isNew = raw.StartsWith(NewPrefix, StringComparison.OrdinalIgnoreCase);
         var path = Norm(isNew ? raw[NewPrefix.Length..].Trim() : raw);
@@ -83,7 +95,7 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
         if (!isNew)
         {
             return probe == Probe.Missing
-                ? new(kind, path, PlanRefStatus.Missing, "does not exist", await SuggestPath(path, null, ct))
+                ? new(kind, path, PlanRefStatus.Missing, "does not exist", await SuggestPath(path, null, scope, ct))
                 : new(kind, path, PlanRefStatus.Ok, probe == Probe.Directory ? "directory" : null, null);
         }
 
@@ -102,7 +114,7 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
         };
     }
 
-    private async Task<PlanRefCheck> CheckProject(string raw, CancellationToken ct)
+    private async Task<PlanRefCheck> CheckProject(string raw, Scope scope, CancellationToken ct)
     {
         var path = Norm(raw);
         if (!path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return new("project", path, PlanRefStatus.Rejected, "not a .csproj path", null);
@@ -111,12 +123,12 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
         {
             Probe.Exists => new("project", path, PlanRefStatus.Ok, null, null),
             Probe.Outside => new("project", path, PlanRefStatus.Rejected, "outside the workspace", null),
-            Probe.Missing => new("project", path, PlanRefStatus.Missing, "does not exist", await SuggestPath(path, ".csproj", ct)),
+            Probe.Missing => new("project", path, PlanRefStatus.Missing, "does not exist", await SuggestPath(path, ".csproj", scope, ct)),
             _ => new("project", path, PlanRefStatus.Rejected, msg ?? "not a project file", null),
         };
     }
 
-    private async Task<PlanRefCheck> CheckSymbol(string symbol, CancellationToken ct)
+    private async Task<PlanRefCheck> CheckSymbol(string symbol, Scope scope, CancellationToken ct)
     {
         var name = Strip(symbol);
         var def = await nav.GoToDefinitionAsync(new SymbolRef(null, null, null, name), ct);
@@ -124,7 +136,12 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
 
         var last = name[(name.LastIndexOf('.') + 1)..];
         if (last.Length == 0) return new("symbol", symbol, PlanRefStatus.Rejected, "not a symbol name", null);
-        var found = await nav.FindSymbolsAsync(last, ct);
+        // Several unresolved symbols often share the last name segment (A.Run, B.Run): search the solution once per segment.
+        if (!scope.Symbols.TryGetValue(last, out var found))
+        {
+            found = await nav.FindSymbolsAsync(last, ct);
+            scope.Symbols[last] = found;
+        }
         if (found.IsFailure) return new("symbol", symbol, PlanRefStatus.Missing, "not resolvable: " + found.Error!.Message, null);
 
         var names = found.Value.Where(s => s.Kind != "truncated")
@@ -142,39 +159,68 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
         return (paren >= 0 ? t[..paren] : t).Trim();
     }
 
-    private async Task<string?> SuggestPath(string path, string? ext, CancellationToken ct)
-    {
-        ext ??= Path.GetExtension(path);
-        var key = string.IsNullOrEmpty(ext) ? "**/*" : "**/*" + ext;
-        if (!_globCache.TryGetValue(key, out var files))
+    private Task<IReadOnlyList<string>> Glob(string pattern, Scope scope, CancellationToken ct) =>
+        scope.Globs.GetOrAdd(pattern, key => new Lazy<Task<IReadOnlyList<string>>>(async () =>
         {
             var g = await fs.GlobAsync(key, ct);
-            files = g.IsSuccess ? g.Value.Select(m => Norm(m.Path)).ToList() : [];
-            _globCache[key] = files;
-        }
+            return g.IsSuccess ? g.Value.Select(m => Norm(m.Path)).ToList() : [];
+        })).Value;
+
+    private async Task<string?> SuggestPath(string path, string? ext, Scope scope, CancellationToken ct)
+    {
+        ext ??= Path.GetExtension(path);
         var fileName = Path.GetFileName(path);
+        if (fileName.Length == 0) return null;
+
+        // 1. Right name, wrong directory (the usual mistake). This glob is narrow, so the 1000-match cap of the port cannot hide the file.
+        if (IsLiteral(fileName))
+        {
+            var sameName = await Glob("**/" + fileName, scope, ct);
+            if (sameName.Count > 0) return Closest(sameName, path, fileName);
+        }
+
+        // 2. Misspelt name: every file with the same extension. In a large repository this list is cut off at the cap,
+        //    so files that start with the same character are fetched separately and merged in.
+        var files = await Glob(string.IsNullOrEmpty(ext) ? "**/*" : "**/*" + ext, scope, ct);
+        if (files.Count >= GlobCap && IsLiteral(fileName[..1]) && IsLiteral(ext))
+        {
+            var narrow = await Glob("**/" + fileName[..1] + "*" + ext, scope, ct);
+            files = files.Concat(narrow).Distinct(StringComparer.Ordinal).ToList();
+        }
+        return Closest(files, path, fileName);
+    }
+
+    private static string? Closest(IReadOnlyList<string> files, string path, string fileName)
+    {
         var max = Math.Max(2, fileName.Length / 3);
-        var best = files
-            .Select(f => (File: f, Dist: Distance(Path.GetFileName(f), fileName)))
+        return files
+            .Select(f => (File: f, Name: Path.GetFileName(f)))
+            .Where(x => Math.Abs(x.Name.Length - fileName.Length) <= max)   // the distance is at least the difference in length
+            .Select(x => (x.File, Dist: Distance(x.Name, fileName)))
             .Where(x => x.Dist <= max)
             .OrderBy(x => x.Dist).ThenBy(x => Distance(x.File, path)).Take(1)
             .Select(x => x.File).FirstOrDefault();
-        return best;
     }
+
+    /// <summary>True when the text has no glob metacharacters, so it can be put into a pattern as it is.</summary>
+    private static bool IsLiteral(string text) => text.IndexOfAny(['*', '?', '[', ']', '{', '}', '!', '\\']) < 0;
 
     /// <summary>Case-insensitive Levenshtein distance.</summary>
     internal static int Distance(string a, string b)
     {
-        a = a.ToLowerInvariant(); b = b.ToLowerInvariant();
-        var prev = new int[b.Length + 1];
-        var cur = new int[b.Length + 1];
+        var n = b.Length + 1;
+        Span<int> prev = n <= 256 ? stackalloc int[n] : new int[n];
+        Span<int> cur = n <= 256 ? stackalloc int[n] : new int[n];
+        Span<char> lower = n <= 256 ? stackalloc char[b.Length] : new char[b.Length];
+        for (var j = 0; j < b.Length; j++) lower[j] = char.ToLowerInvariant(b[j]);
         for (var j = 0; j <= b.Length; j++) prev[j] = j;
         for (var i = 1; i <= a.Length; i++)
         {
+            var ca = char.ToLowerInvariant(a[i - 1]);
             cur[0] = i;
             for (var j = 1; j <= b.Length; j++)
-                cur[j] = Math.Min(Math.Min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
-            (prev, cur) = (cur, prev);
+                cur[j] = Math.Min(Math.Min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + (ca == lower[j - 1] ? 0 : 1));
+            var t = prev; prev = cur; cur = t;
         }
         return prev[b.Length];
     }

@@ -103,6 +103,7 @@ public static class FormatOutputParser
         {
             var text = raw.TrimEnd('\r');
             if (text.Length < 10 || text.Length > 4000) continue;
+            if (!text.Contains("error", StringComparison.Ordinal) && !text.Contains("warning", StringComparison.Ordinal)) continue;   // cheap pre-filter
             Match m;
             try { m = Line.Match(text); } catch (RegexMatchTimeoutException) { continue; }
             if (!m.Success) continue;
@@ -139,13 +140,19 @@ internal static class FormatRunner
         return r.IsFailure ? Result<(ShellResult, string?)>.Fail(r.Error!) : Result<(ShellResult, string?)>.Ok((r.Value, workspace?.RootPath));
     }
 
+    /// <summary>Reads the whole file. Without an explicit line count the port returns only the first 2000 lines, and a hash of
+    /// that would miss changes further down.</summary>
+    public static Task<Result<FileContent>> ReadWhole(IFileSystem files, string path, CancellationToken ct) => files.ReadAsync(path, 1, int.MaxValue, ct);
+
+    public static string Hash(FileContent content) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content.Text)));
+
     public static async Task<Dictionary<string, string>> Hashes(IFileSystem files, IEnumerable<string> paths, CancellationToken ct)
     {
         var d = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var p in paths)
         {
-            var f = await files.ReadAsync(p.Trim(), null, null, ct);
-            d[p.Trim()] = f.IsSuccess ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(f.Value.Text))) : "";
+            var f = await ReadWhole(files, p.Trim(), ct);
+            d[p.Trim()] = f.IsSuccess ? Hash(f.Value) : "";
         }
         return d;
     }
@@ -157,10 +164,13 @@ internal sealed class PreviewFormatHandler(IShellRunner runner, ICommandPolicy p
     public async ValueTask<Result<FormatPreview>> Handle(PreviewFormatQuery r, CancellationToken ct)
     {
         var list = r.Files.Select(f => f.Trim()).Distinct(StringComparer.Ordinal).ToList();
+        // One read per file: it proves the file exists and gives the hash the apply step compares against.
+        var read = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var f in list)
         {
-            var exists = await files.ReadAsync(f, null, 1, ct);
-            if (exists.IsFailure) return Result<FormatPreview>.Fail(exists.Error!);
+            var content = await FormatRunner.ReadWhole(files, f, ct);
+            if (content.IsFailure) return Result<FormatPreview>.Fail(content.Error!);
+            read[f] = FormatRunner.Hash(content.Value);
         }
         var run = await FormatRunner.Run(FormatCommands.Verify(r.Project, list), r.Project, approved: false, runner, policy, settings, workspace, ct);
         if (run.IsFailure) return Result<FormatPreview>.Fail(run.Error!);
@@ -175,7 +185,7 @@ internal sealed class PreviewFormatHandler(IShellRunner runner, ICommandPolicy p
         if (needs)
         {
             id = "fmt-" + Guid.NewGuid().ToString("N")[..8];
-            hashes = await FormatRunner.Hashes(files, list, ct);
+            hashes = read;
         }
         return Result<FormatPreview>.Ok(new FormatPreview(id, r.Project?.Trim(), list, issues, total, total - issues.Count, !failed, shell.ExitCode, shell.TimedOut,
             failed ? BuildRunner.Tail(shell.Output) : null, hashes));
@@ -199,13 +209,9 @@ internal sealed class ApplyFormatHandler(IShellRunner runner, ICommandPolicy pol
         if (shell.TimedOut) return Result<FormatApplied>.Fail("format.timeout", "dotnet format timed out and was killed.");
         if (shell.ExitCode != 0) return Result<FormatApplied>.Fail("format.failed", $"dotnet format failed (exit code {shell.ExitCode}): {BuildRunner.Tail(shell.Output) ?? "no output"}");
 
-        var diff = new StringBuilder();
-        var any = false;
-        foreach (var f in p.Files)
-        {
-            var d = await git.DiffAsync(f, false, ct);
-            if (d.IsSuccess && !string.IsNullOrWhiteSpace(d.Value)) { any = true; diff.AppendLine(d.Value.TrimEnd()); }
-        }
-        return Result<FormatApplied>.Ok(new FormatApplied(p.Files, diff.ToString().TrimEnd(), any));
+        // One git process for all files; the hunks come in git's order, not in the order of p.Files.
+        var d = await git.DiffPathsAsync(p.Files, false, ct);
+        var any = d.IsSuccess && !string.IsNullOrWhiteSpace(d.Value);
+        return Result<FormatApplied>.Ok(new FormatApplied(p.Files, any ? d.Value.TrimEnd() : "", any));
     }
 }
