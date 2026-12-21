@@ -319,7 +319,7 @@ it is checked against the disk in the background: changed `.cs` files are re-rea
 added to or removed from their project when that project uses the SDK's default globs (files under no loaded project are
 ignored), and only a changed build input (`.csproj`, `.sln[x]`, `Directory.Build.*`, `project.assets.json`...) or a file whose
 owner is unclear (explicit `Compile` items, nested projects) causes a full reload. `write_file`/`edit_file` are applied in
-memory at once. A workspace not used for 30 minutes (`RoslynWorkspaceOptions.IdleUnloadAfter`) is unloaded and loaded again
+memory at once. A workspace not used for 30 minutes (`Ass:WorkspaceIdleUnloadMinutes`, `0` disables) is unloaded and loaded again
 on next use.
 
 Results of Roslyn tools are bounded and say so. Whole-solution diagnostics analyse a multi-targeted project for one target
