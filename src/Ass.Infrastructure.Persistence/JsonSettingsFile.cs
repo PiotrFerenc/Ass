@@ -17,6 +17,7 @@ internal sealed class JsonSettingsFile(string path, ILogger logger, Action<strin
 
     private JsonObject? _memory; // set only while the file is not writable
     private bool _warned;
+    private bool _corrupt;       // the file was not valid JSON when a save was attempted; it is left alone for the rest of the run
     private int _version;        // bumped by every update made through this instance
 
     public string Path => path;
@@ -77,10 +78,22 @@ internal sealed class JsonSettingsFile(string path, ILogger logger, Action<strin
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var current = await ReadCoreAsync(ct).ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"Settings file '{path}' is corrupt; fix or remove it before saving.");
+            var current = await ReadCoreAsync(ct).ConfigureAwait(false);
+            if (current is null)
+            {
+                // A corrupt file is never overwritten (the user may still want what is in it), and a save must not fail the command
+                // that asked for it (/model, declining git init, trusting skills): like a read-only file, the change lives in memory.
+                _memory = mutate(new JsonObject());
+                _corrupt = true;
+                Interlocked.Increment(ref _version);
+                logger.LogWarning("Settings file {Path} is corrupt; changes are kept in memory for this run only.", path);
+                WarnOnce($"Cannot save to {path} (the file is not valid JSON; fix or remove it); the change is kept for this run only.");
+                return false;
+            }
             var updated = mutate(current);
             Interlocked.Increment(ref _version);
+            // Later saves of the same run stay in memory too: writing now would replace the corrupt file after all.
+            if (_corrupt) { _memory = updated; return false; }
             try
             {
                 await WriteAtomicAsync(updated, ct).ConfigureAwait(false);
@@ -91,15 +104,18 @@ internal sealed class JsonSettingsFile(string path, ILogger logger, Action<strin
             {
                 _memory = updated;
                 logger.LogWarning("Settings file {Path} is not writable ({Reason}); changes are kept in memory for this run only.", path, ex.GetType().Name);
-                if (!_warned)
-                {
-                    _warned = true;
-                    warn?.Invoke($"Cannot write {path} ({Reason(ex)}); the change is kept for this run only.");
-                }
+                WarnOnce($"Cannot write {path} ({Reason(ex)}); the change is kept for this run only.");
                 return false;
             }
         }
         finally { Gate.Release(); }
+    }
+
+    private void WarnOnce(string message)
+    {
+        if (_warned) return;
+        _warned = true;
+        warn?.Invoke(message);
     }
 
     private static string Reason(Exception ex) => ex is UnauthorizedAccessException ? "access denied or read-only" : ex.GetType().Name;

@@ -356,13 +356,42 @@ public class SettingsTests
     }
 
     [Fact]
-    public async Task Save_refuses_to_overwrite_corrupt_file()
+    public async Task Save_never_overwrites_a_corrupt_file_and_keeps_the_change_for_this_run()
     {
         using var e = new TestEnv();
         e.WriteProgram("{ broken");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => e.Settings().SaveSettingAsync("Model", "m", default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => e.Settings().RememberGitInitDeclinedAsync(e.Project, default));
+        var settings = e.Settings();
+
+        await settings.SaveSettingAsync("Model", "m", default);                 // must not throw: /model and the git-init answer call this
+        await settings.RememberGitInitDeclinedAsync(e.Project, default);
+
         Assert.Equal("{ broken", File.ReadAllText(e.ProgramFile));
+        var loaded = await settings.LoadAsync(default);
+        Assert.Equal("m", loaded.Model);
+        Assert.False(loaded.OfferGitInit);
+        var warning = Assert.Single(e.Warnings);                                // one line, however many saves
+        Assert.Contains("not valid JSON", warning);
+    }
+
+    [Fact]
+    public async Task One_invalid_value_costs_only_its_own_key()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("""{ "Ass": { "Model": "m", "MaxOutputTokens": "lots", "ShellTimeout": "soon", "MaximumIterationsPerRequest": 7, "AllowedCommands": ["make"] } }""");
+        e.Env["ASS_Ass__SessionTokenBudget"] = "1000";
+
+        var s = await e.Settings().LoadAsync(default);
+
+        Assert.Equal("m", s.Model);
+        Assert.Equal(7, s.MaximumIterationsPerRequest);
+        Assert.Equal(["make"], s.AllowedCommands);
+        Assert.Equal(1000, s.SessionTokenBudget);
+        Assert.Equal(new Ass.Application.Models.AssSettings().MaxOutputTokens, s.MaxOutputTokens);
+        Assert.Equal(new Ass.Application.Models.AssSettings().ShellTimeout, s.ShellTimeout);
+        var log = Assert.Single(e.Log.Messages, m => m.Contains("invalid values"));
+        Assert.Contains("MaxOutputTokens", log);
+        Assert.Contains("ShellTimeout", log);
+        Assert.DoesNotContain("lots", log);
     }
 
     [Fact]

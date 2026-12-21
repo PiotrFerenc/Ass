@@ -60,14 +60,7 @@ internal sealed class SettingsProvider : ISettingsProvider
         AddJson(builder, doc);
         AddEnvironment(builder);
         var section = builder.Build().GetSection(SectionName);
-
-        AssSettings settings;
-        try { settings = section.Get<AssSettings>() ?? new AssSettings(); }
-        catch (InvalidOperationException ex)
-        {
-            _logger.LogWarning("Settings contain invalid values ({Reason}); falling back to defaults.", ex.Message);
-            settings = new AssSettings();
-        }
+        var settings = Bind(ref section);
 
         var declined = section.GetSection(GitInitDeclinedKey).Get<string[]>() ?? [];
         var current = CanonicalRoot(_root.RootPath);
@@ -110,6 +103,38 @@ internal sealed class SettingsProvider : ISettingsProvider
         if (pairs.Count == 0) return "";
         pairs.Sort(StringComparer.Ordinal);
         return string.Join('\0', pairs);
+    }
+
+    /// <summary>
+    /// Binds the section. A value that cannot be converted (a word where a number belongs) makes the binder reject the whole section;
+    /// instead of losing every setting, each top-level key is tried alone, the ones that fail are left at their defaults and named in
+    /// one warning (names only: a value may be a secret), and <paramref name="section"/> is replaced by the section without them.
+    /// </summary>
+    private AssSettings Bind(ref IConfigurationSection section)
+    {
+        try { return section.Get<AssSettings>() ?? new AssSettings(); }
+        catch (InvalidOperationException) { }
+
+        var entries = section.AsEnumerable().Where(e => e.Value is not null).ToList();
+        string Top(string path) => path[(SectionName.Length + 1)..].Split(':')[0];
+        static IConfigurationSection Build(IEnumerable<KeyValuePair<string, string?>> pairs) =>
+            new ConfigurationBuilder().AddInMemoryCollection(pairs).Build().GetSection(SectionName);
+
+        var invalid = new List<string>();
+        foreach (var group in entries.Where(e => e.Key.Length > SectionName.Length).GroupBy(e => Top(e.Key), StringComparer.OrdinalIgnoreCase))
+        {
+            try { Build(group).Get<AssSettings>(); }
+            catch (InvalidOperationException) { invalid.Add(group.Key); }
+        }
+        _logger.LogWarning("Settings contain invalid values for {Keys}; these keys use their defaults.", string.Join(", ", invalid.Order(StringComparer.OrdinalIgnoreCase)));
+        section = Build(entries.Where(e => e.Key.Length <= SectionName.Length || !invalid.Contains(Top(e.Key), StringComparer.OrdinalIgnoreCase)));
+        try { return section.Get<AssSettings>() ?? new AssSettings(); }
+        catch (InvalidOperationException ex)
+        {
+            // Not attributable to single keys: keep the old behaviour rather than fail the start.
+            _logger.LogWarning("Settings contain invalid values ({Reason}); falling back to defaults.", ex.GetType().Name);
+            return new AssSettings();
+        }
     }
 
     private void AddEnvironment(ConfigurationBuilder builder)

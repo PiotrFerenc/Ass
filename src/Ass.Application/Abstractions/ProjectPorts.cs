@@ -30,4 +30,7 @@ public interface IProjectService
     Task<Result<DependencyGraph>> GetDependencyGraphAsync(string? path, IReadOnlyList<string>? layers, bool includeNamespaces, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewEditAsync(string path, IReadOnlyList<ProjectEditOperation> operations, CancellationToken ct);
     Task<Result<AppliedRefactoring>> ApplyEditAsync(string previewId, CancellationToken ct);
+
+    /// <summary>Drops every pending edit preview (a new or resumed conversation must not apply previews of another one).</summary>
+    void ClearPreviews() { }
 }
