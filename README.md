@@ -280,7 +280,7 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 - Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
   preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
   it and answer "apply it" in your next message. It is dropped when newer previews push it out (the newest 32 are kept, 16 for
-  formatting), when it is 30 minutes old (refactoring and format previews) and when a new conversation starts (`/clear`,
+  formatting); refactoring and format previews also when they are 30 minutes old or a new conversation starts (`/clear`,
   `/resume`, `/compact`, a model change). Applying is refused (`refactoring.stale`, `project.stale`, `format.stale`) when a file
   it touches changed after the preview.
 - Git is the safety net: once per turn, before the first change, a checkpoint is created on a hidden ref
