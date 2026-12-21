@@ -205,5 +205,14 @@ internal static partial class ToolOutput
         return Bound(sb.ToString());
     }
 
+    /// <summary>Start of the result of every apply tool that writes a stored preview; the workspace-relative paths follow, separated by ", ".</summary>
+    internal const string AppliedPrefix = "Applied. Changed files: ";
+
+    /// <summary>
+    /// Result of apply_refactoring, apply_syntax_edit and apply_project_edit. One line on purpose: <see cref="Runtime.HistoryPruner"/> reads
+    /// the written files back from it (the call itself only carries a preview id), so the shape must stay "prefix + paths".
+    /// </summary>
+    public static string Applied(AppliedRefactoring a) => AppliedPrefix + string.Join(", ", a.ChangedFiles);
+
     public static string PreviewDiffText(RefactoringPreview p) => Bound(string.Join("\n\n", p.Diffs.Select(Diff)));
 }

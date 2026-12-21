@@ -115,10 +115,13 @@ internal static class TestingToolOutput
         return ToolOutput.Bound(sb.ToString());
     }
 
+    /// <summary>Start of the first line of an apply_format_code result; the formatted files follow, separated by ", " (read back by HistoryPruner).</summary>
+    internal const string FormattedPrefix = "Formatted. Files: ";
+
     /// <summary>Short on purpose: the formatting diff is whitespace noise that would stay in the conversation; only its size is reported.</summary>
     public static string RenderApplied(FormatApplied a)
     {
-        var files = $"Formatted. Files: {string.Join(", ", a.Files)}";
+        var files = FormattedPrefix + string.Join(", ", a.Files);
         if (!a.DiffAvailable) return files + "\n(no git diff available; the files may be untracked or unchanged)";
         var (added, removed) = ToolOutput.DiffStat(a.Diff);
         return $"{files}\nChanged lines: +{added} -{removed}. Line numbers may have shifted: read a file again before editing it (git_diff shows the details).";

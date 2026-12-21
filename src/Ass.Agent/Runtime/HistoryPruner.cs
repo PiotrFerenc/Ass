@@ -29,8 +29,8 @@ public sealed record HistoryPruneResult(int Results, int Characters)
 
 /// <summary>
 /// Cheap context relief that is independent of summarising (/compact): every model call re-sends all earlier tool results, and many of
-/// them are dead weight. A result is replaced by a one-line marker when it is SUPERSEDED (a file read of a file that was edited or
-/// read again later; an older result of a state query such as build_project that was repeated later with the same arguments) or OLD
+/// them are dead weight. A result is replaced by a one-line marker when it is SUPERSEDED (a file read of a file that was changed
+/// (edit_file, write_file or an apply_* tool) or read again later; an older result of a state query such as build_project that was repeated later with the same arguments) or OLD
 /// (many tool results ago). Rules that keep this safe:
 /// only the text of a tool result changes, so every call keeps its result (pairs stay intact, nothing is removed or reordered);
 /// the most recent turns are never touched; and the history is rewritten in batches (see <see cref="HistoryPruningOptions.MinBatchChars"/>),
@@ -81,7 +81,7 @@ public static class HistoryPruner
         foreach (var r in results)
         {
             if (r.Call is null) continue;
-            if (IsSuccessfulChange(r) && Path(r.Call) is { } changed) lastChange[changed] = r.Order;
+            foreach (var changed in ChangedPaths(r)) lastChange[changed] = r.Order;
             if ((r.Call.Name == ToolNames.ReadFile || SnapshotTools.Contains(r.Call.Name)) && r.Content.Exception is null) lastSame[AgentRunner.CallKey(r.Call)] = r.Order;
         }
 
@@ -144,15 +144,51 @@ public static class HistoryPruner
     private static bool IsUserText(ChatMessage m) =>
         m.Role == ChatRole.User && m.Contents.Any(c => c is TextContent { Text.Length: > 0 }) && !string.Equals(m.Text, AgentRunner.VerificationReminder, StringComparison.Ordinal);
 
-    private static bool IsSuccessfulChange(ResultRef r) =>
-        r.Content.Exception is null && r.Call is { } call &&
-        ((call.Name == ToolNames.EditFile && r.Text.StartsWith("Edited ", StringComparison.Ordinal)) ||
-         (call.Name == ToolNames.WriteFile && r.Text.StartsWith("Wrote ", StringComparison.Ordinal)));
-
-    private static string? Path(FunctionCallContent call)
+    /// <summary>
+    /// The files a successful writing call changed (empty for every other call). edit_file and write_file name the file in the call. The
+    /// apply tools only carry a preview id, so their files are read from the result, which lists them after a fixed prefix
+    /// (<see cref="ToolOutput.AppliedPrefix"/>, <see cref="TestingToolOutput.FormattedPrefix"/>). A failed or rejected call has another
+    /// text and yields nothing. Writing tools whose result does not list the files (run_shell, nuget_add, ef_*, openspec_archive) are not
+    /// guessed at: a read they made stale is only pruned by age. The old name of a file renamed by a refactoring is not listed either.
+    /// </summary>
+    private static IEnumerable<string> ChangedPaths(ResultRef r)
     {
-        if (call.Arguments is null || !call.Arguments.TryGetValue("path", out var value)) return null;
-        var text = ToolArgs.Str(new Dictionary<string, object?> { ["path"] = value }, "path")?.Trim().Replace('\\', '/');
+        if (r.Content.Exception is not null || r.Call is not { } call) return [];
+        switch (call.Name)
+        {
+            case ToolNames.EditFile when r.Text.StartsWith("Edited ", StringComparison.Ordinal):
+            case ToolNames.WriteFile when r.Text.StartsWith("Wrote ", StringComparison.Ordinal):
+                return Path(call) is { } path ? [path] : [];
+            case ToolNames.ApplyRefactoring or ToolNames.ApplySyntaxEdit or ToolNames.ApplyProjectEdit:
+                return ListedPaths(r.Text, ToolOutput.AppliedPrefix);
+            // apply_format_code lists the files dotnet format ran on. One of them may have needed no change; treating it as changed
+            // only costs a repeated read, while missing a reformatted file would keep line numbers that are no longer true.
+            case ToolNames.ApplyFormatCode:
+                return ListedPaths(r.Text, TestingToolOutput.FormattedPrefix);
+            default:
+                return [];
+        }
+    }
+
+    /// <summary>The ", "-separated paths on the first line of <paramref name="text"/> after <paramref name="prefix"/>; nothing when the text starts differently.</summary>
+    private static IEnumerable<string> ListedPaths(string text, string prefix)
+    {
+        if (!text.StartsWith(prefix, StringComparison.Ordinal)) yield break;
+        var end = text.IndexOf('\n', prefix.Length);
+        var list = end < 0 ? text[prefix.Length..] : text[prefix.Length..end];
+        foreach (var item in list.Split(", ", StringSplitOptions.RemoveEmptyEntries))
+            if (Normalize(item) is { } path) yield return path;
+    }
+
+    private static string? Path(FunctionCallContent call) =>
+        call.Arguments is not null && call.Arguments.TryGetValue("path", out var value)
+            ? Normalize(ToolArgs.Str(new Dictionary<string, object?> { ["path"] = value }, "path"))
+            : null;
+
+    /// <summary>One spelling per file, so the path of a read and the path of a later change compare equal ('\\' and a leading "./" are dropped).</summary>
+    private static string? Normalize(string? path)
+    {
+        var text = path?.Trim().Replace('\\', '/');
         if (string.IsNullOrEmpty(text)) return null;
         while (text.StartsWith("./", StringComparison.Ordinal)) text = text[2..];
         return text;

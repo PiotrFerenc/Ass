@@ -32,5 +32,5 @@ internal sealed partial class ToolCatalog
     }
 
     private async Task<string> ApplyProjectEdit([Description("Id returned by preview_edit_project_file.")] string preview_id, CancellationToken ct = default) =>
-        Render(await mediator.Send(new ApplyProjectEditCommand(preview_id), ct), a => $"Applied. Changed files: {string.Join(", ", a.ChangedFiles)}");
+        Render(await mediator.Send(new ApplyProjectEditCommand(preview_id), ct), ToolOutput.Applied);
 }

@@ -283,7 +283,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         Preview(new PreviewGenerateTestSkeletonQuery(Sym(path, line, column, qualified_name)), ct, ToolNames.PreviewGenerateTestSkeleton);
 
     private async Task<string> ApplyRefactoring([Description("Id returned by a preview_* refactoring tool.")] string preview_id, CancellationToken ct = default) =>
-        Render(await mediator.Send(new ApplyRefactoringCommand(preview_id), ct), a => $"Applied. Changed files: {string.Join(", ", a.ChangedFiles)}");
+        Render(await mediator.Send(new ApplyRefactoringCommand(preview_id), ct), ToolOutput.Applied);
 
     private Task<string> PreviewReplaceMember([Description("C# file path.")] string path, [Description("Name of the member to replace.")] string member_name,
         [Description("Complete new member source.")] string new_member_source, CancellationToken ct = default) =>
@@ -298,7 +298,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         Preview(new PreviewRemoveMemberQuery(path, type_name, member_name), ct, ToolNames.PreviewRemoveMember);
 
     private async Task<string> ApplySyntaxEdit([Description("Id returned by a preview_replace/insert/remove_member tool.")] string preview_id, CancellationToken ct = default) =>
-        Render(await mediator.Send(new ApplySyntaxEditCommand(preview_id), ct), a => $"Applied. Changed files: {string.Join(", ", a.ChangedFiles)}");
+        Render(await mediator.Send(new ApplySyntaxEditCommand(preview_id), ct), ToolOutput.Applied);
 
     // ---- build and test ----
     private async Task<string> BuildProject([Description("Optional .csproj/.sln/.slnx or directory path relative to the workspace root (default: the workspace).")] string? project = null,
