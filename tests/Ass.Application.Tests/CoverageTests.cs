@@ -723,6 +723,18 @@ public class CoverageHandlerTests
     }
 
     [Fact]
+    public async Task A_collector_named_only_in_a_central_package_file_is_found()
+    {
+        var store = Store();
+        var repo = Repo("xunit.runner.visualstudio");
+        repo["Directory.Packages.props"] = "<Project><ItemGroup><PackageVersion Include=\"Microsoft.CodeCoverage\" Version=\"17.14.1\" /></ItemGroup></Project>";
+        var shell = new Shell((_, _) => new ShellResult(0, Passed, false, false, TimeSpan.Zero));
+        var r = (await RunHandler(shell, store, repo: repo).Handle(new CoverageRunQuery(), default)).Value;
+        Assert.Contains("Code Coverage;Format=Cobertura", shell.Ran[0].Command);
+        Assert.Contains("No coverage report was produced", r.Note);   // tests ran, nothing was written
+    }
+
+    [Fact]
     public async Task The_testing_platform_extension_is_recognised_and_refused_with_advice()
     {
         var store = Store();
@@ -817,6 +829,28 @@ public class CoverageHandlerTests
         Assert.Equal("coverage.not_measured", r.Error!.Code);
         // "src/Ap" is not a directory prefix of "src/App".
         Assert.Equal("coverage.not_measured", (await ReportHandler(store).Handle(new CoverageReportQuery("src/Ap"), default)).Error!.Code);
+    }
+
+    private sealed class Root : IWorkspaceRoot
+    {
+        public string RootPath => "/ws";
+        public Result<string> Resolve(string path) =>
+            path.Contains("..") ? Result<string>.Fail("path.outside_root", "outside") : path.StartsWith('/') ? path : "/ws/" + path;
+        public string ToRelative(string absolutePath) => absolutePath == "/ws" ? "." : absolutePath["/ws/".Length..];
+    }
+
+    [Fact]
+    public async Task With_a_workspace_root_paths_are_confined_and_may_be_absolute()
+    {
+        var (store, _) = Measured();
+        var handler = new CoverageReportHandler(store, new Nav(_ => Result<IReadOnlyList<OutlineNode>>.Ok([])), new Root(), new Clock(Now));
+
+        Assert.Equal("path.outside_root", (await handler.Handle(new CoverageReportQuery("../elsewhere"), default)).Error!.Code);
+        Assert.Equal(2, (await handler.Handle(new CoverageReportQuery("/ws/src/App"), default)).Value.Summary!.Files);
+        Assert.Equal(3, (await handler.Handle(new CoverageReportQuery("/ws"), default)).Value.Summary!.Files);
+        Assert.Equal("src/App/A.cs", (await handler.Handle(new CoverageReportQuery("/ws/src/App/A.cs", CoverageReportMode.File), default)).Value.File!.Path);
+        // A project file that owns no measured file falls back to its directory.
+        Assert.Equal(1, (await handler.Handle(new CoverageReportQuery("src/Lib/Other.csproj"), default)).Value.Summary!.Files);
     }
 
     [Fact]
