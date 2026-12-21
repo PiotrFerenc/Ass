@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Ass.Application.Abstractions;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -47,11 +49,37 @@ internal static class SymbolResolver
 
         if (!string.IsNullOrWhiteSpace(r.QualifiedName))
         {
-            return await ResolveByNameAsync(r.QualifiedName.Trim(), lease.Solution, ct).ConfigureAwait(false);
+            return await ResolveByNameCachedAsync(r.QualifiedName.Trim(), lease.Solution, ct).ConfigureAwait(false);
         }
         return Result<ISymbol>.Fail("symbol.bad_reference", "Provide either path+line(+column) or a qualified name.");
     }
 
+    /// <summary>
+    /// Answers per solution snapshot. A <see cref="Solution"/> never changes, so what a name resolved to (or that it
+    /// resolved to nothing) holds for as long as that instance is the current one; the workspace hands out the same
+    /// instance until a file changes. The table drops a snapshot's answers together with the snapshot.
+    /// </summary>
+    private static readonly ConditionalWeakTable<Solution, NameCache> Caches = new();
+
+    /// <summary>Test seam: how many names were actually looked up (not answered from the cache) in this snapshot.</summary>
+    internal static int LookupsIn(Solution solution) => Caches.TryGetValue(solution, out var cache) ? cache.Lookups : 0;
+
+    private static async Task<Result<ISymbol>> ResolveByNameCachedAsync(string name, Solution solution, CancellationToken ct)
+    {
+        var cache = Caches.GetValue(solution, static _ => new NameCache());
+        if (cache.TryGet(name, out var known)) { return known; }
+        // A cancelled lookup throws and leaves nothing behind; two concurrent lookups of one name both compute the same answer.
+        var result = await ResolveByNameAsync(name, solution, ct).ConfigureAwait(false);
+        cache.Add(name, result);
+        return result;
+    }
+
+    /// <summary>
+    /// Looks a qualified name up in the whole solution. Overloads: the first declaration is returned (the trailing
+    /// "(…)" of a name is ignored), because navigation only needs a place to start from. The refactoring resolver
+    /// (Ass.Infrastructure.Refactoring.Internal.SymbolResolver) fails with symbol.ambiguous instead, since it is about
+    /// to change exactly one symbol. The difference is deliberate; do not unify them.
+    /// </summary>
     private static async Task<Result<ISymbol>> ResolveByNameAsync(string name, Solution solution, CancellationToken ct)
     {
         var bare = name.Contains('(') ? name[..name.IndexOf('(')] : name;
@@ -61,6 +89,7 @@ internal static class SymbolResolver
         var matches = new List<ISymbol>();
         foreach (var project in solution.Projects)
         {
+            ct.ThrowIfCancellationRequested();
             var found = await SymbolFinder.FindSourceDeclarationsAsync(project, n => n == last, SymbolFilter.TypeAndMember, ct).ConfigureAwait(false);
             matches.AddRange(found.Where(s => s.ToDisplayString(Qualified) == bare));
         }
@@ -72,12 +101,37 @@ internal static class SymbolResolver
         }
 
         // Not declared in source under that spelling: a type from a referenced assembly, or a metadata-style name (A+B, A`1).
+        // The first project that knows the type wins, so a hit stops there. A miss has to ask every project, and there is
+        // no sound way around the compilations: a type may be declared by a source generator (every SDK project has
+        // some), which no document and therefore no declaration index shows, and whether a referenced assembly's type
+        // is returned depends on the ambiguity rules of GetTypeByMetadataName. Roslyn keeps the compilations of a
+        // snapshot, so only the first miss pays for them; after an edit only the changed project and its dependents do.
         foreach (var project in solution.Projects)
         {
+            ct.ThrowIfCancellationRequested();
             var comp = await project.GetCompilationAsync(ct).ConfigureAwait(false);
             var type = comp?.GetTypeByMetadataName(bare);
             if (type is not null) { return Result<ISymbol>.Ok(type); }
         }
         return Result<ISymbol>.Fail("symbol.not_found", $"Symbol '{name}' not found.");
+    }
+
+    /// <summary>Bounded: a turn asks for a handful of names; past the limit the answers are simply looked up again.</summary>
+    private sealed class NameCache
+    {
+        private const int Capacity = 256;
+        private readonly ConcurrentDictionary<string, Result<ISymbol>> _answers = new(StringComparer.Ordinal);
+        private int _lookups;
+
+        public int Lookups => Volatile.Read(ref _lookups);
+
+        public bool TryGet(string name, out Result<ISymbol> answer) => _answers.TryGetValue(name, out answer);
+
+        public void Add(string name, Result<ISymbol> answer)
+        {
+            Interlocked.Increment(ref _lookups);
+            if (_answers.Count >= Capacity) { _answers.Clear(); }
+            _answers[name] = answer;
+        }
     }
 }

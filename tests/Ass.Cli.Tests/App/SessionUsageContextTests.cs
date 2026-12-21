@@ -35,6 +35,25 @@ public class SessionUsageContextTests
     }
 
     [Fact]
+    public void Late_sub_agent_usage_counts_for_totals_cost_and_budget_but_is_no_turn_and_no_context_fill()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { MaxContextWindowTokens = 1000, SessionTokenBudget = 5000, InputPricePerMillionTokens = 1m, OutputPricePerMillionTokens = 2m });
+        u.Add(input: 1000, output: 100, lastCallInput: 300, subAgent: 200, cachedInput: 0, modelCalls: 2);
+        var before = u.Cost!.Value;
+
+        u.AddLateSubAgent(input: 4000, output: 50, cachedInput: 1000, modelCalls: 1);
+
+        Assert.Equal((5000L, 150L, 4250L, 1000L, 3), (u.InputTokens, u.OutputTokens, u.SubAgentTokens, u.CachedInputTokens, u.ModelCalls));
+        Assert.Equal(1, u.Turns);                                             // not a turn of its own
+        Assert.True(u.OverBudget);
+        Assert.Equal(before + 4000m / 1_000_000m + 100m / 1_000_000m, u.Cost);
+        Assert.Null(u.TakeContextWarning());                                  // still 300 of 1000: the main agent's last call
+        u.Reset();
+        Assert.Equal((0L, 0L, 0), (u.TotalTokens, u.SubAgentTokens, u.ModelCalls));
+    }
+
+    [Fact]
     public void Reset_rearms_the_warning()
     {
         var u = Create();

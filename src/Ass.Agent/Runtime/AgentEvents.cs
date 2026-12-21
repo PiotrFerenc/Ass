@@ -23,7 +23,8 @@ public sealed record ApprovalResolved(string RequestId, string ToolName, Approva
 /// the MAIN agent's last model call only: it is the current size of the conversation (context fill), which a sub-agent's own short
 /// conversation says nothing about. <paramref name="CachedInputTokens"/> is the part of <paramref name="InputTokens"/> the endpoint reported as
 /// read from its prompt cache (sub-agents included); <paramref name="ModelCalls"/> is the number of model calls that reported usage, so a
-/// consumer can tell "nothing cached" from "nothing measured yet".
+/// consumer can tell "nothing cached" from "nothing measured yet". Only sub-agent runs started in this turn are counted; usage of a run
+/// that reports after its turn was closed never appears in a later turn (see <see cref="Tools.SubAgentUsage"/>).
 /// </summary>
 public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null, long? SubAgentTokens = null,
     long? CachedInputTokens = null, int ModelCalls = 0) : AgentEvent;

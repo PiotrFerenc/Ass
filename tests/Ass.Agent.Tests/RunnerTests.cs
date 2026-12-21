@@ -64,6 +64,87 @@ public class RunnerTests
     }
 
     [Fact]
+    public async Task A_sub_agent_call_that_completes_after_its_cancelled_turn_is_late_usage_and_never_part_of_the_next_turn()
+    {
+        using var dir = new TempDir();
+        var client = new FakeChatClient();
+        var subUsage = new Ass.Agent.Tools.SubAgentUsage();
+        var late = new List<(long In, long Out, long Cached, int Calls)>();
+        subUsage.LateSink = (i, o, c, n) => late.Add((i, o, c, n));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<UsageDetails>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? inFlight = null;
+        // Stands in for the explore tool: one model call completed, a second one is in flight when the user presses Ctrl+C and
+        // its response arrives only after the runner has closed the turn.
+        var explore = AIFunctionFactory.Create(async (string question, CancellationToken ct) =>
+        {
+            var run = subUsage.Begin();
+            run.Add(new UsageDetails { InputTokenCount = 100, OutputTokenCount = 10 });
+            inFlight = Task.Run(async () => run.Add(await response.Task));
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return "never";
+        }, "explore", "Explores");
+        var runner = new AgentRunner(Harness.BuildAgent(client, dir.Path, [explore]), "fake", "m", "cfg", new MemorySessionStore(), new ScriptedApprovals(), new RecordingHooks(),
+            subAgentUsage: subUsage);
+        client.Call("explore", new Dictionary<string, object?> { ["question"] = "where?" });
+        using var cts = new CancellationTokenSource();
+
+        var turn = Harness.Collect(runner.RunTurnAsync(await runner.NewSessionAsync(default), "hi", cts.Token));
+        await started.Task;
+        cts.Cancel();
+        var cancelled = Assert.IsType<TurnCompleted>((await turn)[^1]);
+
+        // The cancelled turn reports what was known when it closed: the one completed sub-agent call.
+        Assert.True(cancelled.Cancelled);
+        Assert.Equal((100L, 10L, 110L, 1), (cancelled.InputTokens!.Value, cancelled.OutputTokens!.Value, cancelled.SubAgentTokens!.Value, cancelled.ModelCalls));
+        Assert.Empty(late);
+
+        response.SetResult(new UsageDetails { InputTokenCount = 2000, OutputTokenCount = 70, CachedInputTokenCount = 1500 });
+        await inFlight!;
+
+        // Known now, counted now: no further turn is needed for the tokens to reach the session totals.
+        Assert.Equal([(2000L, 70L, 1500L, 1)], late);
+
+        client.Say("again");
+        var next = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(await runner.NewSessionAsync(default), "more", default)))[^1]);
+        Assert.Equal((10L, 5L, 1), (next.InputTokens!.Value, next.OutputTokens!.Value, next.ModelCalls));
+        Assert.Null(next.SubAgentTokens);
+        Assert.Single(late);                                   // exactly once
+        Assert.Equal((0L, 0L, 0L, 0), subUsage.TakeLate());    // and nothing is left waiting
+    }
+
+    [Fact]
+    public async Task Each_turn_reports_only_the_sub_agent_usage_of_its_own_explore_calls()
+    {
+        using var dir = new TempDir();
+        var client = new FakeChatClient();
+        var subUsage = new Ass.Agent.Tools.SubAgentUsage();
+        var late = 0;
+        subUsage.LateSink = (_, _, _, _) => late++;
+        var calls = 0;
+        var explore = AIFunctionFactory.Create((string question) =>
+        {
+            var run = subUsage.Begin();
+            run.Add(++calls == 1 ? new UsageDetails { InputTokenCount = 1000, OutputTokenCount = 50 } : new UsageDetails { InputTokenCount = 400, OutputTokenCount = 30 });
+            return "found";
+        }, "explore", "Explores");
+        var runner = new AgentRunner(Harness.BuildAgent(client, dir.Path, [explore]), "fake", "m", "cfg", new MemorySessionStore(), new ScriptedApprovals(), new RecordingHooks(),
+            subAgentUsage: subUsage);
+        var session = await runner.NewSessionAsync(default);
+
+        client.Call("explore", new Dictionary<string, object?> { ["question"] = "one" }).Say("done");
+        var first = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(session, "hi", default)))[^1]);
+        client.Call("explore", new Dictionary<string, object?> { ["question"] = "two" }).Say("done");
+        var second = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(session, "more", default)))[^1]);
+
+        Assert.Equal((1010L, 55L, 1050L, 2), (first.InputTokens!.Value, first.OutputTokens!.Value, first.SubAgentTokens!.Value, first.ModelCalls));
+        Assert.Equal((410L, 35L, 430L, 2), (second.InputTokens!.Value, second.OutputTokens!.Value, second.SubAgentTokens!.Value, second.ModelCalls));
+        Assert.Equal((10L, 10L), (first.LastInputTokens!.Value, second.LastInputTokens!.Value));   // context fill: the main agent's last call only
+        Assert.Equal(0, late);
+    }
+
+    [Fact]
     public async Task Cached_input_tokens_and_model_calls_are_carried_to_turn_completed()
     {
         var (runner, client, _, _, _, dir) = Make(new ScriptedApprovals());

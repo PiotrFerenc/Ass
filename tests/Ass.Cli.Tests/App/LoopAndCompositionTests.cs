@@ -142,6 +142,30 @@ public class LoopAndCompositionTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(null, 30)]      // key absent: the default
+    [InlineData(5, 5)]
+    [InlineData(0, 0)]          // disabled
+    [InlineData(-10, 0)]        // negative is "disabled" too
+    [InlineData(int.MaxValue, CliServiceCollectionExtensions.MaxWorkspaceIdleUnloadMinutes)] // more than a timer can wait
+    public async Task Workspace_idle_unload_setting_reaches_the_roslyn_workspace_options(int? configured, int expectedMinutes)
+    {
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"));
+            if (configured is { } minutes)
+                await sp.GetRequiredService<ISettingsProvider>().SaveSettingAsync("WorkspaceIdleUnloadMinutes", minutes, default);
+            var options = sp.GetRequiredService<Ass.Infrastructure.Roslyn.Workspace.RoslynWorkspaceOptions>();
+            Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), options.IdleUnloadAfter);
+            Assert.Equal(new Ass.Infrastructure.Roslyn.Workspace.RoslynWorkspaceOptions().SlowRevalidation, options.SlowRevalidation);
+            // One instance for the process, and the workspace service is built from it (arming a timer with it must not throw).
+            Assert.Same(options, sp.GetRequiredService<Ass.Infrastructure.Roslyn.Workspace.RoslynWorkspaceOptions>());
+            Assert.NotNull(sp.GetRequiredService<Ass.Infrastructure.Roslyn.Workspace.IWorkspaceService>());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task Session_host_runs_a_turn_end_to_end_with_a_fake_chat_client()
     {
@@ -197,6 +221,78 @@ public class LoopAndCompositionTests
 
             // Resuming a session saved under another model is reported as incompatible (new runner has other config).
             Assert.Equal(oldSession, host.CurrentSessionId);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static readonly Microsoft.Extensions.AI.UsageDetails LateCall = new() { InputTokenCount = 2000, OutputTokenCount = 70, CachedInputTokenCount = 1500 };
+
+    [Fact]
+    public async Task Late_sub_agent_usage_reaches_the_session_totals_at_once_and_exactly_once()
+    {
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"));
+            var host = sp.GetRequiredService<SessionHost>();
+            await host.InitializeAsync(default);
+            var sub = sp.GetRequiredService<Ass.Agent.Tools.ExploreClientHolder>().Usage;
+            var totals = sp.GetRequiredService<SessionUsage>();
+
+            var run = sub.Begin();   // an explore call starts in a turn ...
+            sub.Take();              // ... the turn is cancelled and closed under it ...
+            run.Add(LateCall);       // ... and the call completes afterwards: no further turn, no command, nothing else happens
+
+            Assert.Equal((2000L, 70L, 2070L, 1500L, 1, 0), (totals.InputTokens, totals.OutputTokens, totals.SubAgentTokens, totals.CachedInputTokens, totals.ModelCalls, totals.Turns));
+
+            await foreach (var _ in host.RunTurnAsync("hi", default)) { }   // the next turn must not report it again
+            Assert.Equal((0L, 0L, 0L, 0), sub.TakeLate());
+            Assert.Equal(2070L, totals.SubAgentTokens);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("resume")]
+    [InlineData("compact")]
+    [InlineData("model")]
+    public async Task Sub_agent_usage_of_the_previous_session_is_dropped_with_its_totals_and_never_booked_on_the_new_session(string reset)
+    {
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"), summarizer: new FixedSummarizer(Result<string>.Ok("SUMMARY")));
+            var host = sp.GetRequiredService<SessionHost>();
+            await host.InitializeAsync(default);
+            var sub = sp.GetRequiredService<Ass.Agent.Tools.ExploreClientHolder>().Usage;
+            var totals = sp.GetRequiredService<SessionUsage>();
+            if (reset != "model") await foreach (var _ in host.RunTurnAsync("hi", default)) { }   // a model change after a turn needs a confirmation
+            var saved = host.CurrentSessionId!;
+
+            var arrived = sub.Begin();
+            var inFlight = sub.Begin();
+            sub.Take();                                   // the turn was cancelled under both calls
+            arrived.Add(LateCall);                        // known before the reset: in the old session's totals
+            Assert.Equal(2070L, totals.SubAgentTokens);
+
+            switch (reset)
+            {
+                case "clear": await host.ClearAsync(default); break;
+                case "resume": Assert.True(await host.ResumeAsync(saved, default)); break;
+                case "compact": Assert.Contains("compacted", await host.CompactAsync(default)); break;
+                default: Assert.True((await host.SetModelAsync("m2", default)).Accepted); break;
+            }
+            Assert.Equal((0L, 0L), (totals.TotalTokens, totals.SubAgentTokens));
+
+            inFlight.Add(LateCall);                       // completes only now: it was the old session's spend, the new totals stay clean
+            Assert.Equal((0L, 0L, 0), (totals.TotalTokens, totals.SubAgentTokens, totals.ModelCalls));
+            Assert.Equal((0L, 0L, 0L, 0), sub.TakeLate());
+
+            var fresh = sub.Begin();                      // the new session keeps counting
+            sub.Take();
+            fresh.Add(LateCall);
+            Assert.Equal(2070L, totals.SubAgentTokens);
         }
         finally { Directory.Delete(root, true); }
     }

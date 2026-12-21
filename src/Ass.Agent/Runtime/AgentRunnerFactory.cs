@@ -5,7 +5,11 @@ using Microsoft.Extensions.AI;
 
 namespace Ass.Agent.Runtime;
 
-public sealed record AgentRuntime(IAgentRunner Runner, Skills.ProjectSkillsStatus SkillsStatus);
+/// <param name="SubAgentUsage">
+/// The accumulator the runner takes sub-agent usage from. The host attaches its session totals to it (late usage) and discards it when
+/// the session is replaced; null when the runtime has no sub-agent.
+/// </param>
+public sealed record AgentRuntime(IAgentRunner Runner, Skills.ProjectSkillsStatus SkillsStatus, Tools.SubAgentUsage? SubAgentUsage = null);
 
 /// <summary>Composition entry point for the UI: loads settings, builds client, harness agent and runner.</summary>
 public interface IAgentRunnerFactory
@@ -44,6 +48,6 @@ internal sealed class AgentRunnerFactory(
         var bundle = await harness.CreateAsync(client.Value, s, selected, ct).ConfigureAwait(false);
         var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard, lessons: lessons,
             pruning: s.HistoryPruning ? HistoryPruningOptions.Default : HistoryPruningOptions.Disabled, subAgentUsage: exploreClient?.Usage);
-        return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus));
+        return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus, exploreClient?.Usage));
     }
 }
