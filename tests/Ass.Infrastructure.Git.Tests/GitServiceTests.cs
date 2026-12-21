@@ -116,6 +116,54 @@ public class GitServiceTests
     }
 
     [Fact]
+    public async Task DiffAll_ShowsStagedAndUnstagedChangesAgainstTheLastCommit()
+    {
+        using var r = new TestRepo();
+        r.Write("staged.txt", "one\n");
+        r.Write("unstaged.txt", "one\n");
+        r.Write("both.txt", "one\n");
+        await r.Git.InitAsync(default);
+        Assert.Equal("", (await r.Git.DiffAllAsync(default)).Value);
+
+        r.Write("staged.txt", "two\n");
+        r.Write("both.txt", "two\n");
+        r.Run("add", "staged.txt", "both.txt");
+        r.Write("unstaged.txt", "two\n");
+        r.Write("both.txt", "three\n");
+        r.Write("untracked.txt", "new\n");
+
+        var d = await r.Git.DiffAllAsync(default);
+        Assert.True(d.IsSuccess, d.Error?.ToString());
+        Assert.Contains("b/staged.txt", d.Value);
+        Assert.Contains("b/unstaged.txt", d.Value);
+        Assert.DoesNotContain("untracked.txt", d.Value);
+        // A file changed in the index and again in the working tree appears once, as the commit will record it.
+        Assert.Single(d.Value.Split('\n'), l => l.StartsWith("diff --git a/both.txt", StringComparison.Ordinal));
+        Assert.Contains("+three", d.Value);
+        Assert.DoesNotContain("-two", d.Value);
+        // The same content as git's own diff against HEAD.
+        Assert.Equal(r.Run("diff", "--no-color", "--no-ext-diff", "HEAD", "--"), d.Value);
+    }
+
+    [Fact]
+    public async Task DiffAll_WithoutACommit_JoinsTheUnstagedAndTheStagedDiff()
+    {
+        using var r = new TestRepo();
+        r.InitWithUser();
+        Assert.Equal("", (await r.Git.DiffAllAsync(default)).Value);   // nothing tracked yet, and no HEAD to compare with
+
+        r.Write("a.txt", "one\n");
+        r.Write("untracked.txt", "new\n");
+        r.Run("add", "a.txt");
+        r.Write("a.txt", "two\n");
+        var d = await r.Git.DiffAllAsync(default);
+        Assert.True(d.IsSuccess, d.Error?.ToString());
+        Assert.Contains("+one", d.Value);                               // staged: the new file
+        Assert.Contains("+two", d.Value);                               // unstaged: the edit on top of it
+        Assert.DoesNotContain("untracked.txt", d.Value);
+    }
+
+    [Fact]
     public async Task Commit_AllAndExplicitPaths_ReturnsHash()
     {
         using var r = new TestRepo();

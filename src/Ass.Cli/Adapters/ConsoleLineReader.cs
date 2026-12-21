@@ -16,6 +16,7 @@ public interface ILineReader
 /// <see cref="LineEditor"/> on the real console with persistent history. The blocking read runs on a worker thread so that a
 /// double Ctrl+C can still end the application while the editor waits for keys. A cancelled read never leaves a second reader
 /// behind: the editor stops, and the one console read that cannot be interrupted is handed to the next <see cref="ReadAsync"/>.
+/// The same key source tells the editor whether more keys are waiting, so a paste is drawn once instead of once per character.
 /// </summary>
 public sealed class ConsoleLineReader : ILineReader
 {

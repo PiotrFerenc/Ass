@@ -78,16 +78,21 @@ internal sealed class GitIgnore
     }
 
     /// <summary>Returns true/false when a rule matched, null otherwise.</summary>
+    /// <remarks>
+    /// The last matching rule decides, so the rules are tried from the last one backwards and the first hit ends the search: a path that
+    /// matches a late rule (or none of the cheap ones before an early regex) no longer pays for every rule of the file. A rule that cannot
+    /// apply (directory-only against a file, a regex that timed out) is skipped exactly as when it was walked forwards.
+    /// </remarks>
     public bool? Match(ReadOnlySpan<char> relativePath, bool isDirectory)
     {
-        bool? result = null;
         // In the regex '$' also matches before a final line feed, so "x\n" is matched like "x". The comparisons reproduce that by dropping one
         // trailing line feed (no fast-path text contains one, so the untrimmed name can never match on its own).
         var path = relativePath;
         if (path.Length > 0 && path[^1] == '\n') path = path[..^1];
         var name = path[(path.LastIndexOf('/') + 1)..];
-        foreach (var r in _rules)
+        for (var i = _rules.Count - 1; i >= 0; i--)
         {
+            var r = _rules[i];
             if (r.DirOnly && !isDirectory) continue;
             bool hit;
             switch (r.Kind)
@@ -101,9 +106,9 @@ internal sealed class GitIgnore
                     catch (RegexMatchTimeoutException) { hit = false; }
                     break;
             }
-            if (hit) result = !r.Negated;
+            if (hit) return !r.Negated;
         }
-        return result;
+        return null;
     }
 }
 

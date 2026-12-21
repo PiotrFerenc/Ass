@@ -162,6 +162,27 @@ internal sealed class GitService(GitCli git, GitGate gate) : IGitService
         return r.Ok ? r.Stdout : Result<string>.Fail("git.diff_failed", r.Error);
     }
 
+    /// <summary>
+    /// Staged and unstaged changes in one process: <c>git diff HEAD</c> compares the working tree with the last commit, which is what
+    /// <c>git add -A</c> followed by a commit records for tracked files. (Two calls of <see cref="DiffAsync"/> cannot overlap: both wait
+    /// for the same gate.) Without a commit there is no HEAD to compare with, so that case keeps the two diffs, under one gate entry.
+    /// </summary>
+    public async Task<Result<string>> DiffAllAsync(CancellationToken ct)
+    {
+        using var _ = await gate.EnterAsync(ct);
+        var env = new Dictionary<string, string> { ["GIT_OPTIONAL_LOCKS"] = "0" };
+        var r = await git.RunAsync(["diff", "--no-color", "--no-ext-diff", "HEAD", "--"], ct, env);
+        if (r.Ok) return r.Stdout;
+        if (await git.HasHeadAsync(ct)) return Result<string>.Fail("git.diff_failed", r.Error);
+
+        var unstaged = await git.RunAsync(["diff", "--no-color", "--no-ext-diff", "--"], ct, env);
+        if (!unstaged.Ok) return Result<string>.Fail("git.diff_failed", unstaged.Error);
+        var staged = await git.RunAsync(["diff", "--no-color", "--no-ext-diff", "--cached", "--"], ct, env);
+        if (!staged.Ok) return Result<string>.Fail("git.diff_failed", staged.Error);
+        if (staged.Stdout.Length == 0) return unstaged.Stdout;
+        return unstaged.Stdout.Length == 0 ? staged.Stdout : unstaged.Stdout + "\n" + staged.Stdout;
+    }
+
     public async Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(message))
