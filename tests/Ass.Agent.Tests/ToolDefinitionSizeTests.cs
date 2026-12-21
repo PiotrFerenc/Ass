@@ -37,24 +37,26 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
     [Fact]
     public void Tool_definitions_stay_within_their_budget()
     {
-        // Sent with every model request. Measured before the trim: 67 tools, 18 799 description + 24 927 schema characters.
+        // Sent with every model request. Measured before the first trim: 67 tools, 18 799 description + 24 927 schema characters;
+        // after the second one: 13 566 description, 8 425 parameter description and 23 984 schema characters.
         // Raise a budget deliberately when a tool is added, not by accident when a description grows.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
-        Assert.True(all.Descriptions <= 15_500, $"descriptions: {all.Descriptions}");
-        Assert.True(all.Schemas <= 24_500, $"schemas: {all.Schemas}");
+        Assert.True(all.Descriptions <= 14_000, $"descriptions: {all.Descriptions}");
+        Assert.True(all.ParameterDescriptions <= 8_700, $"parameter descriptions: {all.ParameterDescriptions}");
+        Assert.True(all.Schemas <= 24_200, $"schemas: {all.Schemas}");
 
         // A workspace without EF Core, knowledge base and openspec/ gets 12 tools fewer.
         var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false, false).Select(host.Tools));
         Assert.Equal(all.Count - 12, core.Count);
-        Assert.True(core.Descriptions <= 12_500, $"descriptions: {core.Descriptions}");
-        Assert.True(core.Schemas <= 20_500, $"schemas: {core.Schemas}");
+        Assert.True(core.Descriptions <= 11_000, $"descriptions: {core.Descriptions}");
+        Assert.True(core.Schemas <= 19_400, $"schemas: {core.Schemas}");
     }
 
     [Fact]
     public void No_single_description_is_a_wall_of_text()
     {
         using var host = new ToolHost();
-        Assert.All(host.Tools, t => Assert.True(t.Description.Length <= 750, $"{t.Name}: {t.Description.Length}"));
+        Assert.All(host.Tools, t => Assert.True(t.Description.Length <= 600, $"{t.Name}: {t.Description.Length}"));
     }
 }

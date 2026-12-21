@@ -67,6 +67,16 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     private const string SymColumn = "1-based column.";
     private const string SymName = "Fully qualified name, instead of path/line/column.";
 
+    // Parameters that recur across tools get one short wording. Whether a parameter is optional is already in the schema
+    // ("required"), so no description repeats it; "workspace-relative" stands for "relative to the workspace root".
+    private const string WsPath = "Workspace-relative path.";
+    private const string CsPath = "C# file path.";
+    private const string OffsetLine = "First line to read (1-based, default 1).";
+    private const string MaxLines = "Maximum number of lines.";
+    private const string ScopePath = "Solution, project file or directory, workspace-relative (default: the whole workspace).";
+    private const string ProjOrSln = "Project or solution, workspace-relative (default: the whole workspace).";
+    private const string TestProj = "Test project or solution, workspace-relative (default: the whole workspace).";
+
     /// <summary>
     /// What a preview tool cannot do. Kept out of the tool descriptions (they are sent with every request) and appended to the error
     /// instead, which is the only moment the model needs it.
@@ -102,26 +112,26 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         {
             Fn(ToolNames.ReadFile, "Reads a text file inside the workspace as numbered lines (the numbers are not part of the file). Long files come in pages: the result ends with the offset_line to continue from.", ReadFile),
             Fn(ToolNames.WriteFile, "Creates or overwrites a whole file inside the workspace. Requires user approval. Prefer edit_file for small changes; never write under .ass/ (except .ass/plans/ for saved plans and notes).", WriteFile),
-            Fn(ToolNames.EditFile, "Replaces exact text in a file. old_text must match exactly once (including whitespace) unless replace_all is true. Requires user approval. Returns a one-line summary (line counts and changed line range), not the diff; with replace_all a short diff is included.", EditFile),
-            Fn(ToolNames.Glob, "Lists files matching a glob pattern (e.g. 'src/**/*.cs'). Respects .gitignore. Output is capped.", Glob),
-            Fn(ToolNames.Grep, "Searches file contents with a regular expression. Optional glob filter limits the files searched. Returns 'path:line: text' (line is 1-based). Output is capped.", Grep),
+            Fn(ToolNames.EditFile, "Replaces exact text in a file. old_text must match exactly once (including whitespace) unless replace_all is true. Requires user approval. Returns a one-line summary, not the diff (a short diff with replace_all).", EditFile),
+            Fn(ToolNames.Glob, "Lists files matching a glob pattern (e.g. 'src/**/*.cs'). Respects .gitignore.", Glob),
+            Fn(ToolNames.Grep, "Searches file contents with a regular expression. Optional glob filter limits the files searched. Returns 'path:line: text' (line is 1-based).", Grep),
             Fn(ToolNames.RunShell, "Runs a shell command in the workspace. Safe, allow-listed commands run immediately; others need user approval; denied commands fail. Output is capped and the command is killed on timeout.", RunShell),
             Fn(ToolNames.GitStatus, "Shows the current git branch and changed files.", GitStatus),
-            Fn(ToolNames.GitDiff, "Shows the git diff of the working tree (or of staged changes with staged=true), optionally for one path. Output is capped.", GitDiff),
+            Fn(ToolNames.GitDiff, "Shows the git diff of the working tree (or of staged changes with staged=true), optionally for one path.", GitDiff),
             Fn(ToolNames.GitCommit, "Commits changes with the given message (optionally only the listed paths). Requires user approval. Returns the commit id.", GitCommit),
             Fn(ToolNames.GitCreateBranch, "Creates a new git branch AND SWITCHES the working tree to it. Requires user approval.", GitCreateBranch),
-            Fn(ToolNames.FindSymbols, "Finds C# symbols (types, members) by name using Roslyn. Results are capped.", FindSymbols),
+            Fn(ToolNames.FindSymbols, "Finds C# symbols (types, members) by name using Roslyn.", FindSymbols),
             Fn(ToolNames.GoToDefinition, "Finds the definition of a symbol (path+line+column or qualified_name).", GoToDefinition),
-            Fn(ToolNames.FindReferences, "Finds all references of a symbol (path+line+column or qualified_name). Results are capped.", FindReferences),
+            Fn(ToolNames.FindReferences, "Finds all references of a symbol (path+line+column or qualified_name).", FindReferences),
             Fn(ToolNames.GetOutline, "Lists the declarations (types, members) of a C# file as an indented outline with 1-based line numbers.", GetOutline),
             Fn(ToolNames.GetTypeHierarchy, "Shows base types and derived/implementing types of a type (path+line+column or qualified_name).", GetTypeHierarchy),
-            Fn(ToolNames.GetDiagnostics, "Returns compiler and analyzer diagnostics for a file, a project (.csproj) or, when path is omitted, the whole solution. Results are capped.", GetDiagnostics),
+            Fn(ToolNames.GetDiagnostics, "Returns compiler and analyzer diagnostics for a file, a project (.csproj) or, when path is omitted, the whole solution.", GetDiagnostics),
             Fn(ToolNames.PreviewRename, "Previews a Roslyn rename of a symbol across the solution. Read-only; returns a diff and a preview_id to pass to apply_refactoring.", PreviewRename),
             Fn(ToolNames.PreviewExtractMethod, "Previews extracting the statements in lines start_line..end_line (1-based, inclusive) into a new method. Read-only; apply with apply_refactoring.", PreviewExtractMethod),
             Fn(ToolNames.PreviewChangeSignature, "Previews changing a method signature (path+line+column or qualified_name) to new_signature, updating call sites. Keep the method name; every added parameter needs a default value. Read-only; apply with apply_refactoring.", PreviewChangeSignature),
             Fn(ToolNames.PreviewOrganizeUsings, "Previews sorting and removing unused using directives in a file. Read-only; apply with apply_refactoring.", PreviewOrganizeUsings),
             Fn(ToolNames.PreviewApplyCodeFix, "Previews the code fix for diagnostic_id (e.g. 'CS8019') reported on the given 1-based line. Read-only; apply with apply_refactoring.", PreviewApplyCodeFix),
-            Fn(ToolNames.PreviewExtractInterface, "Previews extracting an interface from a class or struct (path+line+column or qualified_name) into a NEW file '<interface_name>.cs' next to it, with its public instance methods, properties and indexers (or only those named in members), and adds the interface to the type's base list. Usings are copied: run preview_organize_usings afterwards. Read-only; apply with apply_refactoring.", PreviewExtractInterface),
+            Fn(ToolNames.PreviewExtractInterface, "Previews extracting an interface from a class or struct (path+line+column or qualified_name) into a NEW file '<interface_name>.cs' next to it, from its public instance methods, properties and indexers (or only 'members'), and adds it to the type's base list. Usings are copied: run preview_organize_usings afterwards. Read-only; apply with apply_refactoring.", PreviewExtractInterface),
             Fn(ToolNames.PreviewMoveTypeToFile, "Previews moving the top-level type type_name out of a C# file that declares several types into '<type_name>.cs' in the same folder (usings and namespace form are kept). Read-only; apply with apply_refactoring.", PreviewMoveTypeToFile),
             Fn(ToolNames.PreviewRenameFileToType, "Previews renaming a C# file so its name matches the single top-level type it declares. Read-only; apply with apply_refactoring.", PreviewRenameFileToType),
             Fn(ToolNames.PreviewGenerateTestSkeleton, "Previews a NEW xunit test class '<Type>Tests' in the test project that references the source project, with one failing placeholder [Fact] per public method (or only for the given method). Target: path+line+column or qualified_name. Read-only; apply with apply_refactoring.", PreviewGenerateTestSkeleton),
@@ -130,8 +140,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
             Fn(ToolNames.PreviewInsertMember, "Previews inserting a member into the type type_name of a C# file. Read-only; apply with apply_syntax_edit.", PreviewInsertMember),
             Fn(ToolNames.PreviewRemoveMember, "Previews removing a member from the type type_name of a C# file. Read-only; apply with apply_syntax_edit.", PreviewRemoveMember),
             Fn(ToolNames.ApplySyntaxEdit, "Applies a syntax edit previewed by preview_replace_member/insert_member/remove_member, by preview_id. Requires user approval.", ApplySyntaxEdit),
-            Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution path and returns 'Build succeeded' or the error/warning counts plus the MSBuild diagnostics (code, file(line,col), message), errors first, capped at 50. Fix errors with edit_file, then call again.", BuildProject),
-            Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project, optionally with a VSTest filter such as 'FullyQualifiedName~MyClass'. Returns passed/failed/skipped counts and the failed tests (name, short message, file:line), capped at 30; the build diagnostics instead if the build fails.", RunTests),
+            Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution and returns 'Build succeeded' or the error/warning counts plus the MSBuild diagnostics (code, file(line,col), message), errors first, capped at 50.", BuildProject),
+            Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project, optionally with a VSTest filter. Returns passed/failed/skipped counts and the failed tests (name, short message, file:line), capped at 30; the build diagnostics instead if the build fails.", RunTests),
         };
         tools.AddRange(NavigationTools());
         tools.AddRange(TestingTools());
@@ -169,16 +179,16 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     }
 
     // ---- files ----
-    private async Task<string> ReadFile([Description("Path relative to the workspace root.")] string path,
-        [Description("First line to read (1-based). Default 1.")] int? offset_line = null,
-        [Description("Maximum number of lines to return.")] int? max_lines = null, CancellationToken ct = default) =>
+    private async Task<string> ReadFile([Description(WsPath)] string path,
+        [Description(OffsetLine)] int? offset_line = null,
+        [Description(MaxLines)] int? max_lines = null, CancellationToken ct = default) =>
         Render(await mediator.Send(new ReadFileQuery(path, offset_line, max_lines), ct), f => ToolOutput.File(f, offset_line));
 
-    private async Task<string> WriteFile([Description("Path relative to the workspace root.")] string path,
+    private async Task<string> WriteFile([Description(WsPath)] string path,
         [Description("Complete new file content.")] string content, CancellationToken ct = default) =>
         Render(await mediator.Send(new WriteFileCommand(path, content), ct), _ => $"Wrote {content.Length} characters to {path}.");
 
-    private async Task<string> EditFile([Description("Path relative to the workspace root.")] string path,
+    private async Task<string> EditFile([Description(WsPath)] string path,
         [Description("Exact text to find.")] string old_text, [Description("Replacement text.")] string new_text,
         [Description("Replace every occurrence instead of requiring exactly one.")] bool replace_all = false, CancellationToken ct = default) =>
         Render(await mediator.Send(new EditFileCommand(path, old_text, new_text, replace_all), ct), d => ToolOutput.Edited(d, replace_all));
@@ -187,7 +197,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         Render(await mediator.Send(new GlobFilesQuery(pattern), ct), m => ToolOutput.Lines(m.Select(x => x.Path), "No files matched."));
 
     private async Task<string> Grep([Description("Regular expression.")] string pattern,
-        [Description("Optional glob restricting the searched files.")] string? glob = null,
+        [Description("Glob restricting the searched files.")] string? glob = null,
         [Description("Case-insensitive match.")] bool ignore_case = false,
         [Description("Maximum number of matches (default 200).")] int max_results = 200, CancellationToken ct = default) =>
         Render(await mediator.Send(new GrepFilesQuery(new GrepOptions(pattern, Blank(glob), ignore_case, max_results)), ct),
@@ -196,7 +206,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
 
     // ---- shell ----
     private async Task<string> RunShell([Description("Command line to run.")] string command,
-        [Description("Working directory relative to the workspace root (default: root).")] string? working_directory = null,
+        [Description("Working directory, workspace-relative (default: the root).")] string? working_directory = null,
         [Description("Timeout in seconds (default from settings).")] int? timeout_seconds = null, CancellationToken ct = default)
     {
         var timeout = timeout_seconds is > 0 ? TimeSpan.FromSeconds(timeout_seconds.Value) : (TimeSpan?)null;
@@ -234,7 +244,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description(SymColumn)] int? column = null, [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Render(await mediator.Send(new FindReferencesQuery(Sym(path, line, column, qualified_name)), ct), ToolOutput.References);
 
-    private async Task<string> GetOutline([Description("C# file path.")] string path, CancellationToken ct = default) =>
+    private async Task<string> GetOutline([Description(CsPath)] string path, CancellationToken ct = default) =>
         Render(await mediator.Send(new GetOutlineQuery(path), ct), ToolOutput.Outline);
 
     private async Task<string> GetTypeHierarchy([Description(SymPath)] string? path = null, [Description(SymLine)] int? line = null,
@@ -250,7 +260,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Preview(new PreviewRenameQuery(Sym(path, line, column, qualified_name), new_name), ct, ToolNames.PreviewRename);
 
-    private Task<string> PreviewExtractMethod([Description("C# file path.")] string path, [Description("First line of the selection (1-based).")] int start_line,
+    private Task<string> PreviewExtractMethod([Description(CsPath)] string path, [Description("First line of the selection (1-based).")] int start_line,
         [Description("Last line of the selection (1-based, inclusive).")] int end_line, [Description("Name of the new method.")] string method_name, CancellationToken ct = default) =>
         Preview(new PreviewExtractMethodQuery(path, start_line, end_line, method_name), ct, ToolNames.PreviewExtractMethod);
 
@@ -259,10 +269,10 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Preview(new PreviewChangeSignatureQuery(Sym(path, line, column, qualified_name), new_signature), ct, ToolNames.PreviewChangeSignature);
 
-    private Task<string> PreviewOrganizeUsings([Description("C# file path.")] string path, CancellationToken ct = default) =>
+    private Task<string> PreviewOrganizeUsings([Description(CsPath)] string path, CancellationToken ct = default) =>
         Preview(new PreviewOrganizeUsingsQuery(path), ct, ToolNames.PreviewOrganizeUsings);
 
-    private Task<string> PreviewApplyCodeFix([Description("C# file path.")] string path, [Description("Diagnostic id, e.g. CS0219.")] string diagnostic_id,
+    private Task<string> PreviewApplyCodeFix([Description(CsPath)] string path, [Description("Diagnostic id, e.g. CS0219.")] string diagnostic_id,
         [Description("1-based line of the diagnostic.")] int line, CancellationToken ct = default) =>
         Preview(new PreviewApplyCodeFixQuery(path, diagnostic_id, line), ct, ToolNames.PreviewApplyCodeFix);
 
@@ -272,10 +282,10 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Preview(new PreviewExtractInterfaceQuery(Sym(path, line, column, qualified_name), interface_name, members), ct, ToolNames.PreviewExtractInterface);
 
-    private Task<string> PreviewMoveTypeToFile([Description("C# file path declaring several types.")] string path, [Description("Name of the top-level type to move.")] string type_name, CancellationToken ct = default) =>
+    private Task<string> PreviewMoveTypeToFile([Description(CsPath)] string path, [Description("Name of the top-level type to move.")] string type_name, CancellationToken ct = default) =>
         Preview(new PreviewMoveTypeToFileQuery(path, type_name), ct, ToolNames.PreviewMoveTypeToFile);
 
-    private Task<string> PreviewRenameFileToType([Description("C# file path.")] string path, CancellationToken ct = default) =>
+    private Task<string> PreviewRenameFileToType([Description(CsPath)] string path, CancellationToken ct = default) =>
         Preview(new PreviewRenameFileToTypeQuery(path), ct, ToolNames.PreviewRenameFileToType);
 
     private Task<string> PreviewGenerateTestSkeleton([Description(SymPath)] string? path = null, [Description(SymLine)] int? line = null,
@@ -285,27 +295,27 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     private async Task<string> ApplyRefactoring([Description("Id returned by a preview_* refactoring tool.")] string preview_id, CancellationToken ct = default) =>
         Render(await mediator.Send(new ApplyRefactoringCommand(preview_id), ct), ToolOutput.Applied);
 
-    private Task<string> PreviewReplaceMember([Description("C# file path.")] string path, [Description("Name of the member to replace.")] string member_name,
+    private Task<string> PreviewReplaceMember([Description(CsPath)] string path, [Description("Name of the member to replace.")] string member_name,
         [Description("Complete new member source.")] string new_member_source, CancellationToken ct = default) =>
         Preview(new PreviewReplaceMemberQuery(path, member_name, new_member_source), ct, ToolNames.PreviewReplaceMember);
 
-    private Task<string> PreviewInsertMember([Description("C# file path.")] string path, [Description("Name of the containing type.")] string type_name,
+    private Task<string> PreviewInsertMember([Description(CsPath)] string path, [Description("Name of the containing type.")] string type_name,
         [Description("Member source to insert.")] string member_source, CancellationToken ct = default) =>
         Preview(new PreviewInsertMemberQuery(path, type_name, member_source), ct, ToolNames.PreviewInsertMember);
 
-    private Task<string> PreviewRemoveMember([Description("C# file path.")] string path, [Description("Name of the containing type.")] string type_name,
+    private Task<string> PreviewRemoveMember([Description(CsPath)] string path, [Description("Name of the containing type.")] string type_name,
         [Description("Name of the member to remove.")] string member_name, CancellationToken ct = default) =>
         Preview(new PreviewRemoveMemberQuery(path, type_name, member_name), ct, ToolNames.PreviewRemoveMember);
 
-    private async Task<string> ApplySyntaxEdit([Description("Id returned by a preview_replace/insert/remove_member tool.")] string preview_id, CancellationToken ct = default) =>
+    private async Task<string> ApplySyntaxEdit([Description("Id returned by a preview_*_member tool.")] string preview_id, CancellationToken ct = default) =>
         Render(await mediator.Send(new ApplySyntaxEditCommand(preview_id), ct), ToolOutput.Applied);
 
     // ---- build and test ----
-    private async Task<string> BuildProject([Description("Optional .csproj/.sln/.slnx or directory path relative to the workspace root (default: the workspace).")] string? project = null,
-        [Description("Optional build configuration, e.g. Debug or Release.")] string? configuration = null, CancellationToken ct = default) =>
+    private async Task<string> BuildProject([Description(ScopePath)] string? project = null,
+        [Description("Build configuration, e.g. Debug or Release.")] string? configuration = null, CancellationToken ct = default) =>
         Render(await mediator.Send(new BuildProjectQuery(Blank(project), Blank(configuration)), ct), BuildToolOutput.Build);
 
-    private async Task<string> RunTests([Description("Optional test project/solution path relative to the workspace root (default: the workspace).")] string? project = null,
-        [Description("Optional VSTest filter, e.g. 'FullyQualifiedName~MyClass' or 'Name=MyTest'. No '&', '|', quotes or shell metacharacters.")] string? filter = null, CancellationToken ct = default) =>
+    private async Task<string> RunTests([Description(TestProj)] string? project = null,
+        [Description("VSTest filter, e.g. 'FullyQualifiedName~MyClass' or 'Name=MyTest'. No '&', '|', quotes or shell metacharacters.")] string? filter = null, CancellationToken ct = default) =>
         Render(await mediator.Send(new RunTestsQuery(Blank(project), Blank(filter)), ct), BuildToolOutput.Tests);
 }
