@@ -61,6 +61,7 @@ Keys of the `Ass` section (the file may contain comments and trailing commas):
 | `CachedInputPricePerMillionTokens` | none | Optional; price of input tokens the endpoint reports as read from its prompt cache. They are counted as part of the input tokens; when the key is not set they cost the input price. |
 | `SessionTokenBudget` | none | Optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`. |
 | `CompactionThresholdPercent` | `75` | Context fill (input tokens of the last model call against `MaxContextWindowTokens`) at which Ass offers `y/n` to compact the conversation; `0` disables the offer (`/compact` still works). |
+| `WorkspaceIdleUnloadMinutes` | `30` | Minutes without use after which the loaded solution (Roslyn workspace) is dropped to free memory; the next use loads it again. `0` (or a negative value) keeps it for the whole session; at most 43200 (30 days). Read once at start, a restart is needed to change it. |
 | `HistoryPruning` | `true` | Replaces superseded and old tool results by one-line markers (see below); `false` keeps every result. |
 | `KnowledgeBasePath` | none | Optional; directory with your documents, see *Knowledge base*. |
 | `SharedLessonsPath` | none | Optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*. |

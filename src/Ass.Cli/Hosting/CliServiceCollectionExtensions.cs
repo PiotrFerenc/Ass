@@ -12,6 +12,7 @@ using Ass.Infrastructure.Git;
 using Ass.Infrastructure.Persistence;
 using Ass.Infrastructure.Refactoring;
 using Ass.Infrastructure.Roslyn;
+using Ass.Infrastructure.Roslyn.Workspace;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Spectre.Console;
@@ -38,6 +39,14 @@ public static class CliServiceCollectionExtensions
             o.WriteWarning = msg => { ansi.Write(new Text(msg, Theme.For(ansi).Warning)); ansi.WriteLine(); };
         });
         services.AddGitInfrastructure(paths.WorkspaceRoot);
+        // Registered before AddRoslynInfrastructure, whose own default options are added with TryAdd and so give way to this one.
+        // A factory, not the configure delegate: that one runs while the container is still being described, before settings can be read.
+        services.AddSingleton(sp =>
+        {
+            // Read once, when the workspace service is first created; changing Ass:WorkspaceIdleUnloadMinutes needs a restart (like the knowledge base).
+            var settings = sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+            return new RoslynWorkspaceOptions { IdleUnloadAfter = IdleUnloadAfter(settings.WorkspaceIdleUnloadMinutes) };
+        });
         services.AddRoslynInfrastructure();
         services.AddRefactoringInfrastructure();
 
@@ -102,4 +111,13 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<ChatLoop>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
         return services;
     }
+
+    /// <summary>Longest idle time accepted from the settings: a timer cannot wait longer than about 49 days, and a larger value would make arming it throw.</summary>
+    internal const int MaxWorkspaceIdleUnloadMinutes = 30 * 24 * 60;
+
+    /// <summary>
+    /// Ass:WorkspaceIdleUnloadMinutes as the workspace option: zero or negative means "never unload" (<see cref="TimeSpan.Zero"/>),
+    /// anything above <see cref="MaxWorkspaceIdleUnloadMinutes"/> is cut down to it.
+    /// </summary>
+    internal static TimeSpan IdleUnloadAfter(int minutes) => TimeSpan.FromMinutes(Math.Clamp(minutes, 0, MaxWorkspaceIdleUnloadMinutes));
 }
