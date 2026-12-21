@@ -16,12 +16,18 @@ public static class MSBuildOutputParser
     public const int MaxDiagnostics = 50;
     private const int MaxMessageChars = 300;
 
+    /// <summary>
+    /// Only a guard against pathological input. Generous on purpose: a timed-out line is dropped, and on a starved machine (parallel
+    /// test hosts in CI) one second was not always enough for the first match, which lost the only error line of a build.
+    /// </summary>
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(10);
+
     private static readonly Regex Line = new(
         @"^\s*(?:\d+>)?(?<file>.+?)(?:\((?<line>\d+)(?:,(?<col>\d+))?(?:,\d+,\d+)?\))?\s*:\s*(?<sev>error|warning)\s+(?<code>[A-Za-z]+\d+)\s*:\s*(?<msg>.*)$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout);
 
     private static readonly Regex ProjectSuffix = new(@"\s\[(?<proj>[^\[\]]+\.(?:csproj|vbproj|fsproj|proj|sln|slnx|props|targets))\]\s*$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, MatchTimeout);
 
     public static MSBuildReport Parse(string? output, string? workspaceRoot = null, int max = MaxDiagnostics) =>
         ParseLines(SplitLines(output), workspaceRoot, max);

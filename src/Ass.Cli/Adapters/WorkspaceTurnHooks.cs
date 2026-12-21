@@ -4,7 +4,7 @@ using Ass.Infrastructure.Roslyn.Workspace;
 
 namespace Ass.Cli.Adapters;
 
-/// <summary>Workspace lifecycle at a turn boundary (AR-3a): the loaded workspace is kept, but the user may have edited
+/// <summary>Workspace lifecycle at a turn boundary (AR-3g): the loaded workspace is kept, but the user may have edited
 /// files since the last turn, so it is checked against the disk, in the background, before the first tool needs it (AR-3d).
 /// ITurnContext.BeginTurn is already handled by the agent's built-in hook.</summary>
 public sealed class WorkspaceTurnHooks(IWorkspaceService workspace, IRefactoringTurnReset? previews = null, WorkspaceInvalidator? invalidator = null) : IAgentTurnHooks

@@ -1,6 +1,6 @@
 namespace Ass.Infrastructure.Roslyn.Workspace;
 
-/// <summary>Tuning of the Roslyn workspace kept across turns (AR-3a).</summary>
+/// <summary>Tuning of the Roslyn workspace kept across turns (AR-3g).</summary>
 public sealed class RoslynWorkspaceOptions
 {
     /// <summary>
