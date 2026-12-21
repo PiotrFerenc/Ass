@@ -24,6 +24,7 @@ env:
   # They are pinned to empty here so that it stays off even if someone defines them at repository level.
   ASS_BENCH_SLN: ""
   ASS_BENCH_FILE: ""
+  ASS_BENCH_GENERATE: ""
 
 jobs:
   test:
