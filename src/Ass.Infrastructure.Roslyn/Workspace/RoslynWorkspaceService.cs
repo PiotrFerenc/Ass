@@ -1,5 +1,7 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
 using Ass.Domain.Common;
 using Microsoft.CodeAnalysis;
@@ -12,15 +14,19 @@ namespace Ass.Infrastructure.Roslyn.Workspace;
 /// <summary>
 /// Keeps one loaded workspace across turns (AR-3a..AR-3f): lazy load, serialised leases, in-place text updates for our
 /// own writes, and a cheap revalidation against the disk whenever something may have changed behind our back
-/// (<see cref="BeginTurn"/>, <see cref="Invalidate"/>). Revalidation re-reads changed documents in place and reloads
-/// only when a build input or the set of source files changed. The disk always wins: when in doubt, reload.
+/// (<see cref="BeginTurn"/>, <see cref="Invalidate"/>). Revalidation re-reads changed documents in place, adds and
+/// removes documents for source files that appeared or disappeared in projects that use the SDK's default globs, and
+/// reloads when a build input changed or when it cannot tell which project a file belongs to. The disk always wins:
+/// when in doubt, reload. A workspace that is not used for a while is dropped (<see cref="RoslynWorkspaceOptions"/>).
 /// Swappable behind <see cref="IWorkspaceService"/> (AR-3g).
 /// </summary>
-internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
+internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDisposable
 {
     private static readonly string[] BuildInputNames =
         ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", ".editorconfig", "global.json"];
-    private static readonly string[] BuildInputExtensions = [".csproj", ".sln", ".slnx", ".props", ".targets", ".globalconfig"];
+    private static readonly string[] BuildInputExtensions = [".csproj", ".sln", ".slnx", ".props", ".targets", ".globalconfig", ".projitems"];
+    /// <summary>Text in a project or imported file that can make the Compile items differ from the SDK's default globs.</summary>
+    private static readonly string[] GlobMarkers = ["<Compile", "EnableDefaultCompileItems", "EnableDefaultItems", "DefaultItemExcludes"];
 
     private readonly IWorkspaceRoot _root;
     private readonly ILogger<RoslynWorkspaceService> _log;
@@ -32,11 +38,22 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     // Guarded by _stateLock: a load is running (under the gate), and the writes our tools reported meanwhile.
     private bool _loading;
     private readonly Dictionary<string, string> _writesDuringLoad = new(StringComparer.Ordinal);
+    // Guarded by _stateLock.
+    private bool _disposed;
+    private WorkspaceScope? _lastScope;
+    private Timer? _prefetchTimer;
+    private readonly RoslynWorkspaceOptions _options;
+    /// <summary>Cancels background loads on Dispose, so they do not finish into a workspace nobody owns.</summary>
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly Timer? _idleTimer;
+    private long _lastUsed = Stopwatch.GetTimestamp();
 
-    public RoslynWorkspaceService(IWorkspaceRoot root, ILogger<RoslynWorkspaceService> log)
+    public RoslynWorkspaceService(IWorkspaceRoot root, ILogger<RoslynWorkspaceService> log, RoslynWorkspaceOptions? options = null)
     {
         _root = root;
         _log = log;
+        _options = options ?? new RoslynWorkspaceOptions();
+        if (_options.IdleUnloadAfter > TimeSpan.Zero) { _idleTimer = new Timer(_ => UnloadIfIdle()); }
     }
 
     /// <summary>Test hook: completes when the last prefetch finished.</summary>
@@ -47,6 +64,17 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     /// <summary>Test hooks: how many times MSBuild opened a solution/project, and how many documents revalidation re-read.</summary>
     internal int LoadCount;
     internal int RefreshedDocuments;
+    /// <summary>Test hooks: documents added to / removed from the loaded solution by revalidation, and idle unloads.</summary>
+    internal int AddedDocumentCount;
+    internal int RemovedDocumentCount;
+    internal int IdleUnloads;
+    /// <summary>
+    /// How long to wait before refreshing in the background after the service itself asked for a check (a build input
+    /// written by our tools, a rename it could not follow in place); further requests restart the wait.
+    /// </summary>
+    internal TimeSpan PrefetchDelay { get; set; } = TimeSpan.FromMilliseconds(250);
+    /// <summary>Test hook: runs inside revalidation, after the disk was walked and before anything is applied.</summary>
+    internal Action? RevalidationWalked;
     /// <summary>Test hook: runs once MSBuild is about to open a solution/project.</summary>
     internal Action? LoadStarting;
 
@@ -55,8 +83,13 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            lock (_stateLock) { ObjectDisposedException.ThrowIf(_disposed, this); }
             var state = await EnsureLoadedAsync(scope, ct).ConfigureAwait(false);
-            lock (_stateLock) { state.Leases++; }
+            lock (_stateLock)
+            {
+                state.Leases++;
+                _lastScope = scope;
+            }
             return new Lease(this, state);
         }
         catch
@@ -70,7 +103,8 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     {
         lock (_stateLock)
         {
-            if (!_prefetch.IsCompleted) { return; }
+            if (_disposed || !_prefetch.IsCompleted) { return; }
+            var ct = _disposeCts.Token;
             _prefetch = Task.Run(async () =>
             {
                 // Run again when something was invalidated while we were loading, so the next tool does not pay for it.
@@ -78,7 +112,7 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
                 {
                     try
                     {
-                        await using var lease = await AcquireAsync(scope, CancellationToken.None).ConfigureAwait(false);
+                        await using var lease = await AcquireAsync(scope, ct).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -86,19 +120,45 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
                         return;
                     }
                 }
-                while (Volatile.Read(ref _stale) == 1);
+                while (Volatile.Read(ref _stale) == 1 && !ct.IsCancellationRequested);
             });
         }
     }
 
     public void Invalidate() => Volatile.Write(ref _stale, 1);
 
+    /// <summary>
+    /// Asks for a check and starts it in the background after a short wait, so that a reload caused by our own tool
+    /// runs while the model is thinking instead of blocking the next Roslyn tool. Nothing was ever loaded: nothing to do.
+    /// </summary>
+    private void InvalidateAndPrefetch()
+    {
+        Invalidate();
+        WorkspaceScope? now = null;
+        lock (_stateLock)
+        {
+            if (_disposed || _lastScope is null) { return; }
+            if (PrefetchDelay <= TimeSpan.Zero) { now = _lastScope; }
+            else
+            {
+                _prefetchTimer ??= new Timer(_ =>
+                {
+                    WorkspaceScope? scope;
+                    lock (_stateLock) { scope = _disposed ? null : _lastScope; }
+                    if (scope is not null) { Prefetch(scope); }
+                });
+                _prefetchTimer.Change(PrefetchDelay, Timeout.InfiniteTimeSpan);
+            }
+        }
+        if (now is not null) { Prefetch(now); }
+    }
+
     public void NotifyFileWritten(string absolutePath, string newText)
     {
         var full = Path.GetFullPath(absolutePath);
         if (IsBuildInput(full))
         {
-            Invalidate();
+            InvalidateAndPrefetch();
             return;
         }
         lock (_stateLock)
@@ -118,10 +178,9 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     {
         var from = Path.GetFullPath(fromAbsolutePath);
         var to = Path.GetFullPath(toAbsolutePath);
-        lock (_stateLock)
-        {
-            if (!TryRenameInPlace(from, to)) { Invalidate(); }
-        }
+        bool renamed;
+        lock (_stateLock) { renamed = TryRenameInPlace(from, to); }
+        if (!renamed) { InvalidateAndPrefetch(); }
     }
 
     /// <summary>Renames the document in the loaded solution; false when only a reload can tell what the rename did.</summary>
@@ -153,6 +212,8 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         var newName = Path.GetFileName(to);
         foreach (var id in ids) { sol = sol.WithDocumentFilePath(id, to).WithDocumentName(id, newName); }
         state.Solution = sol;
+        // The MSBuild workspace still knows the file under its old name: opening one more project must start afresh.
+        state.StructureChanged = true;
         if (state.Overlay.Remove(from, out var text)) { state.Overlay[to] = text; }
         if (state.AddedDocuments.Remove(from, out var owner)) { state.AddedDocuments[to] = owner; }
         if (state.Unverified.Remove(from)) { state.Unverified.Add(to); }
@@ -179,7 +240,52 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         }
     }
 
-    public void Dispose() => Unload();
+    public void Dispose()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed) { return; }
+            _disposed = true;
+            Retire(_state);
+            _state = null;
+            _prefetchTimer?.Dispose();
+            _prefetchTimer = null;
+        }
+        _idleTimer?.Dispose();
+        // A load still running is cancelled; if it finishes anyway, Publish disposes what it loaded.
+        _disposeCts.Cancel();
+    }
+
+    /// <summary>
+    /// Timer callback: drops the loaded state when nobody used it for <see cref="RoslynWorkspaceOptions.IdleUnloadAfter"/>.
+    /// Loads, checks and leases all hold the gate, so taking it without waiting proves the workspace is not in use,
+    /// and holding it while unloading keeps a new user out until the state is gone.
+    /// </summary>
+    private void UnloadIfIdle()
+    {
+        if (!_gate.Wait(0)) { return; } // in use: releasing the lease starts the wait again
+        try
+        {
+            var remaining = _options.IdleUnloadAfter - Stopwatch.GetElapsedTime(Volatile.Read(ref _lastUsed));
+            lock (_stateLock)
+            {
+                if (_disposed || _state is null) { return; }
+                // Used again after this callback was queued: wait for the rest of the period.
+                if (remaining > TimeSpan.Zero) { ArmIdleTimer(remaining); return; }
+                Retire(_state);
+                _state = null;
+            }
+            Interlocked.Increment(ref IdleUnloads);
+            _log.LogInformation("Workspace unloaded after {Minutes:F0} min without use; the next use loads it again", _options.IdleUnloadAfter.TotalMinutes);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private void ArmIdleTimer(TimeSpan due)
+    {
+        try { _idleTimer?.Change(due, Timeout.InfiniteTimeSpan); }
+        catch (ObjectDisposedException) { /* disposed meanwhile: nothing left to unload */ }
+    }
 
     internal static bool IsBuildInput(string path)
     {
@@ -201,7 +307,14 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
 
         if (cur is not null && check)
         {
-            var reason = Revalidate(cur);
+            string? reason;
+            try { reason = Revalidate(cur, ct); }
+            catch
+            {
+                // Cancelled before anything was applied: the state is as it was and still has to be checked.
+                Invalidate();
+                throw;
+            }
             if (reason is not null)
             {
                 _log.LogInformation("Workspace reload needed ({Reason})", reason);
@@ -221,97 +334,336 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         if (cur is not null)
         {
             if (cur.Kind == WorkspaceScopeKind.Solution || cur.LoadedProjects.Contains(csproj)) { return cur; }
+            // Documents were renamed, added or removed in memory since the load. The MSBuild workspace, which the next
+            // OpenProject builds on, knows none of that, so open everything again from the disk instead.
+            if (cur.StructureChanged) { return await LoadProjectsAsync([.. cur.RequestedProjects, csproj], cur, ct).ConfigureAwait(false); }
             return await AddProjectAsync(cur, csproj, ct).ConfigureAwait(false);
         }
-        return await LoadProjectAsync(csproj, ct).ConfigureAwait(false);
+        return await LoadProjectsAsync([csproj], null, ct).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Compares the loaded state with the disk. Returns null when the state is usable (changed documents were re-read
-    /// in place), otherwise the reason why a full reload is needed.
+    /// in place, appeared and disappeared files were added and removed), otherwise the reason why a full reload is
+    /// needed. Throws only when cancelled, and then before anything was applied.
     /// </summary>
-    private string? Revalidate(LoadedState state)
+    private string? Revalidate(LoadedState state, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
+        var stats = new CheckStats();
+        string? reason = null;
         try
         {
             lock (_stateLock) { state.WritesDuringCheck = new HashSet<string>(StringComparer.Ordinal); }
-            var now = WorkspaceSnapshot.Capture(_root.RootPath);
-            var reason = state.Snapshot.ReloadReason(now);
-            if (reason is not null) { return reason; }
-
-            foreach (var (path, stamp) in state.ExtraInputs)
-            {
-                var cur = FileStamp.Read(path, now.CapturedUtc);
-                if (cur is null != stamp is null) { return $"build input {(cur is null ? "removed" : "added")}: {path}"; }
-                if (cur is not null && !stamp!.Value.Unchanged(cur.Value, path)) { return $"build input changed: {path}"; }
-            }
-
-            var changed = new List<string>();
-            foreach (var (path, stamp) in state.Snapshot.Sources)
-            {
-                if (!stamp.Unchanged(now.Sources[path], path)) { changed.Add(path); }
-            }
-            var others = new Dictionary<string, FileStamp?>(StringComparer.Ordinal);
-            foreach (var (path, stamp) in state.OtherDocuments)
-            {
-                var cur = FileStamp.Read(path, now.CapturedUtc);
-                // Listed by the project but never on disk (generated on build): still absent means nothing changed.
-                if (cur is null && stamp is not null) { return $"source file removed: {path}"; }
-                if (cur is not null && (stamp is null || !stamp.Value.Unchanged(cur.Value, path))) { changed.Add(path); }
-                others[path] = cur;
-            }
-            // What our tools reported is normally what they wrote, but the disk has the last word here too.
-            HashSet<string> unverified;
-            lock (_stateLock) { unverified = [.. state.Unverified]; }
-            foreach (var path in unverified)
-            {
-                if (!File.Exists(path)) { return $"source file removed: {path}"; }
-                if (!changed.Contains(path)) { changed.Add(path); }
-            }
-
-            // Read outside the lock; only files that are documents of the loaded solution matter.
-            var solution = state.Solution;
-            var texts = new List<(string Path, SourceText Text)>();
-            foreach (var path in changed)
-            {
-                if (solution.GetDocumentIdsWithFilePath(path).Length == 0) { continue; }
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                texts.Add((path, SourceText.From(stream)));
-            }
-
-            var refreshed = 0;
-            lock (_stateLock)
-            {
-                var written = state.WritesDuringCheck!;
-                state.WritesDuringCheck = null;
-                var sol = state.Solution;
-                foreach (var (path, text) in texts)
-                {
-                    if (written.Contains(path)) { continue; } // our own, newer write is already in the solution
-                    sol = ApplyDiskText(state, sol, path, text, ref refreshed);
-                }
-                state.Solution = sol;
-                state.Unverified.ExceptWith(unverified);
-                foreach (var path in written)
-                {
-                    state.Unverified.Add(path);
-                    // Written while we were looking: we cannot tell which version the new stamp describes, so read it again next time.
-                    if (now.Sources.ContainsKey(path)) { now.Sources[path] = FileStamp.Unknown; }
-                    else if (others.ContainsKey(path)) { others[path] = FileStamp.Unknown; }
-                }
-                if (written.Count > 0) { Invalidate(); }
-                state.Snapshot = now;
-                state.OtherDocuments = others;
-            }
-            Interlocked.Add(ref RefreshedDocuments, refreshed);
-            _log.LogDebug("Workspace revalidated in {Ms} ms ({Changed} changed, {Refreshed} re-read)", sw.ElapsedMilliseconds, changed.Count, refreshed);
-            return null;
+            reason = CompareWithDisk(state, stats, ct);
+            return reason;
+        }
+        catch (OperationCanceledException)
+        {
+            reason = "cancelled";
+            throw;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return "disk check failed: " + ex.Message;
+            return reason = "disk check failed: " + ex.Message;
         }
+        catch (Exception ex)
+        {
+            // Not expected. The state may be half-compared, so do not trust it: load again from the disk.
+            _log.LogWarning(ex, "Workspace revalidation failed unexpectedly; reloading");
+            return reason = "disk check failed unexpectedly: " + ex.Message;
+        }
+        finally
+        {
+            // Always: a set left behind would look like a check in progress forever and block in-place renames.
+            lock (_stateLock) { state.WritesDuringCheck = null; }
+            _log.Log(sw.Elapsed > _options.SlowRevalidation ? LogLevel.Information : LogLevel.Debug,
+                "Workspace revalidated in {Ms} ms: {Stamped} files stamped, {Changed} changed, {Refreshed} re-read, {Added} added, {Removed} removed, reload: {Reload}",
+                sw.ElapsedMilliseconds, stats.Stamped, stats.Changed, stats.Refreshed, stats.Added, stats.Removed, reason ?? "no");
+        }
+    }
+
+    private string? CompareWithDisk(LoadedState state, CheckStats stats, CancellationToken ct)
+    {
+        var now = WorkspaceSnapshot.Capture(_root.RootPath, ct);
+        stats.Stamped = now.Sources.Count + now.Inputs.Count;
+        RevalidationWalked?.Invoke();
+        var reason = state.Snapshot.InputChange(now);
+        if (reason is not null) { return reason; }
+
+        foreach (var (path, stamp) in state.ExtraInputs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var cur = FileStamp.Read(path, now.CapturedUtc);
+            if (cur is null != stamp is null) { return $"build input {(cur is null ? "removed" : "added")}: {path}"; }
+            if (cur is not null && !stamp!.Value.Unchanged(cur.Value, path)) { return $"build input changed: {path}"; }
+        }
+
+        // Projects do not change during a check (loading holds the gate, as we do); documents may, through our tools.
+        var solution = state.Solution;
+        HashSet<string> unverified, addedByUs;
+        lock (_stateLock)
+        {
+            unverified = [.. state.Unverified];
+            addedByUs = [.. state.AddedDocuments.Keys];
+        }
+
+        var changed = new HashSet<string>(StringComparer.Ordinal);
+        var toRemove = new List<string>();
+        var stillThere = 0;
+        foreach (var (path, stamp) in state.Snapshot.Sources)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (now.Sources.TryGetValue(path, out var cur))
+            {
+                stillThere++;
+                if (!stamp.Unchanged(cur, path)) { changed.Add(path); }
+                continue;
+            }
+            // Gone from the disk. Not a document of a loaded project: nothing to do. A document: taking it out is what
+            // a reload would do, as long as every project that has it lists its sources by the default globs.
+            var ids = solution.GetDocumentIdsWithFilePath(path);
+            if (ids.Length == 0) { continue; }
+            if (!ids.All(id => solution.GetDocument(id) is not null && FollowsDefaultGlobs(state, solution, id.ProjectId, path)))
+            {
+                return $"source file removed: {path}";
+            }
+            toRemove.Add(path);
+        }
+
+        var toAdd = new List<(string Path, string ProjectFile)>();
+        var accepted = new List<string>();
+        if (now.Sources.Count != stillThere) // something appeared
+        {
+            foreach (var path in now.Sources.Keys)
+            {
+                if (state.Snapshot.Sources.ContainsKey(path)) { continue; }
+                ct.ThrowIfCancellationRequested();
+                var (kind, projectFile) = OwnerOfNewFile(state, solution, path);
+                var docProjects = solution.GetDocumentIdsWithFilePath(path).Select(id => id.ProjectId).ToHashSet();
+                switch (kind)
+                {
+                    case OwnerKind.Uncertain:
+                        return $"source file added: {path}";
+                    case OwnerKind.None:
+                        // Under no loaded project (fixtures, samples, projects that are not loaded): not ours to add.
+                        // A project that listed the file before it existed has it as a document; then it is new text.
+                        if (docProjects.Count > 0) { changed.Add(path); }
+                        break;
+                    default:
+                        if (docProjects.Count == 0) { toAdd.Add((path, projectFile!)); break; }
+                        // Already there (created by our tool): fine when it sits where the globs put it.
+                        if (!docProjects.SetEquals(ProjectsOf(solution, projectFile!))) { return $"source file added: {path}"; }
+                        changed.Add(path);
+                        accepted.Add(path);
+                        break;
+                }
+            }
+        }
+
+        var others = new Dictionary<string, FileStamp?>(StringComparer.Ordinal);
+        foreach (var (path, stamp) in state.OtherDocuments)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (now.Sources.ContainsKey(path)) { continue; } // appeared inside the walked tree: tracked there from now on
+            var cur = FileStamp.Read(path, now.CapturedUtc);
+            // Listed by the project but never on disk (generated on build): still absent means nothing changed.
+            if (cur is null && stamp is not null) { return $"source file removed: {path}"; }
+            if (cur is not null && (stamp is null || !stamp.Value.Unchanged(cur.Value, path))) { changed.Add(path); }
+            others[path] = cur;
+        }
+        // What our tools reported is normally what they wrote, but the disk has the last word here too.
+        foreach (var path in unverified)
+        {
+            if (File.Exists(path)) { changed.Add(path); continue; }
+            if (state.Snapshot.Sources.ContainsKey(path)) { continue; } // handled above with the other removed files
+            // Created by our tool after the last check and deleted again: we put the document in, so we take it out.
+            if (addedByUs.Contains(path)) { toRemove.Add(path); continue; }
+            return $"source file removed: {path}";
+        }
+        stats.Changed = changed.Count;
+
+        // Read outside the lock; only files that are (or become) documents of the loaded solution matter.
+        var texts = new List<(string Path, SourceText Text)>();
+        foreach (var path in changed)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (solution.GetDocumentIdsWithFilePath(path).Length == 0) { continue; }
+            texts.Add((path, ReadText(path)));
+        }
+        var additions = new List<(string Path, string ProjectFile, SourceText Text)>();
+        foreach (var (path, projectFile) in toAdd)
+        {
+            ct.ThrowIfCancellationRequested();
+            additions.Add((path, projectFile, ReadText(path)));
+        }
+
+        // From here on nothing is cancelled: the state changes in one step under the lock.
+        var refreshed = 0;
+        lock (_stateLock)
+        {
+            var written = state.WritesDuringCheck!;
+            state.WritesDuringCheck = null;
+            var sol = state.Solution;
+            foreach (var path in toRemove)
+            {
+                if (written.Contains(path)) { continue; } // our tool wrote it again meanwhile: the next check decides
+                foreach (var id in sol.GetDocumentIdsWithFilePath(path)) { sol = sol.RemoveDocument(id); }
+                state.Overlay.Remove(path);
+                state.AddedDocuments.Remove(path);
+                stats.Removed++;
+            }
+            foreach (var (path, projectFile, text) in additions)
+            {
+                if (sol.GetDocumentIdsWithFilePath(path).Length > 0) { continue; } // our tool created it meanwhile
+                foreach (var id in ProjectsOf(sol, projectFile)) { sol = AddDocument(sol, id, path, text); }
+                stats.Added++;
+            }
+            foreach (var (path, text) in texts)
+            {
+                if (written.Contains(path)) { continue; } // our own, newer write is already in the solution
+                sol = ApplyDiskText(state, sol, path, text, ref refreshed);
+            }
+            // Files our tools created are part of the disk snapshot now, like any other source file.
+            foreach (var path in accepted) { state.AddedDocuments.Remove(path); }
+            if (stats.Removed > 0 || stats.Added > 0 || accepted.Count > 0) { state.StructureChanged = true; }
+            state.Solution = sol;
+            state.Unverified.ExceptWith(unverified);
+            foreach (var path in written)
+            {
+                state.Unverified.Add(path);
+                // Written while we were looking: we cannot tell which version the new stamp describes, so read it again next time.
+                if (now.Sources.ContainsKey(path)) { now.Sources[path] = FileStamp.Unknown; }
+                else if (others.ContainsKey(path)) { others[path] = FileStamp.Unknown; }
+            }
+            if (written.Count > 0) { Invalidate(); }
+            state.Snapshot = now;
+            state.OtherDocuments = others;
+        }
+        stats.Refreshed = refreshed;
+        Interlocked.Add(ref RefreshedDocuments, refreshed);
+        Interlocked.Add(ref AddedDocumentCount, stats.Added);
+        Interlocked.Add(ref RemovedDocumentCount, stats.Removed);
+        return null;
+    }
+
+    private static SourceText ReadText(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return SourceText.From(stream);
+    }
+
+    private enum OwnerKind { None, Certain, Uncertain }
+
+    /// <summary>
+    /// Which project a source file that appeared on disk belongs to. <see cref="OwnerKind.Certain"/> only when exactly
+    /// one loaded project file has the path under its directory and that project takes its sources from the SDK's
+    /// default globs; <see cref="OwnerKind.None"/> when the path is under no loaded project at all.
+    /// </summary>
+    private (OwnerKind Kind, string? ProjectFile) OwnerOfNewFile(LoadedState state, Solution solution, string path)
+    {
+        var facts = GlobFactsOf(state, solution);
+        // Something outside the project files may add Compile items from anywhere: only MSBuild knows.
+        if (facts.Doubt) { return (OwnerKind.Uncertain, null); }
+        string? owner = null;
+        foreach (var (dir, file) in facts.Projects)
+        {
+            if (!path.StartsWith(dir, StringComparison.Ordinal)) { continue; }
+            if (owner is not null) { return (OwnerKind.Uncertain, null); } // nested projects or two in one directory
+            owner = file;
+        }
+        if (owner is null) { return (OwnerKind.None, null); }
+        return UsesDefaultGlobs(state, solution, facts, owner) ? (OwnerKind.Certain, owner) : (OwnerKind.Uncertain, null);
+    }
+
+    /// <summary>True when the project lists its sources by the default globs and <paramref name="path"/> is one of them by location.</summary>
+    private bool FollowsDefaultGlobs(LoadedState state, Solution solution, ProjectId projectId, string path)
+    {
+        var file = solution.GetProject(projectId)?.FilePath;
+        if (file is null) { return false; }
+        var facts = GlobFactsOf(state, solution);
+        if (facts.Doubt || !path.StartsWith(DirectoryPrefix(file), StringComparison.Ordinal)) { return false; }
+        return UsesDefaultGlobs(state, solution, facts, file);
+    }
+
+    private GlobFacts GlobFactsOf(LoadedState state, Solution solution)
+    {
+        if (state.Globs is { } known) { return known; }
+        var facts = new GlobFacts();
+        foreach (var file in solution.Projects.Where(p => p.Language == LanguageNames.CSharp && p.FilePath is not null).Select(p => p.FilePath!).Distinct(StringComparer.Ordinal))
+        {
+            facts.Projects.Add((DirectoryPrefix(file), file));
+            var text = TryReadAllText(file);
+            var plain = text is not null && !GlobMarkers.Any(m => text.Contains(m, StringComparison.OrdinalIgnoreCase))
+                // an explicit import (shared project, hand-written props under another name) can bring Compile items
+                && !text.Contains("<Import", StringComparison.OrdinalIgnoreCase);
+            facts.DefaultGlobs[file] = plain ? null : false;
+            // A wildcard include that leaves the project directory can pick up files anywhere.
+            if (text is null || FarReachingInclude().IsMatch(text)) { facts.Doubt = true; }
+        }
+        // Imported files inside the repo (Directory.Build.* and friends) apply to projects we cannot name cheaply.
+        foreach (var input in state.Snapshot.Inputs.Keys.Concat(state.ExtraInputs.Keys))
+        {
+            var ext = Path.GetExtension(input);
+            if (!ext.Equals(".props", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".targets", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".projitems", StringComparison.OrdinalIgnoreCase)) { continue; }
+            if (!File.Exists(input)) { continue; }
+            var text = TryReadAllText(input);
+            if (text is null || GlobMarkers.Any(m => text.Contains(m, StringComparison.OrdinalIgnoreCase))) { facts.Doubt = true; }
+        }
+        state.Globs = facts;
+        return facts;
+    }
+
+    /// <summary>
+    /// The project file shows nothing unusual, and what was loaded agrees: every source file under the project's
+    /// directory is a document of every flavour (target framework) of the project. The second half catches whatever
+    /// the text scan cannot see (items changed by a package's build files, for instance).
+    /// </summary>
+    private static bool UsesDefaultGlobs(LoadedState state, Solution solution, GlobFacts facts, string projectFile)
+    {
+        if (facts.DefaultGlobs.TryGetValue(projectFile, out var known) && known is { } answer) { return answer; }
+        var dir = DirectoryPrefix(projectFile);
+        var flavours = ProjectsOf(solution, projectFile);
+        var result = flavours.Length > 0;
+        foreach (var path in state.Snapshot.Sources.Keys)
+        {
+            if (!result) { break; }
+            if (!path.StartsWith(dir, StringComparison.Ordinal)) { continue; }
+            var ids = solution.GetDocumentIdsWithFilePath(path);
+            foreach (var flavour in flavours)
+            {
+                if (!ids.Any(id => id.ProjectId == flavour)) { result = false; break; }
+            }
+        }
+        facts.DefaultGlobs[projectFile] = result;
+        return result;
+    }
+
+    [GeneratedRegex("""<Compile\s[^>]*Include\s*=\s*"[^"]*(\.\.|\$\()[^"]*\*""", RegexOptions.IgnoreCase)]
+    private static partial Regex FarReachingInclude();
+
+    private static string DirectoryPrefix(string projectFile) => Path.GetDirectoryName(projectFile)! + Path.DirectorySeparatorChar;
+
+    private static string? TryReadAllText(string path)
+    {
+        try { return File.ReadAllText(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>All projects loaded from one project file: one per target framework.</summary>
+    private static ImmutableArray<ProjectId> ProjectsOf(Solution solution, string projectFile) =>
+        [.. solution.Projects.Where(p => string.Equals(p.FilePath, projectFile, StringComparison.Ordinal)).Select(p => p.Id)];
+
+    private static Solution AddDocument(Solution sol, ProjectId projectId, string path, SourceText text)
+    {
+        var project = sol.GetProject(projectId);
+        if (project is null) { return sol; }
+        // Same folders as MSBuild would give the document: the directories between the project and the file.
+        var relative = project.FilePath is null ? null : Path.GetDirectoryName(Path.GetRelativePath(Path.GetDirectoryName(project.FilePath)!, path));
+        var folders = string.IsNullOrEmpty(relative) || relative.StartsWith("..", StringComparison.Ordinal)
+            ? null
+            : relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        return sol.AddDocument(DocumentId.CreateNewId(projectId), Path.GetFileName(path), text, folders, path);
     }
 
     private string FindProjectFile(string? path)
@@ -355,7 +707,7 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
             _log.LogInformation("Found {Count} solution files; using {Chosen}", candidates.Count, candidates[0]);
         }
         var sw = Stopwatch.StartNew();
-        var state = NewState(WorkspaceScopeKind.Solution);
+        var state = NewState(WorkspaceScopeKind.Solution, ct);
         try
         {
             var sol = await state.Workspace.OpenSolutionAsync(candidates[0], cancellationToken: ct).ConfigureAwait(false);
@@ -376,26 +728,36 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         return state;
     }
 
-    private async Task<LoadedState> LoadProjectAsync(string csproj, CancellationToken ct)
+    /// <summary>Opens the given projects (and what they reference) in a fresh workspace: a project-only state.</summary>
+    private async Task<LoadedState> LoadProjectsAsync(IReadOnlyList<string> csprojs, LoadedState? replaced, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var state = NewState(WorkspaceScopeKind.Project);
+        var state = NewState(WorkspaceScopeKind.Project, ct);
+        var current = csprojs[^1];
         try
         {
-            var project = await state.Workspace.OpenProjectAsync(csproj, cancellationToken: ct).ConfigureAwait(false);
-            RegisterProjects(state, project.Solution);
-            state.Solution = project.Solution;
-            state.LoadedProjects.Add(csproj);
-            CaptureExtras(state, project.Solution, [csproj], state.Snapshot.CapturedUtc);
+            foreach (var csproj in csprojs)
+            {
+                current = csproj;
+                // Already there as a reference of an earlier one; asked for before but deleted since: nothing to open.
+                var loaded = state.Workspace.CurrentSolution.Projects.Any(p => string.Equals(p.FilePath, csproj, StringComparison.Ordinal));
+                if (!loaded && File.Exists(csproj)) { await state.Workspace.OpenProjectAsync(csproj, cancellationToken: ct).ConfigureAwait(false); }
+                if (!state.RequestedProjects.Contains(csproj)) { state.RequestedProjects.Add(csproj); }
+                state.LoadedProjects.Add(csproj);
+            }
+            var sol = state.Workspace.CurrentSolution;
+            RegisterProjects(state, sol);
+            state.Solution = sol;
+            CaptureExtras(state, sol, csprojs, state.Snapshot.CapturedUtc);
         }
         catch (OperationCanceledException) { Abandon(state); throw; }
         catch (Exception ex)
         {
             Abandon(state);
-            throw Fail("workspace.load_failed", $"Failed to open '{_root.ToRelative(csproj)}': {ex.Message} {state.FailureSummary()}");
+            throw Fail("workspace.load_failed", $"Failed to open '{_root.ToRelative(current)}': {ex.Message} {state.FailureSummary()}");
         }
-        _log.LogInformation("Opened project {Project} in {Ms} ms", csproj, sw.ElapsedMilliseconds);
-        Publish(state, null);
+        _log.LogInformation("Opened {Count} project(s), last {Project}, in {Ms} ms", csprojs.Count, csprojs[^1], sw.ElapsedMilliseconds);
+        Publish(state, replaced);
         return state;
     }
 
@@ -408,6 +770,8 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
             var project = await state.Workspace.OpenProjectAsync(csproj, cancellationToken: ct).ConfigureAwait(false);
             RegisterProjects(state, project.Solution);
             state.LoadedProjects.Add(csproj);
+            state.RequestedProjects.Add(csproj);
+            state.Globs = null; // more projects: who owns which directory has to be worked out again
             lock (_stateLock)
             {
                 // The workspace's own solution does not know our in-memory edits: put them back, each added document
@@ -432,10 +796,10 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private LoadedState NewState(WorkspaceScopeKind kind)
+    private LoadedState NewState(WorkspaceScopeKind kind, CancellationToken ct)
     {
         // Snapshot first: anything written while MSBuild is loading is then newer than the snapshot and gets noticed.
-        var snapshot = WorkspaceSnapshot.Capture(_root.RootPath);
+        var snapshot = WorkspaceSnapshot.Capture(_root.RootPath, ct);
         lock (_stateLock)
         {
             _loading = true;
@@ -461,8 +825,20 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     {
         lock (_stateLock)
         {
+            if (_disposed)
+            {
+                // Disposed while loading: nobody would ever dispose this workspace, so do it here.
+                _writesDuringLoad.Clear();
+                _loading = false;
+                state.DisposeWorkspace();
+                throw new ObjectDisposedException(nameof(RoslynWorkspaceService));
+            }
             var sol = state.Solution;
-            foreach (var (path, text) in _writesDuringLoad) { sol = ApplyWrite(state, sol, path, SourceText.From(text)); }
+            foreach (var (path, text) in _writesDuringLoad)
+            {
+                sol = ApplyWrite(state, sol, path, SourceText.From(text));
+                if (sol.GetDocumentIdsWithFilePath(path).Length > 0) { state.Unverified.Add(path); }
+            }
             state.Solution = sol;
             _writesDuringLoad.Clear();
             _loading = false;
@@ -526,25 +902,30 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
     private static FileStamp? AfterLoad(FileStamp? stamp, DateTime loadStartedUtc) =>
         stamp is { } s && s.Ticks >= (loadStartedUtc - FileStamp.RacyWindow).Ticks ? FileStamp.Unknown : stamp;
 
-    /// <summary>A write by one of our tools: new text for a known document, or a new .cs file for the nearest project.</summary>
+    /// <summary>
+    /// A write by one of our tools: new text for a known document, or a new .cs file for the nearest project (every
+    /// target framework of it). Whether that guess was right is decided at the next check against the disk.
+    /// </summary>
     private static Solution ApplyWrite(LoadedState state, Solution sol, string path, SourceText text)
     {
         var ids = sol.GetDocumentIdsWithFilePath(path);
         if (ids.Length > 0)
         {
             foreach (var id in ids) { sol = sol.WithDocumentText(id, text); }
-            state.Overlay[path] = text;
+            state.Remember(path, text);
             return sol;
         }
         if (!IsCSharp(path)) { return sol; }
         var owner = sol.Projects
-            .Where(p => p.FilePath is not null && path.StartsWith(Path.GetDirectoryName(p.FilePath)! + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            .Where(p => p.FilePath is not null && path.StartsWith(DirectoryPrefix(p.FilePath), StringComparison.Ordinal))
             .OrderByDescending(p => p.FilePath!.Length)
             .FirstOrDefault();
         if (owner is null) { return sol; }
-        state.Overlay[path] = text;
-        state.AddedDocuments[path] = owner.Id;
-        return owner.AddDocument(Path.GetFileName(path), text, filePath: path).Project.Solution;
+        var owners = ProjectsOf(sol, owner.FilePath!);
+        state.Remember(path, text);
+        state.AddedDocuments[path] = owners;
+        foreach (var id in owners) { sol = AddDocument(sol, id, path, text); }
+        return sol;
     }
 
     /// <summary>Puts an in-memory edit back after the workspace produced a new solution (one more project was opened).</summary>
@@ -556,9 +937,9 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
             foreach (var id in ids) { sol = sol.WithDocumentText(id, text); }
             return sol;
         }
-        if (state.AddedDocuments.TryGetValue(path, out var ownerId) && sol.GetProject(ownerId) is { } owner)
+        if (state.AddedDocuments.TryGetValue(path, out var owners))
         {
-            return owner.AddDocument(Path.GetFileName(path), text, filePath: path).Project.Solution;
+            foreach (var id in owners) { sol = AddDocument(sol, id, path, text); }
         }
         return sol;
     }
@@ -575,7 +956,7 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         }
         if (applied)
         {
-            state.Overlay[path] = text;
+            state.Remember(path, text);
             refreshed++;
         }
         return sol;
@@ -597,7 +978,9 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
             state.Leases--;
             if (state.Retired && state.Leases == 0) { state.DisposeWorkspace(); }
         }
+        Volatile.Write(ref _lastUsed, Stopwatch.GetTimestamp());
         _gate.Release();
+        if (_options.IdleUnloadAfter > TimeSpan.Zero) { ArmIdleTimer(_options.IdleUnloadAfter); }
     }
 
     private sealed class LoadedState(MSBuildWorkspace workspace, WorkspaceScopeKind kind, WorkspaceSnapshot snapshot)
@@ -606,10 +989,22 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         public WorkspaceScopeKind Kind { get; } = kind;
         public volatile Solution Solution = null!;
         public HashSet<string> LoadedProjects { get; } = new(StringComparer.Ordinal);
-        /// <summary>Texts that differ from what the MSBuild workspace itself holds (our writes and re-read files).</summary>
+        /// <summary>Project files opened on request, in order (project-only state); references come along by themselves.</summary>
+        public List<string> RequestedProjects { get; } = [];
+        /// <summary>
+        /// Texts that differ from what the MSBuild workspace itself holds (our writes and re-read files). Only read
+        /// when one more project is opened into a project-only state, so a solution state never fills it.
+        /// </summary>
         public Dictionary<string, SourceText> Overlay { get; } = new(StringComparer.Ordinal);
-        /// <summary>Files our tools created after the load, with the project they were put into.</summary>
-        public Dictionary<string, ProjectId> AddedDocuments { get; } = new(StringComparer.Ordinal);
+        /// <summary>Files our tools created since the last check, with the projects (one per target framework) they were put into.</summary>
+        public Dictionary<string, ImmutableArray<ProjectId>> AddedDocuments { get; } = new(StringComparer.Ordinal);
+        /// <summary>
+        /// Documents were renamed, added or removed in memory in a way the MSBuild workspace does not know and
+        /// <see cref="Overlay"/> cannot replay: opening one more project then has to start from the disk.
+        /// </summary>
+        public bool StructureChanged { get; set; }
+        /// <summary>What is known about how the loaded projects list their sources; worked out on first need.</summary>
+        public GlobFacts? Globs { get; set; }
         /// <summary>The disk as it was when the state was loaded or last revalidated.</summary>
         public WorkspaceSnapshot Snapshot { get; set; } = snapshot;
         /// <summary>Build inputs outside the snapshot's walk; null means the file did not exist.</summary>
@@ -625,6 +1020,11 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
         public int Leases;
         public bool Retired;
 
+        public void Remember(string path, SourceText text)
+        {
+            if (Kind == WorkspaceScopeKind.Project) { Overlay[path] = text; }
+        }
+
         public string FailureSummary()
         {
             lock (Failures) { return Failures.Count == 0 ? "" : "Details: " + string.Join(" | ", Failures.Take(5)); }
@@ -635,6 +1035,21 @@ internal sealed class RoslynWorkspaceService : IWorkspaceService, IDisposable
             FailureHandler?.Dispose();
             Workspace.Dispose();
         }
+    }
+
+    private sealed class CheckStats
+    {
+        public int Stamped, Changed, Refreshed, Added, Removed;
+    }
+
+    private sealed class GlobFacts
+    {
+        /// <summary>Loaded C# project files with their directory (ending in a separator).</summary>
+        public List<(string Dir, string File)> Projects { get; } = [];
+        /// <summary>Per project file: false = not the default globs, null = the text looks plain but the documents were not compared yet.</summary>
+        public Dictionary<string, bool?> DefaultGlobs { get; } = new(StringComparer.Ordinal);
+        /// <summary>Some file may add or remove Compile items in a way we cannot attribute to one project.</summary>
+        public bool Doubt { get; set; }
     }
 
     private sealed class Lease(RoslynWorkspaceService owner, LoadedState state) : IWorkspaceLease

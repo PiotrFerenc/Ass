@@ -14,9 +14,13 @@ public static class RoslynServiceCollectionExtensions
     /// <summary>
     /// Registers workspace service, code navigation and diagnostics. Requires <see cref="IWorkspaceRoot"/> to be registered.
     /// The workspace service is a singleton (so Prefetch can run at startup); it keeps the loaded solution across turns and revalidates it on BeginTurn (AR-3a).
+    /// <paramref name="configure"/> tunes it (idle unload, see <see cref="RoslynWorkspaceOptions"/>).
     /// </summary>
-    public static IServiceCollection AddRoslynInfrastructure(this IServiceCollection services)
+    public static IServiceCollection AddRoslynInfrastructure(this IServiceCollection services, Action<RoslynWorkspaceOptions>? configure = null)
     {
+        var options = new RoslynWorkspaceOptions();
+        configure?.Invoke(options);
+        services.TryAddSingleton(options);
         services.TryAddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         services.TryAddSingleton<IWorkspaceService, RoslynWorkspaceService>();
         services.TryAddSingleton<ICodeNavigation, RoslynCodeNavigation>();

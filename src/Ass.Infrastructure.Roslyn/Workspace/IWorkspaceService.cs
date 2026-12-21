@@ -23,8 +23,9 @@ public interface IWorkspaceService
     void Prefetch(WorkspaceScope scope);
     /// <summary>
     /// Says that files may have changed behind the workspace's back (shell/git writes). The next Acquire or Prefetch
-    /// checks the loaded state against the disk: changed documents are re-read in place, and the workspace is reloaded
-    /// only when a build input or the set of source files changed (AR-3f).
+    /// checks the loaded state against the disk: changed documents are re-read in place, source files that appeared or
+    /// disappeared are added or removed where the owning project is known for certain, and the workspace is reloaded
+    /// only when a build input changed or that cannot be told (AR-3f).
     /// </summary>
     void Invalidate();
     /// <summary>Applies an in-memory text change for a file written by our tools (AR-3f) without a reload.</summary>

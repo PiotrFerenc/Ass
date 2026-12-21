@@ -197,3 +197,81 @@ public sealed class WorkspaceTests : IDisposable
         finally { Directory.Delete(dir, true); }
     }
 }
+
+/// <summary>The loaded solution is dropped when nobody uses it for a while, and each check against the disk is logged.</summary>
+public sealed class WorkspaceLifetimeTests : IDisposable
+{
+    private readonly SampleSolution _sln = new();
+
+    public void Dispose() => _sln.Dispose();
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger<RoslynWorkspaceService>
+    {
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries) { Entries.Add((logLevel, formatter(state, exception))); }
+        }
+    }
+
+    [Fact]
+    public async Task IdleWorkspace_IsUnloaded_AndLoadedAgainOnNextUse()
+    {
+        var options = new RoslynWorkspaceOptions { IdleUnloadAfter = TimeSpan.FromMilliseconds(400) };
+        using var svc = new RoslynWorkspaceService(new TestRoot(_sln.Root), NullLogger<RoslynWorkspaceService>.Instance, options);
+        await using (var held = await svc.AcquireAsync(WorkspaceScope.WholeSolution, default))
+        {
+            await Task.Delay(1200); // in use for longer than the idle period: must stay
+            Assert.True(svc.HasLoadedState);
+            Assert.Equal(0, svc.IdleUnloads);
+        }
+        for (var i = 0; i < 100 && svc.HasLoadedState; i++) { await Task.Delay(100); }
+        Assert.False(svc.HasLoadedState);
+        Assert.Equal(1, svc.IdleUnloads);
+
+        await using var lease = await svc.AcquireAsync(WorkspaceScope.WholeSolution, default);
+        Assert.Equal(2, lease.Solution.Projects.Count());
+        Assert.Equal(2, svc.LoadCount);
+    }
+
+    [Fact]
+    public async Task IdleUnload_CanBeSwitchedOff()
+    {
+        var options = new RoslynWorkspaceOptions { IdleUnloadAfter = TimeSpan.Zero };
+        using var svc = new RoslynWorkspaceService(new TestRoot(_sln.Root), NullLogger<RoslynWorkspaceService>.Instance, options);
+        await using (await svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
+        await Task.Delay(800);
+        Assert.True(svc.HasLoadedState);
+    }
+
+    [Fact]
+    public async Task Revalidation_IsLoggedWithCounts_AtDebugWhenFast_AtInformationWhenSlow()
+    {
+        var log = new ListLogger();
+        var options = new RoslynWorkspaceOptions { SlowRevalidation = TimeSpan.FromHours(1) };
+        using (var svc = new RoslynWorkspaceService(new TestRoot(_sln.Root), log, options))
+        {
+            await using (await svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
+            File.WriteAllText(_sln.Path_("Lib/Added.cs"), "namespace Lib; public class Added { }");
+            svc.BeginTurn();
+            await using (await svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
+        }
+        var entry = Assert.Single(log.Entries, e => e.Message.StartsWith("Workspace revalidated", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Debug, entry.Level);
+        Assert.Contains("1 added", entry.Message);
+        Assert.Contains("reload: no", entry.Message);
+
+        log.Entries.Clear();
+        options = new RoslynWorkspaceOptions { SlowRevalidation = TimeSpan.Zero };
+        using (var svc = new RoslynWorkspaceService(new TestRoot(_sln.Root), log, options))
+        {
+            await using (await svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
+            svc.BeginTurn();
+            await using (await svc.AcquireAsync(WorkspaceScope.WholeSolution, default)) { }
+        }
+        entry = Assert.Single(log.Entries, e => e.Message.StartsWith("Workspace revalidated", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, entry.Level);
+    }
+}

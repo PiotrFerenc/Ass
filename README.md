@@ -249,6 +249,12 @@ Clean Architecture; dependencies point inwards and every agent tool is a thin ad
 | `Ass.Infrastructure.Persistence` | Settings, session store, project memory, skill trust store |
 | `Ass.Cli` | Composition root (`ass`): Generic Host, Serilog, OpenTelemetry, Spectre.Console TUI, adapters between the TUI and the agent |
 
-Roslyn workspace freshness (AR-3f): after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a
-short read-only list, git branch switches) the workspace is invalidated and reloaded on next use. `dotnet build/test` do not
-invalidate it.
+Roslyn workspace freshness (AR-3a, AR-3f): one loaded workspace is kept for the whole session. At the start of a turn and
+after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, git branch
+switches, package and project edits, `dotnet build/test` and the dedicated build/test tools because of their implicit restore)
+it is checked against the disk in the background: changed `.cs` files are re-read in place, new and deleted `.cs` files are
+added to or removed from their project when that project uses the SDK's default globs (files under no loaded project are
+ignored), and only a changed build input (`.csproj`, `.sln[x]`, `Directory.Build.*`, `project.assets.json`...) or a file whose
+owner is unclear (explicit `Compile` items, nested projects) causes a full reload. `write_file`/`edit_file` are applied in
+memory at once. A workspace not used for 30 minutes (`RoslynWorkspaceOptions.IdleUnloadAfter`) is unloaded and loaded again
+on next use.

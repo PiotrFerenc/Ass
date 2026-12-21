@@ -51,9 +51,10 @@ internal readonly record struct FileStamp(long Ticks, long Length, string? Hash)
 }
 
 /// <summary>
-/// What the workspace looked like on disk when it was loaded: every <c>.cs</c> file under the root (the set decides
-/// whether a reload is needed, the stamps which documents to re-read) and every build input (project and solution
-/// files, Directory.Build.*, Directory.Packages.props, restore output and similar), where any difference means reload.
+/// What the workspace looked like on disk when it was loaded or last checked: every <c>.cs</c> file under the root
+/// (the stamps say which documents to re-read; files that appeared or disappeared are added or removed by the
+/// workspace service where that is safe) and every build input (project and solution files, Directory.Build.*,
+/// Directory.Packages.props, restore output and similar), where any difference means reload.
 /// </summary>
 internal sealed class WorkspaceSnapshot
 {
@@ -65,11 +66,12 @@ internal sealed class WorkspaceSnapshot
     public Dictionary<string, FileStamp> Sources { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, FileStamp> Inputs { get; } = new(StringComparer.Ordinal);
 
-    public static WorkspaceSnapshot Capture(string rootPath)
+    /// <summary>Walks the tree; a cancelled walk throws and leaves nothing behind.</summary>
+    public static WorkspaceSnapshot Capture(string rootPath, CancellationToken ct = default)
     {
         var snapshot = new WorkspaceSnapshot { CapturedUtc = DateTime.UtcNow };
         var root = Path.GetFullPath(rootPath);
-        snapshot.Walk(new DirectoryInfo(root));
+        snapshot.Walk(new DirectoryInfo(root), ct);
         // MSBuild also imports these from the directories above the root.
         for (var dir = Path.GetDirectoryName(root); dir is not null; dir = Path.GetDirectoryName(dir))
         {
@@ -82,8 +84,11 @@ internal sealed class WorkspaceSnapshot
         return snapshot;
     }
 
-    /// <summary>Null when nothing that requires a reload differs; otherwise a short reason for the log.</summary>
-    public string? ReloadReason(WorkspaceSnapshot now)
+    /// <summary>
+    /// Null when no build input differs; otherwise a short reason for the log. Source files are not compared here:
+    /// the workspace service decides per file whether it can follow the change without a reload.
+    /// </summary>
+    public string? InputChange(WorkspaceSnapshot now)
     {
         foreach (var (path, stamp) in Inputs)
         {
@@ -94,19 +99,12 @@ internal sealed class WorkspaceSnapshot
         {
             return $"build input added: {now.Inputs.Keys.First(p => !Inputs.ContainsKey(p))}";
         }
-        foreach (var path in Sources.Keys)
-        {
-            if (!now.Sources.ContainsKey(path)) { return $"source file removed: {path}"; }
-        }
-        if (now.Sources.Count != Sources.Count)
-        {
-            return $"source file added: {now.Sources.Keys.First(p => !Sources.ContainsKey(p))}";
-        }
         return null;
     }
 
-    private void Walk(DirectoryInfo dir)
+    private void Walk(DirectoryInfo dir, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         IEnumerable<FileSystemInfo> entries;
         try { entries = dir.EnumerateFileSystemInfos(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
@@ -126,10 +124,12 @@ internal sealed class WorkspaceSnapshot
                     }
                     // dot-directories are excluded by the SDK's default globs (and hold .git, .vs, nested worktrees...)
                     if (SkippedDirectories.Contains(sub.Name) || sub.Name.StartsWith('.')) { continue; }
-                    Walk(sub);
+                    Walk(sub, ct);
                 }
                 else if (entry is FileInfo file)
                 {
+                    // Checked per file as well: a recently written file is hashed, and a directory can hold thousands.
+                    ct.ThrowIfCancellationRequested();
                     if (file.Extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)) { Sources[file.FullName] = FileStamp.Of(file, CapturedUtc); }
                     else if (RoslynWorkspaceService.IsBuildInput(file.Name)) { Inputs[file.FullName] = FileStamp.Of(file, CapturedUtc); }
                 }
