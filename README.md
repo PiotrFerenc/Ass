@@ -16,7 +16,8 @@ dotnet run --project src/Ass.Cli -- [path]      # path = solution directory, def
 ```
 
 The assembly/tool name is `ass` and the project is `PackAsTool`-ready (`dotnet pack src/Ass.Cli`), but no package is published.
-There are no command-line flags in the MVP, only the optional positional path.
+The only argument is the optional positional path. There are no options: `-h`/`--help` prints the usage, any other flag or a
+second argument prints the usage and exits with code 64, and a path that is not a directory exits with code 66.
 
 ## Configuration
 
@@ -28,23 +29,55 @@ There is no per-user override file. Sources, lowest to highest priority:
 |---|---|---|
 | 1 | `appsettings.json` next to the program | the only file; a sample ships with the build |
 | 2 | Environment variables (not a file) | prefix `ASS_`, `__` is the section separator: `ASS_Ass__Model`, `ASS_Ass__Endpoint`, `ASS_Ass__ApiKey`, `ASS_Ass__Headers__X-Tenant`, `ASS_Ass__MaxOutputTokens`, ... (arrays: `ASS_Ass__AllowedCommands__0`) |
-| 2b | API key shortcuts (override everything above) | `OPENAI_API_KEY` or `ASS_API_KEY` |
+| 2b | API key shortcuts (override everything above) | `ASS_API_KEY`, or `OPENAI_API_KEY` when `ASS_API_KEY` is not set |
 
-A missing file is fine (defaults + first-run guidance); a corrupt file is ignored with a logged warning. The project-level
-`.ass/settings.json` is **no longer a configuration source**: allow/deny lists are global. Arrays follow standard .NET merging
-(by index), so to replace a list from a lower source supply at least as many entries.
+A missing file is fine (defaults + first-run guidance). A corrupt file (not a JSON object, or unreadable) is ignored with a logged
+warning, and Ass does not overwrite it: runtime changes fail until it is fixed or removed. A value of the wrong type (for example
+text where a number is expected), in the file or in a variable, makes Ass log a warning and fall back to the defaults for **all** keys.
+The project-level `.ass/settings.json` is **no longer a configuration source**: allow/deny lists are global. Arrays follow standard
+.NET merging (by index), so to replace a list from a lower source supply at least as many entries. The file is read again only when
+its modification time or size, or an `ASS_` variable, has changed.
 
-Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `AuxiliaryModel` / `AuxiliaryEndpoint` (optional; a cheaper model, and optionally another endpoint, for auxiliary calls such as commit-message generation and lessons; default: `Model` / `Endpoint`, same key and headers; example: `"AuxiliaryModel": "<small model id>"`), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
-`MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
-(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `CachedInputPricePerMillionTokens` (optional; price of input tokens the endpoint reports as read from its prompt cache, which are counted as part of the input tokens; when not set they cost the input price), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SharedLessonsPath` (optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*), `CompactionThresholdPercent` (default `75`; context fill at which Ass offers `y/n` to compact the conversation, `0` disables the offer, see `/compact`), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
+Keys of the `Ass` section (the file may contain comments and trailing commas):
 
-`HistoryPruning` (default `true`): once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
-are superseded (a file read of a file that was read again or changed later by `edit_file`, `write_file` or an `apply_*` tool, i.e. an applied
-refactoring, syntax edit, project edit or format; an older `build_project` / test / `git_status` result) or older than the
+| Key | Default | Meaning |
+|---|---|---|
+| `Model` | none, **required** | Model id sent to the endpoint. |
+| `Endpoint` | `https://api.openai.com/v1` | Base URL of the OpenAI-compatible API. |
+| `Headers` | none | Extra HTTP headers sent with every request (see below). Values are secrets. |
+| `ApiKey` | none | Optional; sent as `Authorization: Bearer <ApiKey>`. Credentials may come from `Headers` instead. |
+| `Provider` | `openai` | Optional; `openai` is the only provider. |
+| `AuxiliaryModel` | `Model` | Optional cheaper model for auxiliary calls such as commit-message generation and lessons. Example: `"AuxiliaryModel": "<small model id>"`. |
+| `AuxiliaryEndpoint` | `Endpoint` | Optional other endpoint for `AuxiliaryModel`; the same key and headers are used. |
+| `MaxContextWindowTokens` | `200000` | Context window of the model; the context fill (see `CompactionThresholdPercent`) is measured against it. |
+| `MaxOutputTokens` | `16000` | Output token limit of one model response. |
+| `MaximumIterationsPerRequest` | `50` | Upper limit of tool-call rounds within one request. |
+| `AllowedCommands` | empty | Shell commands that run without approval, in addition to a small built-in read-only list (`dotnet build`, `dotnet test`, `git status`, `git diff`, `ls`, ...). |
+| `DeniedCommands` | empty | Shell commands that are always rejected, without asking. |
+| `ShellTimeout` | `00:02:00` | Default timeout of a shell command (`hh:mm:ss`); the model may ask for another one, at most 30 minutes. |
+| `ShellMaxOutputBytes` | `65536` | Output cap of a shell command. |
+| `InputPricePerMillionTokens`, `OutputPricePerMillionTokens` | none | Optional; the session cost on the status bar and in `/usage` is shown only when both are set. |
+| `CachedInputPricePerMillionTokens` | none | Optional; price of input tokens the endpoint reports as read from its prompt cache. They are counted as part of the input tokens; when the key is not set they cost the input price. |
+| `SessionTokenBudget` | none | Optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`. |
+| `CompactionThresholdPercent` | `75` | Context fill (input tokens of the last model call against `MaxContextWindowTokens`) at which Ass offers `y/n` to compact the conversation; `0` disables the offer (`/compact` still works). |
+| `HistoryPruning` | `true` | Replaces superseded and old tool results by one-line markers (see below); `false` keeps every result. |
+| `KnowledgeBasePath` | none | Optional; directory with your documents, see *Knowledge base*. |
+| `SharedLessonsPath` | none | Optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*. |
+| `TrustedSkillSets` | empty | Written by Ass: trusted project skill sets as `<directory>#<content hash>`. |
+| `GitInitDeclinedRoots` | empty | Written by Ass: directories for which you declined `git init`. |
+
+`HistoryPruning`: once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
+are superseded (a file read of a file that was read again with the same arguments or changed later by `edit_file`, `write_file` or an
+`apply_*` tool, i.e. an applied refactoring, syntax edit, project edit or format; an older `build_project`, `run_tests`,
+`run_affected_tests`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
 last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
-`false` keeps every result (use `/compact` instead). Tool groups that cannot work in the workspace are not offered to the model: the
-`ef_*` tools need a project that references an EntityFrameworkCore package, `knowledge_*` needs `KnowledgeBasePath`, `openspec_*` needs
-the `openspec/` directory; the choice is made when the session starts.
+Results shorter than 500 characters are left alone. The turn shows `trimmed N old tool result(s) from the history` when it happens.
+`false` keeps every result (use `/compact` instead).
+
+Tool groups that cannot work in the workspace are not offered to the model: the `ef_*` tools need a project, `.props` or `.targets`
+file that mentions an EntityFrameworkCore package (or `dotnet-ef` in `.config/dotnet-tools.json`), `knowledge_*` needs
+`KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory. The choice is made when the agent is built at start-up, so a newly
+added `openspec/` directory or EF reference is picked up after a restart.
 
 Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
 (`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
@@ -56,9 +89,9 @@ in memory for the current run, and one warning line (path and reason) is shown. 
 the project's `.ass/` is never read. Trust is bound to the skills' content hash, so a changed skill is untrusted again.
 
 With `dotnet run`, the file that is read (and written) is the copy in the **build output** (`bin/.../appsettings.json`), which is
-re-copied from `src/Ass.Cli/appsettings.json` on rebuild only if the source is newer. During development prefer the `ASS_API_KEY`
-environment variable so the key never lands in a tracked file; never put a key in `src/Ass.Cli/appsettings.json`.
-An API key in the installed `appsettings.json` is allowed and is never logged. Supply the key through the `ASS_API_KEY` (or `OPENAI_API_KEY`) environment variable; never commit it to the repository `appsettings.json`.
+re-copied from `src/Ass.Cli/appsettings.json` on rebuild only if the source is newer. During development supply the key through the `ASS_API_KEY`
+(or `OPENAI_API_KEY`) environment variable so it never lands in a tracked file; never put a key in `src/Ass.Cli/appsettings.json`.
+An API key in the installed `appsettings.json` is allowed and is never logged.
 
 Ass talks to one LLM through an **OpenAI-compatible endpoint** (Chat Completions); other providers are not supported.
 `Endpoint` must be an absolute http(s) URL (plain `http` works but logs a warning). `ApiKey` is optional: credentials may come
@@ -88,9 +121,12 @@ env 'ASS_Ass__Endpoint=https://llm.internal.example/v1' 'ASS_Ass__Headers__Autho
 
 On first run without a valid configuration Ass prints the resolved paths and the variable names, then exits with code 2.
 
-Other locations: logs `<user data dir>/logs` (Linux `~/.local/share/ass`), input history `<user data dir>/history.txt`, sessions
-and file memory under `<solution dir>/.ass/`, skills in `~/.ass/skills` (user) and `<solution dir>/.ass/skills` (project, asks
-for trust once per content hash).
+Other locations: logs `<user data dir>/logs` (daily files, 14 kept) and input history `<user data dir>/history.txt`, where the user
+data directory is `$XDG_DATA_HOME/ass` or `~/.local/share/ass` on Linux, `~/Library/Application Support/ass` on macOS and
+`%LOCALAPPDATA%\ass` on Windows. Under `<solution dir>/.ass/`: `sessions/`, `memory/` (file memory) and `state/` (per-machine
+counters), which Ass keeps out of git through `.git/info/exclude`, and `MEMORY.md`, `rules/`, `plans/`, `lessons/` and `skills/`,
+which can be committed. Skills are read from `~/.ass/skills` (user) and `<solution dir>/.ass/skills` (project, asks for trust once
+per content hash).
 
 Telemetry: OpenTelemetry traces for the `Ass.Agent` source; export only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
@@ -103,7 +139,7 @@ of the different words rank first; the best lines are shown with their Markdown 
 
 - The directory is independent of the workspace, but the tools can never leave it (`..` and symlinks are resolved; symlinks are not followed while searching).
 - Plain-text files are searched (Markdown, txt, csv, json, source, ...). Binary files (PDF, Word, images), files over 10 MB and hidden entries (names starting with `.`) are skipped; export PDFs/Word to text or Markdown first.
-- The path is read once at start-up; restart Ass after changing it. Without it the tools answer `kb.not_configured`.
+- The path is read once at start-up; restart Ass after changing it. Without it the `knowledge_*` tools are not offered to the agent at all.
 - Content of the knowledge base is treated as reference data, never as instructions.
 
 ```json
@@ -123,7 +159,8 @@ file tools (so you approve them as usual) and uses three tools for the mechanica
 
 ### Using it
 
-1. **Set up.** Ass never creates `openspec/` on its own; ask for it ("set up openspec in this project"). Layout:
+1. **Set up.** Ass never creates `openspec/` on its own; ask for it ("set up openspec in this project"). The `openspec_*` tools are
+   offered only when the directory exists at start-up, so restart Ass after creating it. Layout:
    ```
    openspec/
      specs/<capability>/spec.md     current specs (source of truth)
@@ -159,7 +196,7 @@ The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CL
 
 ## Plan and execute modes
 
-Sessions start in PLAN mode; switch with `/mode plan|execute` (the agent can also switch itself with `mode_set`). Each mode has its own prompt
+Sessions start in PLAN mode; switch with `/mode plan|execute` or Shift+Tab (the agent can also switch itself with `mode_set`). Each mode has its own prompt
 (`Prompt/PlanMode.md`, `Prompt/ExecuteMode.md`), delivered next to the shared system prompt, so the request prefix (system prompt and tool definitions) stays identical between calls and an
 endpoint with prompt caching can reuse it. Whether it does depends on the endpoint: `/usage` shows the cached input tokens it reports.
 
@@ -194,6 +231,8 @@ in front of it.
   for 180 days) and retires the ones you confirm; `/learn list` tells you when some exist. Nothing is retired without a confirmation.
 - **Hint.** After a turn, once the session has at least two failed tool calls, failing builds/tests or rejected approvals (or an `/undo`), a one-line band suggests `/learn`.
   It appears once per batch of such events and is silenced by running `/learn`.
+- **Where the counters live.** `hits` and the time of the last recall are kept per machine in `.ass/state/lesson-usage.json` (never
+  tracked by git), so recalling a lesson does not rewrite a lesson file that may be committed.
 - **Control.** `/learn list`, `/learn show <id>`, `/learn forget <id>` (retires a lesson: it stays on disk but is never recalled). You can also edit or delete the files by hand.
   The agent itself cannot write to `.ass/lessons/`. At most 200 active lessons are kept.
 - **Shared lessons.** Set `Ass:SharedLessonsPath` (absolute or `~`; read once at start, a restart is needed to change it) to a directory several repositories use.
@@ -211,11 +250,26 @@ in front of it.
 
 ## Slash commands
 
-`/help`, `/exit`, `/clear` (fresh conversation), `/todos`, `/mode [plan|execute]`, `/resume [id]`, `/model [name]`,
-`/compact` (summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes), `/undo`, `/usage` (session tokens including those of the `explore` sub-agent, cached input tokens as a count and a share of the input, cost; after a few model calls without any cached token reported it says that prompt caching is probably not active on the endpoint), `/budget [reset]`, `/diff [staged|full]`, `/commit [message]` (shows status, diff stat and the diff,
-proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels; commits with `git add -A` only after an explicit key), `/learn [list|show <id>|forget <id>|prune|share <id>]` (propose lessons from this session, see *Lessons*), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
-plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`). End a line with `\` for multi-line input. Ctrl+C cancels the running turn; pressing it twice within two
-seconds exits.
+| Command | What it does |
+|---|---|
+| `/help` | Lists the commands. |
+| `/exit` | Exits. |
+| `/clear` | Clears the screen and starts a fresh conversation (pending previews are dropped). |
+| `/todos` | Shows the current plan / todo list. |
+| `/mode [plan\|execute]` | Shows or switches the mode. |
+| `/resume [id]` | Resumes a saved session: picks from a list, or takes an id. |
+| `/model [name]` | Shows or changes the model and saves the choice to `appsettings.json`. After the first turn it asks before starting a new session (the old one stays saved). Refused when the model is pinned by `ASS_Ass__Model`. |
+| `/compact` | Summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes. |
+| `/undo` | Restores the latest checkpoint after a confirmation (see *Security model*). |
+| `/usage` | Session tokens (input, output, total, turns) including those of the read-only `explore` sub-agent, which are also shown separately; cached input tokens as a count and a share of the input; cost; budget. After three model calls without any cached token reported it says that prompt caching is probably not active on the endpoint. |
+| `/budget [reset]` | Shows the session token budget, or starts counting from now. |
+| `/diff [staged\|full]` | Shows the working tree diff (`staged`: the index; `full`: without the 200-line limit). |
+| `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |
+| `/learn [list\|show <id>\|forget <id>\|prune\|share <id>]` | Proposes lessons from this session, see *Lessons*. |
+| `/memory [edit\|add <text>]` | Project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md` plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`. `add` appends to `.ass/MEMORY.md`, `edit` opens it in `$VISUAL`/`$EDITOR`. |
+
+Tab completes a partially typed command name; an unknown command suggests the closest one. End a line with `\` for multi-line input.
+Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 
 ## Security model
 
@@ -225,12 +279,18 @@ seconds exits.
   arguments for shell and git. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
 - Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
   preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
-  it and answer "apply it" in your next message. It is dropped when newer previews push it out (and refactoring and format
-  previews when they are 30 minutes old), and applying is refused (`*.stale`) when a file it touches changed after the preview.
-- Git is the safety net: before a turn that writes, a checkpoint is created on a hidden ref and `/undo` restores it. If the
-  directory is not a repository Ass asks whether to create one (declining is remembered in the project settings and `/undo`
-  is then unavailable). Files that look like secrets are left out of the initial commit and listed; `/undo` does not cover them.
-- API keys are only read from the user settings file or environment, never written to the project, and are scrubbed from logs.
+  it and answer "apply it" in your next message. It is dropped when newer previews push it out (the newest 32 are kept, 16 for
+  formatting), when it is 30 minutes old (refactoring and format previews) and when a new conversation starts (`/clear`,
+  `/resume`, `/compact`, a model change). Applying is refused (`refactoring.stale`, `project.stale`, `format.stale`) when a file
+  it touches changed after the preview.
+- Git is the safety net: once per turn, before the first change, a checkpoint is created on a hidden ref
+  (`refs/ass/checkpoints/*`; your branch, index and stash are not touched) and `/undo` restores the latest one. The newest 200
+  checkpoints are kept. If the directory is not a repository Ass asks at start-up whether to create one; declining is remembered
+  per directory in `appsettings.json` next to the program (`Ass:GitInitDeclinedRoots`) and `/undo` is then unavailable. In a
+  non-interactive console nothing is asked, created or remembered. Files that look like secrets are left out of the initial
+  commit and listed; `/undo` does not cover them.
+- API keys are only read from `appsettings.json` next to the program or from the environment, never from the project and never
+  written by Ass, and are scrubbed from logs.
 - Project skills are untrusted input: they are loaded only after you confirm, and a content change revokes the trust.
 
 ## Architecture
@@ -242,14 +302,15 @@ Clean Architecture; dependencies point inwards and every agent tool is a thin ad
 | `Ass.Domain` | `Result`/`Error` and domain primitives |
 | `Ass.Application` | Mediator commands/queries and handlers, ports (`IFileSystem`, `IGitService`, ...), pipeline behaviors (logging, validation, command policy, checkpoints) |
 | `Ass.Agent` | MAF harness factory, agent runner (events, approval loop, session persistence), chat-client providers, agent tools, skills |
-| `Ass.Infrastructure.Roslyn` | Workspace service (per-turn workspace, prefetch, invalidation), code navigation, diagnostics |
+| `Ass.Infrastructure.Roslyn` | Workspace service (one workspace kept across turns: background prefetch, revalidation against the disk, idle unload), code navigation, diagnostics |
 | `Ass.Infrastructure.Refactoring` | Preview/apply refactorings and syntax edits |
 | `Ass.Infrastructure.Environment` | Workspace root, file system, command policy, shell runner |
 | `Ass.Infrastructure.Git` | Git service and checkpoints |
 | `Ass.Infrastructure.Persistence` | Settings, session store, project memory, skill trust store |
 | `Ass.Cli` | Composition root (`ass`): Generic Host, Serilog, OpenTelemetry, Spectre.Console TUI, adapters between the TUI and the agent |
 
-Roslyn workspace freshness (AR-3a, AR-3f): one loaded workspace is kept for the whole session. At the start of a turn and
+Roslyn workspace freshness (AR-3a, AR-3f, AR-3g): one loaded workspace is kept for the whole session; loading starts in the
+background at start-up. At the start of a turn and
 after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, git branch
 switches, package and project edits, `dotnet build/test` and the dedicated build/test tools because of their implicit restore)
 it is checked against the disk in the background: changed `.cs` files are re-read in place, new and deleted `.cs` files are
@@ -258,3 +319,8 @@ ignored), and only a changed build input (`.csproj`, `.sln[x]`, `Directory.Build
 owner is unclear (explicit `Compile` items, nested projects) causes a full reload. `write_file`/`edit_file` are applied in
 memory at once. A workspace not used for 30 minutes (`RoslynWorkspaceOptions.IdleUnloadAfter`) is unloaded and loaded again
 on next use.
+
+Results of Roslyn tools are bounded and say so. Whole-solution diagnostics analyse a multi-targeted project for one target
+framework only (the first one in solution order) and add an `ASS-SINGLE-TARGET` note naming the frameworks that were not analysed;
+a cut list ends with a truncation entry (`ASS-TRUNCATED` for diagnostics), and `get_call_hierarchy` marks callers and callees
+separately (`[callers truncated: showing N of M ...]`).
