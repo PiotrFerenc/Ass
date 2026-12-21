@@ -76,17 +76,23 @@ internal sealed class SampleSolution : IDisposable
         psi.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         using var p = Process.Start(psi)!;
         // Read both streams concurrently (a full stderr pipe would block the child) and never wait forever (no network = restore hangs).
-        var stdout = p.StandardOutput.ReadToEndAsync();
-        var stderr = p.StandardError.ReadToEndAsync();
+        // Line by line: what was printed is kept even when something else holds the pipes open after the process has ended.
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        async Task Drain(StreamReader reader) { while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line) { lines.Enqueue(line); } }
+        var stdout = Drain(p.StandardOutput);
+        var stderr = Drain(p.StandardError);
         if (!p.WaitForExit(TimeSpan.FromMinutes(3)))
         {
             try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             throw new TimeoutException("dotnet restore did not finish within 3 minutes.");
         }
         // The process is gone; if something else still holds the pipes, do not wait for it.
-        Task.WaitAll([stdout, stderr], TimeSpan.FromSeconds(10));
-        var output = (stdout.IsCompletedSuccessfully ? stdout.Result : "") + (stderr.IsCompletedSuccessfully ? stderr.Result : "");
-        if (p.ExitCode != 0) { throw new InvalidOperationException("restore failed: " + output); }
+        var drained = Task.WaitAll([stdout, stderr], TimeSpan.FromSeconds(10));
+        if (p.ExitCode != 0)
+        {
+            var sdk = string.Join(", ", Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(k => k.StartsWith("MSBUILD", StringComparison.OrdinalIgnoreCase)).Order());
+            throw new InvalidOperationException($"restore failed (exit {p.ExitCode}, output complete: {drained}, MSBuild variables: {sdk}): {string.Join('\n', lines)}");
+        }
     }
 
     public string Path_(string rel) => Path.Combine(Root, rel);
