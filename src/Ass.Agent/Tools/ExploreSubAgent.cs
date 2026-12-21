@@ -13,6 +13,43 @@ public sealed class ExploreClientHolder
     public IChatClient? Client { get; set; }
     /// <summary>Tools of the current agent; null means "every registered tool".</summary>
     public IReadOnlyList<AITool>? Tools { get; set; }
+    /// <summary>Tokens spent by the sub-agent; the runner takes them at the end of each turn (the tool boundary itself only carries text).</summary>
+    public SubAgentUsage Usage { get; } = new();
+}
+
+/// <summary>
+/// Token usage of sub-agent model calls that the main agent's response stream never sees. Sub-agents add to it, the runner takes the
+/// total when a turn ends and reports it with the turn's own usage, so session totals, cost and the token budget include it.
+/// Thread-safe: tools may run concurrently. Usage added after a turn was closed (a cancelled call finishing late) is reported with the next turn.
+/// </summary>
+public sealed class SubAgentUsage
+{
+    private readonly object _lock = new();
+    private long _in, _out;
+    private int _calls;
+
+    /// <summary>Adds the usage of one model call; a response without usage data is ignored.</summary>
+    public void Add(UsageDetails? usage)
+    {
+        if (usage is null) return;
+        lock (_lock)
+        {
+            _in += Math.Max(0, usage.InputTokenCount ?? 0);
+            _out += Math.Max(0, usage.OutputTokenCount ?? 0);
+            _calls++;
+        }
+    }
+
+    /// <summary>Returns what was added since the last call and starts again from zero.</summary>
+    public (long InputTokens, long OutputTokens, int Calls) Take()
+    {
+        lock (_lock)
+        {
+            var taken = (_in, _out, _calls);
+            _in = _out = 0; _calls = 0;
+            return taken;
+        }
+    }
 }
 
 /// <summary>
@@ -20,7 +57,8 @@ public sealed class ExploreClientHolder
 /// <see cref="ToolNames.ExploreAllowed"/>. Bounded by iterations, output tokens, tool-result size and wall-clock time; never throws except
 /// for caller cancellation. When time or iterations run out after something was already found, one last call without tools asks for an
 /// answer from those findings, so the work is not thrown away.
-/// Token usage of the sub-agent is NOT added to the turn's usage counters (the tool boundary only carries text); it is reported in the answer footer.
+/// Token usage of every model call of the sub-agent is added to <see cref="ExploreClientHolder.Usage"/> (the tool boundary only carries text),
+/// from where the runner adds it to the turn's usage; the answer footer still tells the main agent what the question cost.
 /// </summary>
 internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHolder holder, string instructions)
 {
@@ -48,7 +86,7 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
         var client = holder.Client;
         if (client is null) return Fail("no chat client available.");
         var tools = SelectTools(holder.Tools ?? services.GetServices<AITool>()).Select(t => (AITool)new BoundedResultFunction((AIFunction)t, MaxToolResultChars)).ToList();
-        var recorder = new RecordingChatClient(client);
+        var recorder = new RecordingChatClient(client, holder.Usage);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(Timeout);
         try
@@ -95,6 +133,7 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
                 [..history, new ChatMessage(ChatRole.User, FinalAnswerRequest)],
                 // The tools stay declared (the history contains their calls) but the model may not call them.
                 new ChatOptions { Tools = [..tools], ToolMode = ChatToolMode.None, MaxOutputTokens = MaxOutputTokens }, timeout.Token).ConfigureAwait(false);
+            holder.Usage.Add(response.Usage);   // this call bypasses the recorder
             var text = response.Text?.Trim();
             return string.IsNullOrEmpty(text) ? null : Answer(text, response.Usage, $"[explore {reason}; this answer is based only on what was found until then]");
         }
@@ -111,16 +150,21 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
 
     private static string Fail(string message) => ToolOutput.Error(new Error("explore.failed", message));
 
-    /// <summary>Remembers the messages of the latest request: after a timeout they are the findings so far (a consistent prefix of the conversation).</summary>
-    private sealed class RecordingChatClient(IChatClient inner) : DelegatingChatClient(inner)
+    /// <summary>
+    /// Remembers the messages of the latest request: after a timeout they are the findings so far (a consistent prefix of the conversation).
+    /// Also reports the usage of every completed call, so tokens spent before a timeout or an error are not lost with the response.
+    /// </summary>
+    private sealed class RecordingChatClient(IChatClient inner, SubAgentUsage usage) : DelegatingChatClient(inner)
     {
         public IReadOnlyList<ChatMessage>? LastRequest { get; private set; }
 
-        public override Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
         {
             var list = messages.ToList();
             LastRequest = list;
-            return base.GetResponseAsync(list, options, cancellationToken);
+            var response = await base.GetResponseAsync(list, options, cancellationToken).ConfigureAwait(false);
+            usage.Add(response.Usage);
+            return response;
         }
 
         protected override void Dispose(bool disposing) { /* the inner client belongs to the main agent */ }

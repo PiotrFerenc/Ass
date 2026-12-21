@@ -145,6 +145,8 @@ public class ExtraCommandTests
         sut.Render(new TurnCompleted(false, 5, null));
         sut.Render(new TurnCompleted(false, null, null));
         Assert.Equal((105L, 20L, 2), (u.InputTokens, u.OutputTokens, u.Turns));
+        sut.Render(new TurnCompleted(false, 1000, 50, LastInputTokens: 200, SubAgentTokens: 800));
+        Assert.Equal((1105L, 70L, 800L), (u.InputTokens, u.OutputTokens, u.SubAgentTokens));
     }
 
     private sealed class Sink : ISessionStateSink
@@ -211,6 +213,18 @@ public class ExtraCommandTests
         Assert.Contains("500 out", c.Output);
         Assert.Contains("Cost: $0.00", c.Output);
         Assert.Contains("1,500 / 5,000", c.Output);
+        Assert.DoesNotContain("sub-agent", c.Output);
+    }
+
+    [Fact]
+    public async Task Usage_command_says_how_much_the_explore_sub_agent_spent()
+    {
+        var u = new SessionUsage();
+        u.Add(5000, 500, lastCallInput: 900, subAgent: 4200);
+        var (ctx, c, r) = Make(new SlashServices { Usage = u });
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.Contains("5,000 in", c.Output);
+        Assert.Contains("of which the explore sub-agent: 4,200 tokens", c.Output);
     }
 
     [Fact]

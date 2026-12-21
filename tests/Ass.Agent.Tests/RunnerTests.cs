@@ -33,6 +33,35 @@ public class RunnerTests
     }
 
     [Fact]
+    public async Task Sub_agent_tokens_are_added_to_the_turn_usage_but_not_to_the_context_fill()
+    {
+        using var dir = new TempDir();
+        var client = new FakeChatClient();
+        var subUsage = new Ass.Agent.Tools.SubAgentUsage();
+        // Stands in for the explore tool: its model calls report their usage to the accumulator, the tool result is only text.
+        var explore = AIFunctionFactory.Create((string question) =>
+        {
+            subUsage.Add(new UsageDetails { InputTokenCount = 1000, OutputTokenCount = 50 });
+            subUsage.Add(new UsageDetails { InputTokenCount = 2000, OutputTokenCount = 70 });
+            return "found";
+        }, "explore", "Explores");
+        var runner = new AgentRunner(Harness.BuildAgent(client, dir.Path, [explore]), "fake", "m", "cfg", new MemorySessionStore(), new ScriptedApprovals(), new RecordingHooks(),
+            subAgentUsage: subUsage);
+        client.Call("explore", new Dictionary<string, object?> { ["question"] = "where?" }).Say("done").Say("again");
+        var session = await runner.NewSessionAsync(default);
+
+        var done = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(session, "hi", default)))[^1]);
+
+        // The scripted main agent reports 10 in / 5 out for its one answer with usage.
+        Assert.Equal((3010L, 125L, 10L, 3120L), (done.InputTokens!.Value, done.OutputTokens!.Value, done.LastInputTokens!.Value, done.SubAgentTokens!.Value));
+
+        // Taken once: the next turn without a sub-agent call reports only its own usage.
+        var next = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(session, "more", default)))[^1]);
+        Assert.Equal((10L, 5L), (next.InputTokens!.Value, next.OutputTokens!.Value));
+        Assert.Null(next.SubAgentTokens);
+    }
+
+    [Fact]
     public async Task Text_turn_streams_deltas_persists_and_calls_hooks()
     {
         var (runner, client, store, hooks, _, dir) = Make(new ScriptedApprovals());

@@ -161,7 +161,7 @@ public sealed class AgentEventRenderer(
                 break;
             case TurnCompleted done:
                 _stream.Complete();
-                if (done.InputTokens is not null || done.OutputTokens is not null) usage?.Add(done.InputTokens, done.OutputTokens, done.LastInputTokens);
+                if (done.InputTokens is not null || done.OutputTokens is not null) usage?.Add(done.InputTokens, done.OutputTokens, done.LastInputTokens, done.SubAgentTokens);
                 if (done.Cancelled) Dim("Turn cancelled.");
                 else if ((done.InputTokens ?? 0) + (done.OutputTokens ?? 0) > 0 && statusBar is not { IsEnabled: true })
                     Dim($"{done.InputTokens ?? 0} in · {done.OutputTokens ?? 0} out tokens", rightAlign: true);

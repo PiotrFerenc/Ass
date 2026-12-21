@@ -54,7 +54,8 @@ internal sealed class AgentRunner(
     Tools.IApprovalAutoResolver? autoResolver = null,
     Tools.IPlanModeGuard? planGuard = null,
     ILessonStore? lessons = null,
-    HistoryPruningOptions? pruning = null) : IAgentRunner
+    HistoryPruningOptions? pruning = null,
+    Tools.SubAgentUsage? subAgentUsage = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -311,7 +312,16 @@ internal sealed class AgentRunner(
             {
                 try { await lessons.MarkUsedAsync(usedLessons, CancellationToken.None).ConfigureAwait(false); } catch { /* usage stats are best effort */ }
             }
-            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok), CancellationToken.None).ConfigureAwait(false);
+            // Sub-agent calls (explore) are not part of the main agent's response stream: add what they spent so that totals, cost and the
+            // budget see it. lastInTok is deliberately left alone: the context fill is about the main conversation only.
+            long? subTok = null;
+            if (subAgentUsage?.Take() is { Calls: > 0 } sub)
+            {
+                inTok = (inTok ?? 0) + sub.InputTokens;
+                outTok = (outTok ?? 0) + sub.OutputTokens;
+                subTok = sub.InputTokens + sub.OutputTokens;
+            }
+            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok, subTok), CancellationToken.None).ConfigureAwait(false);
             writer.TryComplete();
         }
     }

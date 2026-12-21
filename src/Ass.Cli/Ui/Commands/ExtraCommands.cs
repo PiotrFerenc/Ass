@@ -77,6 +77,7 @@ internal static class ExtraCommands
             var u = ctx.Services.Usage;
             if (u is null) { ctx.Say("Usage tracking is not available.", ctx.Theme.Warning); return Task.CompletedTask; }
             ctx.Say($"Tokens: {N(u.InputTokens)} in · {N(u.OutputTokens)} out · {N(u.TotalTokens)} total ({u.Turns} turns)");
+            if (u.SubAgentTokens > 0) ctx.Say($"  of which the explore sub-agent: {N(u.SubAgentTokens)} tokens", ctx.Theme.Dim);
             if (u.Cost is { } cost) ctx.Say($"Cost: {SessionUsage.FormatCost(cost)}");
             else ctx.Say("Cost: set Ass:InputPricePerMillionTokens and Ass:OutputPricePerMillionTokens to see it.", ctx.Theme.Dim);
             if (u.Budget is { } b)

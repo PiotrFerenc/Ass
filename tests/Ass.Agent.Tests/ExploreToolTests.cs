@@ -55,6 +55,35 @@ public class ExploreToolTests
     }
 
     [Fact]
+    public void Usage_of_every_sub_agent_call_is_reported_to_the_holder()
+    {
+        using var host = new ToolHost();
+        var holder = host.Services.GetRequiredService<ExploreClientHolder>();
+        holder.Usage.Take();
+        var client = new FakeChatClient()
+            .Enqueue(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g1", "grep", new Dictionary<string, object?> { ["pattern"] = "x" })]))
+                { Usage = new UsageDetails { InputTokenCount = 100, OutputTokenCount = 7 } })
+            .Say("Found in src/A.cs:12");   // 10 in / 5 out
+        Run(host, client, ("question", "where is x?"));
+        Assert.Equal((110L, 12L, 2), holder.Usage.Take());
+        Assert.Equal((0L, 0L, 0), holder.Usage.Take());   // taking resets
+    }
+
+    [Fact]
+    public async Task Usage_spent_before_a_timeout_and_by_the_closing_call_is_still_reported()
+    {
+        using var host = new ToolHost();
+        var holder = new ExploreClientHolder { Client = new SlowAfterFirstFinding(hang: true, firstUsage: new UsageDetails { InputTokenCount = 300, OutputTokenCount = 20 },
+            finalUsage: new UsageDetails { InputTokenCount = 400, OutputTokenCount = 30, TotalTokenCount = 430 }) };
+        var agent = new ExploreSubAgent(host.Services, holder, "p") { Timeout = TimeSpan.FromMilliseconds(150) };
+
+        var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
+
+        Assert.Contains("[explore used 430 tokens]", text);
+        Assert.Equal((700L, 50L, 2), holder.Usage.Take());
+    }
+
+    [Fact]
     public void Long_answers_are_truncated()
     {
         using var host = new ToolHost();
@@ -92,7 +121,7 @@ public class ExploreToolTests
     }
 
     /// <summary>First answers with a tool call, then hangs (or keeps calling tools); a request with tool calls switched off gets the closing answer.</summary>
-    private sealed class SlowAfterFirstFinding(bool hang, string? final = "Found so far: src/A.cs:3") : IChatClient
+    private sealed class SlowAfterFirstFinding(bool hang, string? final = "Found so far: src/A.cs:3", UsageDetails? firstUsage = null, UsageDetails? finalUsage = null) : IChatClient
     {
         public List<(IReadOnlyList<ChatMessage> Messages, ChatOptions? Options)> Requests { get; } = [];
 
@@ -101,9 +130,9 @@ public class ExploreToolTests
             var list = messages.ToList();
             Requests.Add((list, options));
             if (options?.ToolMode is NoneChatToolMode)
-                return final is null ? throw new InvalidOperationException("boom") : new ChatResponse(new ChatMessage(ChatRole.Assistant, final)) { Usage = new UsageDetails { TotalTokenCount = 42 } };
+                return final is null ? throw new InvalidOperationException("boom") : new ChatResponse(new ChatMessage(ChatRole.Assistant, final)) { Usage = finalUsage ?? new UsageDetails { TotalTokenCount = 42 } };
             if (Requests.Count > 1 && hang) await Task.Delay(Timeout.Infinite, ct);
-            return new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g" + Requests.Count, "grep", new Dictionary<string, object?> { ["pattern"] = "x" + Requests.Count })]));
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g" + Requests.Count, "grep", new Dictionary<string, object?> { ["pattern"] = "x" + Requests.Count })])) { Usage = firstUsage };
         }
         public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default) => throw new NotSupportedException();
         public object? GetService(Type serviceType, object? serviceKey = null) => null;

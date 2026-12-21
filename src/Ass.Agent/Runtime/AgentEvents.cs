@@ -16,7 +16,13 @@ public sealed record LessonsRecalled(IReadOnlyList<string> Titles, IReadOnlyList
 public sealed record HistoryPruned(int Results, int Characters) : AgentEvent;
 public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
 public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
-public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null) : AgentEvent;
+/// <summary>
+/// End of a turn. <paramref name="InputTokens"/> and <paramref name="OutputTokens"/> are everything the turn spent, including the model calls of
+/// sub-agents (<paramref name="SubAgentTokens"/> says how much of the total that was). <paramref name="LastInputTokens"/> is the input size of
+/// the MAIN agent's last model call only: it is the current size of the conversation (context fill), which a sub-agent's own short
+/// conversation says nothing about.
+/// </summary>
+public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null, long? SubAgentTokens = null) : AgentEvent;
 /// <summary>Execute mode: the model tried to finish with unverified workspace edits; the runner asked it to build/test first (once per turn).</summary>
 public sealed record VerificationRequested(IReadOnlyList<string> ChangedBy) : AgentEvent;
 public sealed record TurnError(Error Error) : AgentEvent;
