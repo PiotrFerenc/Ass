@@ -107,7 +107,8 @@ public sealed class EvalCoreTests
         Assert.Contains("| Avg in tokens | Avg cached in | Avg out tokens |", md);
         Assert.Contains("| 100 | 40 | 10 |", md);        // task a: 80 and 0 cached of 100 input
         Assert.Contains("| 100 | 53 | 10 |", md);        // total: 160 / 3
-        Assert.All(md.Split('\n').Where(l => l.StartsWith('|')), l => Assert.Equal(12, l.Trim().Count(ch => ch == '|')));
+        var mainTable = md[..md.IndexOf("\n## ", StringComparison.Ordinal)];   // the sections after it have their own tables
+        Assert.All(mainTable.Split('\n').Where(l => l.StartsWith('|')), l => Assert.Equal(12, l.Trim().Count(ch => ch == '|')));
         Assert.Contains("| TOTAL | 3 | 2/3 (67%) |", md);
         Assert.Contains("- lessons: without", md);
         Assert.Contains("a #2: `dotnet test` exit 1", md);
