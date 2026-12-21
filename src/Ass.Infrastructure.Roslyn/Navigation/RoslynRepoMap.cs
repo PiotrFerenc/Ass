@@ -68,12 +68,8 @@ internal sealed class RoslynRepoMap(IWorkspaceService workspace, IWorkspaceRoot 
 
     private string Rel(string absolute) => root.ToRelative(absolute).Replace('\\', '/');
 
-    private static bool IsGenerated(string path)
-    {
-        var p = path.Replace('\\', '/');
-        return p.Contains("/obj/") || p.Contains("/bin/") || p.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
-            || p.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".g.i.cs", StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>The shared rule, so the coverage tools leave out exactly the files the map leaves out.</summary>
+    private static bool IsGenerated(string path) => Ass.Application.Common.GeneratedCode.IsGenerated(path);
 
     private static string TargetFramework(Project p)
     {

@@ -237,6 +237,7 @@ public class BuildHandlerTests
         s.AddSingleton<ISessionStore>(new FakeSessions());
         if (root) s.AddSingleton<IWorkspaceRoot>(new Root());
         s.AddSingleton<ILessonStore>(new FakeLessonStore());
+        s.AddSingleton<ICoverageStore>(new FakeCoverageStore());
         s.AddApplication();
         return (s.BuildServiceProvider().GetRequiredService<IMediator>(), shell);
     }

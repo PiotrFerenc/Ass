@@ -71,6 +71,8 @@ internal sealed class AgentRunner(
     private static readonly HashSet<string> VerifyingTools = new(StringComparer.Ordinal)
     {
         Tools.ToolNames.BuildProject, Tools.ToolNames.RunTests, Tools.ToolNames.RunAffectedTests,
+        // coverage_run runs the tests too and starts its answer with the same outcome line as run_tests.
+        Tools.ToolNames.CoverageRun,
     };
     internal const string VerificationReminder = "[Note from the application: You changed files but did not build. Run build_project (and the relevant tests) before finishing, or state explicitly why that is not possible.]";
 

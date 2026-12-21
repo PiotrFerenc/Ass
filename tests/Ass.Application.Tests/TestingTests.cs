@@ -233,6 +233,7 @@ public class TestingHandlerTests
         s.AddSingleton<IProjectMemory>(new FakeMemory("mem"));
         s.AddSingleton<ISessionStore>(new FakeSessions());
         s.AddSingleton<ILessonStore>(new FakeLessonStore());
+        s.AddSingleton<ICoverageStore>(new FakeCoverageStore());
         s.AddApplication();
         return s.BuildServiceProvider().GetRequiredService<IMediator>();
     }

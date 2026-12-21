@@ -177,3 +177,28 @@ internal sealed class FakeLessonStore : ILessonStore
     public Task<Result> RetireAsync(string id, CancellationToken ct) => Task.FromResult(Result.Ok());
     public Task<Result<Lesson>> RateAsync(string id, LessonVerdict verdict, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id) is { } l ? Result<Lesson>.Ok(l) : Result<Lesson>.Fail("lessons.not_found", id));
 }
+
+/// <summary>
+/// Coverage store in memory: the stored result is a string, raw reports are whatever a test puts in <see cref="Raw"/>, and a source
+/// file's fingerprint is its text in <see cref="Sources"/> (a file that is not there counts as missing).
+/// </summary>
+internal sealed class FakeCoverageStore(string root = "/ws") : ICoverageStore
+{
+    public string? Stored { get; set; }
+    public Dictionary<string, string> Sources { get; } = new(StringComparer.Ordinal);
+    public List<(string Name, string Xml)> Raw { get; } = [];
+    public List<string> Begun { get; } = [];
+    public List<string> Ended { get; } = [];
+    public int Saves { get; private set; }
+
+    public string RootPath { get; } = root;
+    public Result<CoverageRunDirectory> BeginRun() { var d = new CoverageRunDirectory(".ass/coverage/run-" + (Begun.Count + 1)); Begun.Add(d.RelativePath); return d; }
+    public IReadOnlyList<CoverageRawReport> RawReports(CoverageRunDirectory run) =>
+        Raw.Select(r => { var bytes = System.Text.Encoding.UTF8.GetBytes(r.Xml); return new CoverageRawReport(r.Name, bytes.Length, () => new MemoryStream(bytes)); }).ToList();
+    public void EndRun(CoverageRunDirectory run) => Ended.Add(run.RelativePath);
+    public Task<Result<string?>> LoadAsync(CancellationToken ct) => Task.FromResult(Result<string?>.Ok(Stored));
+    public Task<Result> SaveAsync(string content, CancellationToken ct) { Stored = content; Saves++; return Task.FromResult(Result.Ok()); }
+    public SourceStamp? Stamp(string relativePath) => Sources.TryGetValue(relativePath, out var text) ? new SourceStamp(text.Length, 1, text) : null;
+    public SourceState Check(string relativePath, SourceStamp stamp, DateTimeOffset measuredAt) =>
+        !Sources.TryGetValue(relativePath, out var text) ? SourceState.Missing : text == stamp.Hash ? SourceState.Unchanged : SourceState.Changed;
+}
