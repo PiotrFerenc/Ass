@@ -11,7 +11,7 @@ public sealed class WorkspaceTurnHooks(IWorkspaceService workspace, IRefactoring
 {
     public ValueTask BeginTurnAsync(CancellationToken ct)
     {
-        previews?.Reset(); // pending refactoring previews belong to the previous turn
+        previews?.Reset(); // drops expired previews only: a preview stays applicable in later turns until its files change
         invalidator?.Reset(); // tool calls of a cancelled turn never complete
         workspace.BeginTurn();
         workspace.Prefetch(WorkspaceScope.WholeSolution);
