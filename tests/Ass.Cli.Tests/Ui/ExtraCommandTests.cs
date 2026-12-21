@@ -36,7 +36,8 @@ public class ExtraCommandTests
         public List<string> Commits { get; } = [];
         public Result<string> CommitResult { get; set; } = Result<string>.Ok("abc1234 msg");
         public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => Task.FromResult(Status);
-        public Task<Result<string>> DiffAsync(bool staged, CancellationToken ct) => Task.FromResult(Result<string>.Ok(staged ? Staged : Unstaged));
+        public int DiffCalls { get; private set; }
+        public Task<Result<string>> DiffAsync(bool staged, CancellationToken ct) { DiffCalls++; return Task.FromResult(Result<string>.Ok(staged ? Staged : Unstaged)); }
         public Task<Result<string>> CommitAsync(string message, CancellationToken ct) { Commits.Add(message); return Task.FromResult(CommitResult); }
     }
 
@@ -358,6 +359,48 @@ public class ExtraCommandTests
         await r.TryExecuteAsync("/commit", ctx);
         Assert.Empty(git.Commits);
         Assert.Contains("Not committed", c.Output);
+    }
+
+    /// <summary>A git that answers the combined diff itself, as the real adapter does.</summary>
+    private sealed class OneDiffGit(string diff) : IGitOperations
+    {
+        public int AllCalls { get; private set; }
+        public int SeparateCalls { get; private set; }
+        public List<string> Commits { get; } = [];
+        public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => Task.FromResult(Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("a.cs", "MM")])));
+        public Task<Result<string>> DiffAsync(bool staged, CancellationToken ct) { SeparateCalls++; return Task.FromResult(Result<string>.Ok("")); }
+        public Task<Result<string>> DiffAllAsync(CancellationToken ct) { AllCalls++; return Task.FromResult(Result<string>.Ok(diff)); }
+        public Task<Result<string>> CommitAsync(string message, CancellationToken ct) { Commits.Add(message); return Task.FromResult(Result<string>.Ok("abc1234 msg")); }
+    }
+
+    [Fact]
+    public async Task Commit_asks_git_for_one_combined_diff_and_uses_it_for_the_stat_the_view_and_the_message()
+    {
+        const string diff = "diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n@@ -1,2 +1,3 @@\n x\n-old\n+fresh\n+more\n";
+        var git = new OneDiffGit(diff);
+        var gen = new GeneratorFake("fix(cli): one diff");
+        var (ctx, c, r) = Make(new SlashServices { Git = git, CommitMessages = gen });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Equal(1, git.AllCalls);
+        Assert.Equal(0, git.SeparateCalls);
+        Assert.Contains("a.cs  +2 -1", c.Output);
+        Assert.Contains("+fresh", c.Output);
+        Assert.Same(diff, gen.Diff);                                     // handed on as it came, not copied
+        Assert.Equal(["fix(cli): one diff"], git.Commits);
+    }
+
+    [Fact]
+    public async Task Commit_with_staged_and_unstaged_changes_shows_both()
+    {
+        var git = new GitFake { Staged = "diff --git a/s.cs b/s.cs\n--- a/s.cs\n+++ b/s.cs\n@@ -1 +1 @@\n-was\n+staged\n" };
+        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        c.Input.PushCharacter('y');
+        await r.TryExecuteAsync("/commit both", ctx);
+        Assert.Contains("a.cs  +2 -1", c.Output);
+        Assert.Contains("s.cs  +1 -1", c.Output);
+        Assert.Contains("+staged", c.Output);
+        Assert.Contains("+new", c.Output);
     }
 
     private sealed class GeneratorFake(string? reply) : ICommitMessageGenerator

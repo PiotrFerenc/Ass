@@ -63,6 +63,7 @@ public class HandlerTests
         var h = new TestHost();
         Assert.Equal("main", (await h.Mediator.Send(new GetGitStatusQuery())).Value.Branch);
         Assert.Equal("diff", (await h.Mediator.Send(new GetGitDiffQuery())).Value);
+        Assert.Equal("all", (await h.Mediator.Send(new GetGitAllChangesDiffQuery())).Value);
         Assert.Equal("abc123", (await h.Mediator.Send(new GitCommitCommand("msg"))).Value);
         Assert.True((await h.Mediator.Send(new GitCreateBranchCommand("feature/x"))).IsSuccess);
         h.Git.Fail = Boom;
