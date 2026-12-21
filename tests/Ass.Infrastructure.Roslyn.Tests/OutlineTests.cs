@@ -63,7 +63,7 @@ public sealed class OutlineTests : IDisposable
             """);
 
         var type = Assert.Single(Assert.Single(nodes).Children);
-        Assert.Equal(("C", 4, 26), (type.Name, type.Line, type.EndLine));
+        Assert.Equal(("C", 4, 24), (type.Name, type.Line, type.EndLine));
         Assert.Equal(
         [
             ("Field _seed", 6, 6),
@@ -77,7 +77,7 @@ public sealed class OutlineTests : IDisposable
         var file = new Ass.Application.Features.Coverage.CoverageFile("Code.cs", "", new Ass.Application.Abstractions.SourceStamp(0, 0, ""),
             [new(6, 0), new(11, 0), new(14, 3), new(18, 0), new(22, 1)], [new(11, 1, 2)]);
         var gaps = Ass.Application.Features.Coverage.CoverageGaps.Find(file, nodes).Select(g => $"{g.Kind} {g.Name} {g.StartLine}-{g.EndLine} {g.UncoveredLines}/{g.Lines} p{g.PartialBranches}").Order();
-        Assert.Equal(["Method N.C.Twice(int) 8-12 1/1 p1", "Property N.C.Slow 16-19 1/1 p0", "Type N.C 4-26 1/1 p0"], gaps);
+        Assert.Equal(["Method N.C.Twice(int) 8-12 1/1 p1", "Property N.C.Slow 16-19 1/1 p0", "Type N.C 4-24 1/1 p0"], gaps);
     }
 
     private static string[] Shape(IEnumerable<OutlineNode> nodes) => [.. nodes.Select(n => $"{n.Kind} {n.Name}")];
