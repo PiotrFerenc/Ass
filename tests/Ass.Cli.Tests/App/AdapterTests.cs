@@ -175,6 +175,7 @@ public class AdapterTests
     [InlineData(ToolNames.RunAffectedTests)]
     [InlineData(ToolNames.ListTests)]
     [InlineData(ToolNames.EfDatabaseUpdate)]
+    [InlineData(ToolNames.CoverageRun)]
     public void Dedicated_build_and_test_tools_revalidate_like_dotnet_build(string tool)
     {
         var ws = new FakeWorkspace();
@@ -183,6 +184,19 @@ public class AdapterTests
         Assert.False(sut.OnToolCompleted("1", tool)); // sources untouched: nothing to tell the user
         Assert.Equal(1, ws.Invalidations);            // but the implicit restore may have changed references
         Assert.Equal(1, ws.Prefetches);
+    }
+
+    [Theory]
+    [InlineData(ToolNames.CoverageReport)]
+    [InlineData(ToolNames.CoverageDiff)]
+    public void Coverage_tools_that_only_read_the_stored_result_leave_the_workspace_alone(string tool)
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero };
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["path"] = "src/App" });
+        Assert.False(sut.OnToolCompleted("1", tool));
+        Assert.Equal(0, ws.Invalidations);
+        Assert.Equal(0, ws.Prefetches);
     }
 
     [Fact]

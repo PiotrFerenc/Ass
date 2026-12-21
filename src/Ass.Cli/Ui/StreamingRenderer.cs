@@ -176,6 +176,7 @@ public sealed partial class StreamingRenderer
         if (t.Length <= 6 && t.All(ch => ch == '#')) return; // heading marker: wait for next char
         if (t.All(ch => ch == t[0]) && t[0] is '-' or '*' or '_' && t.Length < 80) return; // bullet / emphasis / horizontal rule: wait
         if (NumberHoldRx().IsMatch(t)) return; // possible numbered list marker
+        if (t == ">") return; // block quote marker: wait for the space, or the line is decided before BeginProse can see "> "
         _decided = true;
     }
 

@@ -52,6 +52,22 @@ internal sealed class FakeGit : IGitService
     public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> p, bool s, CancellationToken ct) { DiffPathsCalls.Add(p); return R("diff"); }
     public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => R("abc123");
     public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail));
+    public List<string> WorktreeCalls { get; } = [];
+    public Task<Result<GitWorktreeList>> ListWorktreesAsync(CancellationToken ct)
+    {
+        WorktreeCalls.Add("list");
+        return R(new GitWorktreeList([new GitWorktree("/repo", "main", "abc", true, false, false, null), new GitWorktree("/repo.worktrees/feat", "feat", "abc", false, false, false, "feat")], "/repo.worktrees"));
+    }
+    public Task<Result<GitWorktreeAdded>> AddWorktreeAsync(string name, string? branch, string? baseRef, CancellationToken ct)
+    {
+        WorktreeCalls.Add($"add {name} branch={branch ?? "-"} base={baseRef ?? "-"}");
+        return R(new GitWorktreeAdded(name, "/repo.worktrees/" + name, branch ?? name, branch is null, branch is null ? baseRef ?? "HEAD" : null, "/repo.worktrees/" + name));
+    }
+    public Task<Result<GitWorktreeRemoved>> RemoveWorktreeAsync(string name, bool discardChanges, CancellationToken ct)
+    {
+        WorktreeCalls.Add($"remove {name} discard={discardChanges}");
+        return R(new GitWorktreeRemoved(name, "/repo.worktrees/" + name, name));
+    }
 }
 
 internal sealed class FakeCheckpoints : ICheckpointService
@@ -160,4 +176,29 @@ internal sealed class FakeLessonStore : ILessonStore
     public Task MarkUsedAsync(IEnumerable<string> ids, CancellationToken ct) { Used.AddRange(ids); return Task.CompletedTask; }
     public Task<Result> RetireAsync(string id, CancellationToken ct) => Task.FromResult(Result.Ok());
     public Task<Result<Lesson>> RateAsync(string id, LessonVerdict verdict, CancellationToken ct) => Task.FromResult(Items.FirstOrDefault(l => l.Id == id) is { } l ? Result<Lesson>.Ok(l) : Result<Lesson>.Fail("lessons.not_found", id));
+}
+
+/// <summary>
+/// Coverage store in memory: the stored result is a string, raw reports are whatever a test puts in <see cref="Raw"/>, and a source
+/// file's fingerprint is its text in <see cref="Sources"/> (a file that is not there counts as missing).
+/// </summary>
+internal sealed class FakeCoverageStore(string root = "/ws") : ICoverageStore
+{
+    public string? Stored { get; set; }
+    public Dictionary<string, string> Sources { get; } = new(StringComparer.Ordinal);
+    public List<(string Name, string Xml)> Raw { get; } = [];
+    public List<string> Begun { get; } = [];
+    public List<string> Ended { get; } = [];
+    public int Saves { get; private set; }
+
+    public string RootPath { get; } = root;
+    public Result<CoverageRunDirectory> BeginRun() { var d = new CoverageRunDirectory(".ass/coverage/run-" + (Begun.Count + 1)); Begun.Add(d.RelativePath); return d; }
+    public IReadOnlyList<CoverageRawReport> RawReports(CoverageRunDirectory run) =>
+        Raw.Select(r => { var bytes = System.Text.Encoding.UTF8.GetBytes(r.Xml); return new CoverageRawReport(r.Name, bytes.Length, () => new MemoryStream(bytes)); }).ToList();
+    public void EndRun(CoverageRunDirectory run) => Ended.Add(run.RelativePath);
+    public Task<Result<string?>> LoadAsync(CancellationToken ct) => Task.FromResult(Result<string?>.Ok(Stored));
+    public Task<Result> SaveAsync(string content, CancellationToken ct) { Stored = content; Saves++; return Task.FromResult(Result.Ok()); }
+    public SourceStamp? Stamp(string relativePath) => Sources.TryGetValue(relativePath, out var text) ? new SourceStamp(text.Length, 1, text) : null;
+    public SourceState Check(string relativePath, SourceStamp stamp, DateTimeOffset measuredAt) =>
+        !Sources.TryGetValue(relativePath, out var text) ? SourceState.Missing : text == stamp.Hash ? SourceState.Unchanged : SourceState.Changed;
 }

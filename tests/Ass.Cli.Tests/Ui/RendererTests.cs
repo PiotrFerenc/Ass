@@ -1,3 +1,4 @@
+using Spectre.Console;
 using Ass.Cli.Ui;
 
 namespace Ass.Cli.Tests.Ui;
@@ -21,6 +22,28 @@ public class RendererTests
         Assert.Contains("var x = 1; // c", o);
         Assert.Contains("after", o);
         Assert.False(r.InCodeBlock);
+    }
+
+    [Theory]
+    [InlineData("> quoted words\nplain words\n")]   // the marker and its space arrive together
+    [InlineData(">| quoted words\nplain words\n")]  // '|' marks a delta boundary right after the marker
+    public void Block_quote_line_is_dimmed_and_the_next_line_is_not(string text)
+    {
+        var sw = new StringWriter();
+        var c = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Ansi = AnsiSupport.Yes, ColorSystem = ColorSystemSupport.TrueColor,
+            Out = new AnsiConsoleOutput(sw), Interactive = InteractionSupport.No,
+        });
+        c.Profile.Width = 80;
+        var r = new StreamingRenderer(c, new Theme(true, false));
+        foreach (var delta in text.Split('|')) r.Append(delta);
+        r.Complete();
+
+        const string dim = "38;2;163;163;171";
+        var lines = sw.ToString().Split('\n');
+        Assert.Contains(dim, lines.Single(l => l.Contains("quoted words")));
+        Assert.DoesNotContain(dim, lines.Single(l => l.Contains("plain words")));
     }
 
     [Fact]

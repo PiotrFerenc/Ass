@@ -27,6 +27,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(new AgentPaths(userSkillsDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ass", "skills")));
         services.TryAddSingleton(new AgentFeatureOptions());
         services.TryAddSingleton<SkillsSourceProvider>();
+        services.TryAddSingleton<SkillCatalog>();
+        services.TryAddSingleton<ISkillCatalog>(sp => sp.GetRequiredService<SkillCatalog>());
         services.TryAddSingleton<Tools.IToolFeatureDetector, Tools.WorkspaceToolFeatureDetector>();
         services.TryAddSingleton<IHarnessAgentFactory, HarnessAgentFactory>();
         services.TryAddSingleton<IAgentRunnerFactory, AgentRunnerFactory>();

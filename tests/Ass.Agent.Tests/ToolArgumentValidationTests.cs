@@ -1,0 +1,157 @@
+using System.Text.Json;
+using Ass.Agent.Tools;
+using Microsoft.Extensions.AI;
+
+namespace Ass.Agent.Tests;
+
+/// <summary>
+/// Every tool is offered to the model, so every tool must answer a bad call with "ERROR [code]: ..." text (never an exception) and
+/// without running anything. Arguments are passed as JSON elements, the way a model's tool call arrives.
+/// </summary>
+public class ToolArgumentValidationTests
+{
+    /// <summary>Tools that take no argument that could be invalid.</summary>
+    private static readonly string[] NothingToValidate = [ToolNames.GitStatus, ToolNames.GitWorktreeList, ToolNames.OpenSpecList];
+
+    public static TheoryData<string, string> InvalidCalls => new()
+    {
+        // files, shell, git
+        { "read_file", """{"path":""}""" },
+        { "read_file", """{"path":"a.txt","offset_line":0}""" },
+        { "read_file", """{"path":"a.txt","max_lines":-1}""" },
+        { "write_file", """{"path":"  ","content":"x"}""" },
+        { "edit_file", """{"path":"a.txt","old_text":"same","new_text":"same"}""" },
+        { "edit_file", """{"path":"a.txt","old_text":"","new_text":"x"}""" },
+        { "glob", """{"pattern":""}""" },
+        { "grep", """{"pattern":" "}""" },
+        { "grep", """{"pattern":"x","max_results":0}""" },
+        { "run_shell", """{"command":"   "}""" },
+        { "git_diff", """{"path":"a\u0000b"}""" },
+        { "git_commit", """{"message":"  "}""" },
+        { "git_create_branch", """{"name":"--force"}""" },
+        { "git_worktree_add", """{"name":"--force"}""" },
+        { "git_worktree_add", """{"name":"../x"}""" },
+        { "git_worktree_add", """{"name":"a b"}""" },
+        { "git_worktree_add", """{"name":"a\nb"}""" },
+        { "git_worktree_add", """{"name":"feat","branch":"-b"}""" },
+        { "git_worktree_add", """{"name":"feat","base":"--detach"}""" },
+        { "git_worktree_add", """{"name":"feat","branch":"main","base":"HEAD"}""" },
+        { "git_worktree_remove", """{"name":"-f"}""" },
+        { "git_worktree_remove", """{"name":"a/b","discard_changes":true}""" },
+        // code intelligence
+        { "find_symbols", """{"query":""}""" },
+        { "go_to_definition", "{}" },
+        { "go_to_definition", """{"path":"a.cs","line":3}""" },
+        { "find_references", """{"path":"a.cs","line":0,"column":1}""" },
+        { "get_outline", """{"path":""}""" },
+        { "get_type_hierarchy", """{"qualified_name":"  "}""" },
+        { "get_diagnostics", """{"path":"a\u0000.cs"}""" },
+        { "find_implementations", "{}" },
+        { "get_call_hierarchy", "{}" },
+        { "get_call_hierarchy", """{"qualified_name":"N.A.M","depth":0}""" },
+        { "get_symbol_info", """{"line":3,"column":4}""" },
+        { "get_type_members", """{"qualified_name":" "}""" },
+        // refactorings
+        { "preview_rename", """{"path":"a.cs","line":3,"column":4,"new_name":""}""" },
+        { "preview_rename", """{"path":null,"line":null,"column":null,"new_name":"X"}""" },
+        { "preview_extract_method", """{"path":"a.cs","start_line":5,"end_line":2,"method_name":"M"}""" },
+        { "preview_extract_method", """{"path":"a.cs","start_line":1,"end_line":2,"method_name":" "}""" },
+        { "preview_change_signature", """{"path":null,"line":null,"column":null,"qualified_name":"N.A.M","new_signature":" "}""" },
+        { "preview_organize_usings", """{"path":""}""" },
+        { "preview_apply_code_fix", """{"path":"a.cs","diagnostic_id":"","line":1}""" },
+        { "preview_apply_code_fix", """{"path":"a.cs","diagnostic_id":"CS0219","line":0}""" },
+        { "preview_extract_interface", """{"path":"a.cs","line":3,"column":4,"interface_name":" "}""" },
+        { "preview_move_type_to_file", """{"path":"a.cs","type_name":""}""" },
+        { "preview_rename_file_to_type", """{"path":" "}""" },
+        { "preview_generate_test_skeleton", "{}" },
+        { "apply_refactoring", """{"preview_id":" "}""" },
+        { "preview_replace_member", """{"path":"a.cs","member_name":"","new_member_source":"void M(){}"}""" },
+        { "preview_insert_member", """{"path":"a.cs","type_name":"T","member_source":" "}""" },
+        { "preview_remove_member", """{"path":"a.cs","type_name":"T","member_name":""}""" },
+        { "apply_syntax_edit", """{"preview_id":""}""" },
+        { "preview_implement_interface", """{"path":null,"line":null,"column":null,"interface_name":"IDisposable"}""" },
+        { "preview_implement_interface", """{"path":"a.cs","line":3,"column":4,"interface_name":""}""" },
+        { "preview_generate_constructor", """{"path":null,"line":null,"column":null}""" },
+        { "preview_add_null_checks", """{"path":"a.cs"}""" },
+        { "preview_add_null_checks", """{"path":"a.cs","line":0}""" },
+        { "preview_convert_to_primary_constructor", """{"path":"a.cs","line":null,"column":null}""" },
+        // build, tests, format
+        { "build_project", """{"project":"../outside"}""" },
+        { "build_project", """{"configuration":"Debug;rm"}""" },
+        { "run_tests", """{"filter":"Name=A|B"}""" },
+        { "list_tests", """{"project":"/abs/T.csproj"}""" },
+        { "run_affected_tests", """{"paths":["src/A.cs"," "]}""" },
+        { "preview_format_code", """{"files":[]}""" },
+        { "preview_format_code", """{"files":["a.txt"]}""" },
+        { "apply_format_code", """{"preview_id":"  "}""" },
+        // projects, packages
+        { "get_project_info", """{"path":"a\u0000"}""" },
+        { "get_dependency_graph", """{"path":"a\u0000"}""" },
+        { "preview_edit_project_file", """{"path":"a.csproj","operations":[]}""" },
+        { "preview_edit_project_file", """{"path":"a.csproj","operations":[{"op":"explode","name":"x"}]}""" },
+        { "apply_project_edit", """{"preview_id":""}""" },
+        { "nuget_search", """{"query":"a;b"}""" },
+        { "nuget_search", """{"query":"json","take":0}""" },
+        { "nuget_list_outdated", """{"project":"../x.csproj"}""" },
+        { "nuget_add", """{"project":"README.md","package_id":"Serilog"}""" },
+        { "nuget_add", """{"project":"a.csproj","package_id":"Seri log"}""" },
+        { "nuget_add", """{"project":"a.csproj","package_id":"Serilog","version":"4.0.0","prerelease":true}""" },
+        // ef
+        { "ef_list_migrations", """{"project":"../x"}""" },
+        { "ef_script_migrations", """{"from":"a b"}""" },
+        { "ef_database_info", """{"context":"Ctx; ls"}""" },
+        { "ef_add_migration", """{"name":"1Bad"}""" },
+        { "ef_remove_migration", """{"startup_project":"/abs"}""" },
+        { "ef_database_update", """{"target":"--connection"}""" },
+        // knowledge, lessons, openspec, planning
+        { "knowledge_search", """{"query":""}""" },
+        { "knowledge_read", """{"path":""}""" },
+        { "knowledge_list", """{"path":"a\u0000"}""" },
+        { "lessons_search", """{"query":" "}""" },
+        { "openspec_validate", """{"change_id":"add\u0000x"}""" },
+        { "openspec_archive", """{"change_id":""}""" },
+        { "plan_verify", "{}" },
+        { "plan_verify", """{"files":[" "]}""" },
+        { "repo_map", """{"max_chars":10}""" },
+        { "explore", """{"question":" "}""" },
+        // coverage
+        { "coverage_run", """{"project":"../outside"}""" },
+        { "coverage_run", """{"filter":"Name=A|B"}""" },
+        { "coverage_run", """{"project":"--collect"}""" },
+        { "coverage_report", """{"mode":"everything"}""" },
+        { "coverage_report", """{"mode":"file"}""" },
+        { "coverage_report", """{"path":"a\u0000.cs"}""" },
+        { "coverage_diff", """{"base":"--output=x"}""" },
+        { "coverage_diff", """{"base":"main..other"}""" },
+    };
+
+    private static async Task<string> CallJson(ToolHost host, string name, string json)
+    {
+        var args = new AIFunctionArguments();
+        using var doc = JsonDocument.Parse(json);
+        foreach (var p in doc.RootElement.EnumerateObject()) args[p.Name] = p.Value.Clone();
+        var r = await ((AIFunction)host.Tools.Single(t => t.Name == name)).InvokeAsync(args);
+        return r?.ToString() ?? "";
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidCalls))]
+    public async Task An_invalid_call_is_answered_with_an_error_text_and_runs_nothing(string tool, string json)
+    {
+        using var host = new ToolHost();
+        host.Policy.Decide = _ => Ass.Application.Models.CommandDecision.Allow;
+        var text = await CallJson(host, tool, json);
+        Assert.Matches(@"^ERROR \[[a-z_]+(\.[a-z_]+)+\]: \S", text);
+        Assert.Empty(host.Shell.Ran);
+        Assert.Equal(0, host.Checkpoints.Created);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(host.Dir.Path));
+    }
+
+    [Fact]
+    public void Every_tool_with_arguments_has_an_invalid_call_in_the_table()
+    {
+        var covered = InvalidCalls.Select(r => (string)r[0]).ToHashSet();
+        Assert.Empty(ToolNames.All.Except(covered).Except(NothingToValidate));
+        Assert.Empty(covered.Except(ToolNames.All));
+    }
+}

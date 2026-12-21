@@ -81,6 +81,7 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton<ISessionStateSink>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<SessionUsage>();
         services.AddSingleton<IGitOperations, MediatorGitOperations>();
+        services.AddSingleton<ICoverageOperations, MediatorCoverageOperations>();
         services.AddSingleton<IEditorLauncher, EnvironmentEditorLauncher>();
         services.AddSingleton<ICommitMessageGenerator, ModelCommitMessageGenerator>();
         services.AddSingleton<SessionJournal>();
@@ -89,6 +90,7 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton(sp => new SlashServices
         {
             Git = sp.GetRequiredService<IGitOperations>(),
+            Coverage = sp.GetRequiredService<ICoverageOperations>(),
             Input = sp.GetRequiredService<ILineReader>(),
             Usage = sp.GetRequiredService<SessionUsage>(),
             Memory = sp.GetRequiredService<IProjectMemory>(),
@@ -104,7 +106,12 @@ public static class CliServiceCollectionExtensions
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();
-        services.AddSingleton<SlashCommandRegistry>(_ => SlashCommandRegistry.CreateDefault());
+        services.AddSingleton<SlashCommandRegistry>(sp =>
+        {
+            var registry = SlashCommandRegistry.CreateDefault();
+            registry.Skills = sp.GetRequiredService<Agent.Skills.ISkillCatalog>();
+            return registry;
+        });
         services.AddSingleton<TurnCancellation>(_ => new TurnCancellation());
         services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>()));
         services.AddSingleton<StartupCoordinator>();

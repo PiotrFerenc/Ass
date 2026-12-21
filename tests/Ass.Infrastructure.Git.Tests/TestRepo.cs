@@ -7,13 +7,15 @@ namespace Ass.Infrastructure.Git.Tests;
 
 internal sealed class TestRepo : IDisposable
 {
-    public string Root { get; } = Path.Combine(Path.GetTempPath(), "ass-git-" + Guid.NewGuid().ToString("N"));
+    public string Root { get; }
     public ServiceProvider Services { get; }
     public IGitService Git => Services.GetRequiredService<IGitService>();
     public ICheckpointService Checkpoints => Services.GetRequiredService<ICheckpointService>();
 
-    public TestRepo(Action<GitOptions>? configure = null)
+    /// <param name="root">Where the repository lives (default: a new temporary directory). The caller cleans up anything it creates outside it.</param>
+    public TestRepo(Action<GitOptions>? configure = null, string? root = null)
     {
+        Root = root ?? Path.Combine(Path.GetTempPath(), "ass-git-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Root);
         Services = NewServices(configure);
     }

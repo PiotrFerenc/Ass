@@ -45,6 +45,16 @@ public sealed class SlashContext
     public bool ExitRequested { get; private set; }
     public void RequestExit() => ExitRequested = true;
 
+    /// <summary>
+    /// Everything the user typed after the command name, as typed (quotes and spacing kept, outer whitespace trimmed). For commands
+    /// that pass text on; the tokens given to <see cref="ISlashCommand.ExecuteAsync"/> have lost both.
+    /// </summary>
+    public string RawArguments { get; internal set; } = "";
+
+    /// <summary>Set by a command that wants the chat loop to run a turn with this prompt as soon as the command returns.</summary>
+    public string? PromptToRun { get; private set; }
+    public void RunPrompt(string prompt) => PromptToRun = prompt;
+
     public void Say(string text, Style? style = null)
     {
         Console.Write(new Text(text, style ?? Theme.Plain));
@@ -60,7 +70,17 @@ public interface ISlashCommand
     Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx);
 }
 
-public sealed record SlashInvocation(string Name, IReadOnlyList<string> Args);
+/// <summary>
+/// A command whose first argument is one of a fixed set of words (subcommands). Tab completes them the way it completes a skill name
+/// after "/skill "; the hint is shown beside each in the menu.
+/// </summary>
+public interface ISubcommandCompletion
+{
+    IReadOnlyList<(string Name, string Hint)> Subcommands { get; }
+}
+
+/// <param name="RawArgs">The line after the command name, as typed (see <see cref="SlashContext.RawArguments"/>).</param>
+public sealed record SlashInvocation(string Name, IReadOnlyList<string> Args, string RawArgs = "");
 
 public static class SlashCommandParser
 {
@@ -74,7 +94,19 @@ public static class SlashCommandParser
         if (tokens.Count == 0) return null;
         var name = tokens[0];
         if (name.Contains('/')) return null;
-        return new SlashInvocation(name.ToLowerInvariant(), tokens.Skip(1).ToList());
+        return new SlashInvocation(name.ToLowerInvariant(), tokens.Skip(1).ToList(), SplitFirst(t[1..]).Remainder);
+    }
+
+    /// <summary>
+    /// The first whitespace-delimited word and the untouched text after it (leading whitespace of the rest removed). Unlike
+    /// <see cref="Tokenize"/> nothing is unquoted or re-joined, so a request passed on to the model keeps its quotes and spacing.
+    /// </summary>
+    public static (string First, string Remainder) SplitFirst(string s)
+    {
+        s = s.TrimStart();
+        var end = 0;
+        while (end < s.Length && !char.IsWhiteSpace(s[end])) end++;
+        return (s[..end], s[end..].TrimStart());
     }
 
     public static List<string> Tokenize(string s)
@@ -107,6 +139,12 @@ public sealed class SlashCommandRegistry
 
     public IEnumerable<ISlashCommand> Commands => _commands.Values.OrderBy(c => c.Name, StringComparer.Ordinal);
 
+    /// <summary>
+    /// The skills the agent can load. With it, "/name" runs the skill of that name when no command has it, and completion offers the
+    /// skills after the commands. Null (the default) leaves the registry with commands only.
+    /// </summary>
+    public Agent.Skills.ISkillCatalog? Skills { get; set; }
+
     public SlashCommandRegistry Register(ISlashCommand command)
     {
         _commands[command.Name] = command;
@@ -115,23 +153,50 @@ public sealed class SlashCommandRegistry
 
     public bool TryGet(string name, out ISlashCommand command) => _commands.TryGetValue(name, out command!);
 
-    /// <summary>Tab-completion candidates for a partially typed "/name" (no arguments yet); each result is the full line, with a trailing space.</summary>
+    /// <summary>
+    /// Tab-completion candidates; each result is the full line, with a trailing space. For a partially typed "/name": the commands,
+    /// then the skills that no command hides (marked as skills). For "/skill name": the skill names. For the first argument of a command
+    /// with subcommands (<see cref="ISubcommandCompletion"/>): those. The skills come from the last list read (no file access here: this
+    /// runs on every keystroke).
+    /// </summary>
     public IReadOnlyList<CompletionItem> Complete(string text)
     {
-        if (text.Length == 0 || text[0] != '/' || text.Any(char.IsWhiteSpace)) return [];
+        if (text.Length == 0 || text[0] != '/') return [];
+        var skills = (Skills?.Current.Skills ?? []).OrderBy(s => s.Name, StringComparer.Ordinal);
+        if (text.Any(char.IsWhiteSpace))
+        {
+            var (first, rest) = SlashCommandParser.SplitFirst(text[1..]);
+            if (rest.Any(char.IsWhiteSpace)) return [];
+            if (TryGet(first, out var command) && command is ISubcommandCompletion fixedSet)
+                return fixedSet.Subcommands
+                    .Where(x => x.Name.StartsWith(rest, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => new CompletionItem($"/{command.Name} {x.Name} ", x.Hint))
+                    .ToList();
+            if (!first.Equals(SkillCommands.RunName, StringComparison.OrdinalIgnoreCase)) return [];
+            return skills
+                .Where(s => s.Name.StartsWith(rest, StringComparison.OrdinalIgnoreCase))
+                .Select(s => new CompletionItem($"/{SkillCommands.RunName} {s.Name} ", SkillCommands.OneLine(s.Description)))
+                .ToList();
+        }
         var prefix = text[1..];
-        return _commands.Keys
-            .Where(n => n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .Order(StringComparer.Ordinal)
-            .Select(n => new CompletionItem("/" + n + " ", _commands[n].Description))
-            .ToList();
+        return
+        [
+            .. _commands.Keys
+                .Where(n => n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                .Order(StringComparer.Ordinal)
+                .Select(n => new CompletionItem("/" + n + " ", _commands[n].Description)),
+            .. skills
+                .Where(s => !_commands.ContainsKey(s.Name) && s.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                .Select(s => new CompletionItem("/" + s.Name + " ", "skill: " + SkillCommands.OneLine(s.Description))),
+        ];
     }
 
     public string? ClosestMatch(string name)
     {
         string? best = null;
         var bestDist = int.MaxValue;
-        foreach (var c in _commands.Keys)
+        // skills can be typed as "/name" too, so a mistyped one is suggested like a command
+        foreach (var c in _commands.Keys.Concat(Skills?.Current.Skills.Select(s => s.Name) ?? []))
         {
             var d = Levenshtein(name, c);
             if (c.StartsWith(name, StringComparison.OrdinalIgnoreCase)) d = 0;
@@ -145,8 +210,23 @@ public sealed class SlashCommandRegistry
     {
         var inv = SlashCommandParser.Parse(line);
         if (inv is null) return false;
+        ctx.RawArguments = inv.RawArgs;
         if (!TryGet(inv.Name, out var cmd))
         {
+            // Short form: "/name request" runs the skill of that name. Commands were looked up first, so they always win.
+            if (Skills is { } catalog)
+            {
+                try
+                {
+                    var available = await catalog.RefreshAsync(ctx.CancellationToken);
+                    if (available.Find(inv.Name) is { } skill) { SkillCommands.Run(ctx, skill, inv.RawArgs); return true; }
+                }
+                catch (OperationCanceledException)
+                {
+                    ctx.Say("Cancelled.", ctx.Theme.Dim);
+                    return true;
+                }
+            }
             var hint = ClosestMatch(inv.Name);
             ctx.Say($"Unknown command /{inv.Name}." + (hint is null ? " Type /help for a list." : $" Did you mean /{hint}?"), ctx.Theme.Warning);
             return true;
@@ -189,6 +269,7 @@ public static class BuiltInCommands
         new HelpCommand(registry), new ExitCommand(), new ClearCommand(), new TodosCommand(), new ModeCommand(),
         new ResumeCommand(), new ModelCommand(), new CompactCommand(), new UndoCommand(),
         .. ExtraCommands.All(),
+        .. SkillCommands.All(),
     ];
 
     private sealed class HelpCommand(SlashCommandRegistry registry) : ISlashCommand

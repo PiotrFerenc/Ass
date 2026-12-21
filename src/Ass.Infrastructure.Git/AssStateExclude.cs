@@ -1,14 +1,15 @@
 namespace Ass.Infrastructure.Git;
 
 /// <summary>
-/// Keeps the agent's own state (session transcripts, file memory and per-machine state such as lesson usage counters under .ass/)
+/// Keeps the agent's own state (session transcripts, file memory, per-machine state such as lesson usage counters and coverage
+/// measurements under .ass/)
 /// out of commits and checkpoints by listing it in the repository-local .git/info/exclude. Transcripts can contain anything the agent
 /// read, secrets included. .ass/skills and .ass/lessons stay trackable.
 /// </summary>
 internal static class AssStateExclude
 {
     private const string Header = "# ass: agent state (never commit)";
-    private static readonly string[] Lines = ["**/.ass/sessions/", "**/.ass/memory/", "**/.ass/state/"];
+    private static readonly string[] Lines = ["**/.ass/sessions/", "**/.ass/memory/", "**/.ass/state/", "**/.ass/coverage/"];
 
     public static async Task EnsureAsync(GitCli git, CancellationToken ct)
     {

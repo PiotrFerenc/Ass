@@ -65,6 +65,9 @@ public sealed class ChatLoop(
                 if (line is null) break;                       // EOF (Ctrl+D) or exit requested
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
+                // What the turn is run with: the line itself, or the prompt a slash command asked for (/skill). The input history keeps
+                // the line as typed either way: the reader recorded it.
+                var prompt = line;
                 if (line.TrimStart().StartsWith('/'))
                 {
                     using var scope = cancellation.BeginTurn(ct);
@@ -72,7 +75,8 @@ public sealed class ChatLoop(
                     if (await registry.TryExecuteAsync(line, ctx).ConfigureAwait(false))
                     {
                         if (ctx.ExitRequested) break;
-                        continue;
+                        if (ctx.PromptToRun is null) continue;
+                        prompt = ctx.PromptToRun;   // from here on an ordinary turn: budget, mode, approvals, journal, Ctrl+C
                     }
                 }
                 if (usage is { Blocked: true })
@@ -81,7 +85,7 @@ public sealed class ChatLoop(
                     KeyPrompt.Band(console, theme, "Token budget exceeded: turn refused. Use /budget reset, /clear or /resume to continue.");
                     continue;
                 }
-                await RunTurnAsync(line, ct).ConfigureAwait(false);
+                await RunTurnAsync(prompt, ct).ConfigureAwait(false);
                 await CheckBudgetAsync(ct).ConfigureAwait(false);
                 await WarnContextAsync(ct).ConfigureAwait(false);
                 HintLearn();

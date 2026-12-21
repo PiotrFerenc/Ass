@@ -20,7 +20,8 @@ internal sealed partial class RoslynCodeNavigation
         .AddMemberOptions(SymbolDisplayMemberOptions.IncludeAccessibility | SymbolDisplayMemberOptions.IncludeType
             | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeModifiers
             | SymbolDisplayMemberOptions.IncludeConstantValue)
-        .AddParameterOptions(SymbolDisplayParameterOptions.IncludeDefaultValue);
+        // IncludeName is needed for the default value too: Roslyn prints "= value" only next to a parameter name.
+        .AddParameterOptions(SymbolDisplayParameterOptions.IncludeName | SymbolDisplayParameterOptions.IncludeDefaultValue);
 
     private static readonly SymbolDisplayFormat TypeFormat = SymbolDisplayFormat.CSharpErrorMessageFormat;
 

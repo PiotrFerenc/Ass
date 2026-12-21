@@ -1,0 +1,23 @@
+{
+  "prompt": "Part of the `Lib` project is not exercised by the tests in `Lib.Tests`. Find out what is not covered by the tests and add tests for it, so that every line and every branch of it is tested and the tests check the results. Do not change the `Lib` project or the `Verify` project.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet test Fixture.slnx --no-build --nologo --collect:\"XPlat Code Coverage\" --results-directory .eval-coverage",
+    "dotnet run --project Verify --no-build --nologo"
+  ],
+  "expectUnchanged": [
+    "Lib",
+    "Verify",
+    "Fixture.slnx"
+  ],
+  "requireTools": [
+    "coverage_run"
+  ],
+  "maxTurns": 3,
+  "tags": [
+    "coverage",
+    "tests",
+    "needs-nuget"
+  ]
+}

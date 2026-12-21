@@ -43,7 +43,9 @@ public static class HistoryPruner
     /// <summary>State queries whose older answer is worthless once the same query was asked again.</summary>
     private static readonly HashSet<string> SnapshotTools = new(StringComparer.Ordinal)
     {
-        ToolNames.BuildProject, ToolNames.RunTests, ToolNames.RunAffectedTests, ToolNames.GetDiagnostics, ToolNames.GitStatus, ToolNames.GitDiff,
+        ToolNames.BuildProject, ToolNames.RunTests, ToolNames.RunAffectedTests, ToolNames.GetDiagnostics, ToolNames.GitStatus, ToolNames.GitDiff, ToolNames.GitWorktreeList,
+        // A new measurement replaces the stored result, so an older coverage_run answer describes data that no longer exists.
+        ToolNames.CoverageRun,
     };
 
     private sealed record ResultRef(FunctionResultContent Content, int Message, int Order, FunctionCallContent? Call, string Text);

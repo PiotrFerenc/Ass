@@ -78,15 +78,20 @@ internal static class BuildRunner
     private const int RawTailChars = 2000;
     internal static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(30);
 
+    /// <summary>
+    /// <paramref name="policyCommand"/> is the command the policy judges when it differs from the one that runs: coverage_run appends
+    /// switches the caller cannot influence (collector, results directory under .ass/coverage) to a command that is otherwise the one
+    /// run_tests would run, and it is that run_tests command the policy is asked about.
+    /// </summary>
     public static async Task<Result<(ShellResult Shell, string? Root)>> Run(string command, string? project, IShellRunner runner, ICommandPolicy policy,
-        ISettingsProvider settingsProvider, IWorkspaceRoot? workspace, CancellationToken ct)
+        ISettingsProvider settingsProvider, IWorkspaceRoot? workspace, CancellationToken ct, string? policyCommand = null)
     {
         if (!string.IsNullOrWhiteSpace(project) && workspace is not null)
         {
             var resolved = workspace.Resolve(project.Trim());
             if (resolved.IsFailure) return Result<(ShellResult, string?)>.Fail(resolved.Error!);
         }
-        var evaluation = policy.Evaluate(command);
+        var evaluation = policy.Evaluate(policyCommand ?? command);
         if (evaluation.Decision != CommandDecision.Allow)
             return Result<(ShellResult, string?)>.Fail("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
 
@@ -94,6 +99,18 @@ internal static class BuildRunner
         var timeout = settings.ShellTimeout > MaxTimeout ? MaxTimeout : settings.ShellTimeout;
         var r = await runner.RunAsync(new ShellRequest(command, null, timeout, MaxOutputBytes), ct);
         return r.IsFailure ? Result<(ShellResult, string?)>.Fail(r.Error!) : Result<(ShellResult, string?)>.Ok((r.Value, workspace?.RootPath));
+    }
+
+    /// <summary>What a finished <c>dotnet test</c> says: shared by run_tests and coverage_run, so both judge a run the same way.</summary>
+    public static TestReport ReportTests(ShellResult shell, string? root)
+    {
+        var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
+        var build = MSBuildOutputParser.ParseLines(lines, root);
+        var tests = DotnetTestOutputParser.ParseLines(lines, root);
+        var ok = shell.ExitCode == 0 && !shell.TimedOut && tests.Failed == 0;
+        var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
+        return new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,
+            !ok && !buildFailed && tests.Failures.Count == 0 ? Tail(shell.Output) : null);
     }
 
     public static string? Tail(string output)
@@ -125,13 +142,6 @@ internal sealed class RunTestsHandler(IShellRunner runner, ICommandPolicy policy
     {
         var run = await BuildRunner.Run(BuildCommands.Test(r.Project, r.Filter), r.Project, runner, policy, settings, workspace, ct);
         if (run.IsFailure) return Result<TestReport>.Fail(run.Error!);
-        var (shell, root) = run.Value;
-        var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
-        var build = MSBuildOutputParser.ParseLines(lines, root);
-        var tests = DotnetTestOutputParser.ParseLines(lines, root);
-        var ok = shell.ExitCode == 0 && !shell.TimedOut && tests.Failed == 0;
-        var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
-        return Result<TestReport>.Ok(new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,
-            !ok && !buildFailed && tests.Failures.Count == 0 ? BuildRunner.Tail(shell.Output) : null));
+        return Result<TestReport>.Ok(BuildRunner.ReportTests(run.Value.Shell, run.Value.Root));
     }
 }
