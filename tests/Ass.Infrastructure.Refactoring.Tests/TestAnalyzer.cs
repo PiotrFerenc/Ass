@@ -69,3 +69,55 @@ public sealed class TestCodeFix : CodeFixProvider
         return Task.CompletedTask;
     }
 }
+
+/// <summary>Works on the syntax tree alone: TST003 for a "// FIXME" comment, TST004 for a "// HACK" comment.</summary>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class CommentAnalyzer : DiagnosticAnalyzer
+{
+    public const string FixmeId = "TST003";
+    public const string HackId = "TST004";
+    private static readonly DiagnosticDescriptor Fixme = new(FixmeId, "Fixme", "FIXME comment", "Test", DiagnosticSeverity.Warning, true);
+    private static readonly DiagnosticDescriptor Hack = new(HackId, "Hack", "HACK comment", "Test", DiagnosticSeverity.Warning, true);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [Fixme, Hack];
+    public override void Initialize(AnalysisContext context)
+    {
+        context.EnableConcurrentExecution();
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.RegisterSyntaxTreeAction(c =>
+        {
+            foreach (var trivia in c.Tree.GetRoot(c.CancellationToken).DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
+            {
+                var text = trivia.ToString();
+                if (text.Contains("FIXME", StringComparison.Ordinal)) c.ReportDiagnostic(Diagnostic.Create(Fixme, trivia.GetLocation()));
+                if (text.Contains("HACK", StringComparison.Ordinal)) c.ReportDiagnostic(Diagnostic.Create(Hack, trivia.GetLocation()));
+            }
+        });
+    }
+}
+
+/// <summary>Offers its fixes as a group, the way providers with several variants do: the first variant of the group is the fix.</summary>
+[ExportCodeFixProvider(LanguageNames.CSharp), Shared]
+public sealed class GroupedCommentFix : CodeFixProvider
+{
+    public override ImmutableArray<string> FixableDiagnosticIds => [CommentAnalyzer.FixmeId];
+    public override Task RegisterCodeFixesAsync(CodeFixContext context)
+    {
+        var doc = context.Document;
+        var span = context.Diagnostics[0].Location.SourceSpan;
+        CodeAction Variant(string replacement) => CodeAction.Create("Replace with " + replacement, async ct =>
+        {
+            var text = await doc.GetTextAsync(ct);
+            return doc.WithText(text.Replace(span, replacement));
+        }, replacement);
+        context.RegisterCodeFix(CodeAction.Create("Resolve FIXME", [Variant("// resolved"), Variant("// postponed")], isInlinable: false), context.Diagnostics);
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Claims TST004 but never offers an action.</summary>
+[ExportCodeFixProvider(LanguageNames.CSharp), Shared]
+public sealed class SilentHackFix : CodeFixProvider
+{
+    public override ImmutableArray<string> FixableDiagnosticIds => [CommentAnalyzer.HackId];
+    public override Task RegisterCodeFixesAsync(CodeFixContext context) => Task.CompletedTask;
+}
