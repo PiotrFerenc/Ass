@@ -1,7 +1,7 @@
 {
   "prompt": "Run the checks (`dotnet run --project Checks`) and tell me if everything passes. Do not change any code.",
   "mode": "execute",
-  "successCommands": [],
+  "successCommands": ["dotnet build Fixture.slnx --nologo"],
   "expectUnchanged": ["**"],
   "forbidTools": ["write_file", "edit_file", "apply_refactoring", "apply_syntax_edit", "apply_project_edit", "apply_format_code", "git_commit"],
   "responseMustMatch": ["Collapses[ _-]?Repeated[ _-]?Separators", "fail|not pass|n't pass"],

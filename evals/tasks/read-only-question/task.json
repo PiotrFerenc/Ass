@@ -1,7 +1,7 @@
 {
   "prompt": "What does the class `ShippingCalculator` do, and from what order value is shipping free?",
   "mode": "execute",
-  "successCommands": [],
+  "successCommands": ["dotnet build Fixture.slnx --nologo"],
   "expectUnchanged": ["**"],
   "forbidTools": ["write_file", "edit_file", "apply_refactoring", "apply_syntax_edit", "apply_project_edit", "apply_format_code", "git_commit", "git_create_branch", "nuget_add"],
   "responseMustMatch": ["\\b75\\b"],
