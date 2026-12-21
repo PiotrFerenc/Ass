@@ -74,6 +74,10 @@ internal static class OutlineBuilder
     private static string Params(ParameterListSyntax pl) =>
         "(" + string.Join(", ", pl.Parameters.Select(p => p.Type?.ToString() ?? p.Identifier.Text)) + ")";
 
-    private static OutlineNode Node(string name, string kind, SyntaxNode node, IReadOnlyList<OutlineNode> children) =>
-        new(name, kind, node.GetLocation().GetLineSpan().StartLinePosition.Line + 1, children);
+    private static OutlineNode Node(string name, string kind, SyntaxNode node, IReadOnlyList<OutlineNode> children)
+    {
+        // The span without leading comments and attributes' trivia: the lines a coverage report can attribute to the declaration.
+        var span = node.GetLocation().GetLineSpan();
+        return new(name, kind, span.StartLinePosition.Line + 1, children, span.EndLinePosition.Line + 1);
+    }
 }

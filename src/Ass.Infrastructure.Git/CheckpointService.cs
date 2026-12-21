@@ -186,6 +186,46 @@ internal sealed partial class CheckpointService(GitCli git, GitGate gate, GitOpt
         return new RestoreReport(written, deleted, failures);
     }
 
+    public async Task<Result<string>> DiffWorkingTreeAsync(string baseRef, string? pathPattern, CancellationToken ct)
+    {
+        // Validated by the request already; repeated here because this is the last stop before a process is started.
+        if (Ass.Application.Features.Git.GitWorktreeRules.Ref(baseRef, "base") is { } bad) return Result<string>.Fail(bad);
+        if (string.IsNullOrWhiteSpace(baseRef)) return Result<string>.Fail("git.base_not_found", "No base to compare with.");
+        using var _ = await gate.EnterAsync(ct);
+        // "--end-of-options" keeps a name that starts with '-' from ever being read as an option; "^{tree}" makes it a tree or nothing.
+        var tree = await git.RunAsync(ct, "rev-parse", "--verify", "--quiet", "--end-of-options", baseRef + "^{tree}");
+        if (!tree.Ok || tree.Stdout.Trim().Length == 0)
+            return Result<string>.Fail("git.base_not_found", $"'{baseRef}' does not name a commit in this repository.");
+        return await DiffToWorkingTreeAsync(tree.Stdout.Trim(), pathPattern, ct);
+    }
+
+    public async Task<Result<string>> DiffSinceCheckpointAsync(string checkpointId, string? pathPattern, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(checkpointId) || !IdPattern().IsMatch(checkpointId))
+            return Result<string>.Fail("checkpoint.invalid_id", "Invalid checkpoint id.");
+        using var _ = await gate.EnterAsync(ct);
+        var snap = await git.RunAsync(ct, "rev-parse", "--verify", "-q", RefPrefix + checkpointId + "^{tree}");
+        if (!snap.Ok) return Result<string>.Fail("checkpoint.not_found", $"Checkpoint not found: {checkpointId}");
+        return await DiffToWorkingTreeAsync(snap.Stdout.Trim(), pathPattern, ct);
+    }
+
+    /// <summary>
+    /// Diff of two trees: the given one and a snapshot of the working tree taken the way a checkpoint takes it (temporary index, so
+    /// untracked files are part of it and the user's index is not touched). Tree against tree is what makes untracked files appear as
+    /// new files and makes a checkpoint comparable at all (its untracked files exist in no index). Caller holds the gate.
+    /// </summary>
+    private async Task<Result<string>> DiffToWorkingTreeAsync(string baseTree, string? pathPattern, CancellationToken ct)
+    {
+        if (pathPattern is not null && !PathPattern().IsMatch(pathPattern))
+            return Result<string>.Fail("git.invalid_pathspec", $"Unsupported path pattern: {pathPattern}");
+        var current = await SnapshotTreeAsync(ct);
+        if (current.IsFailure) return Result<string>.Fail(current.Error!);
+        var args = new List<string> { "-c", "core.quotePath=false", "diff-tree", "-r", "-p", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", baseTree, current.Value };
+        if (pathPattern is not null) { args.Add("--"); args.Add(pathPattern); }
+        var diff = await git.RunAsync(args, ct);
+        return diff.Ok ? diff.Stdout : Result<string>.Fail("git.diff_failed", diff.Error);
+    }
+
     private async Task<Result> WriteFilesAsync(string snapTree, List<string> paths, List<string> failures, CancellationToken ct)
     {
         var gitDir = await git.AbsoluteGitDirAsync(ct);
@@ -275,4 +315,8 @@ internal sealed partial class CheckpointService(GitCli git, GitGate gate, GitOpt
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]*$")]
     private static partial Regex IdPattern();
+
+    // A file-name glob such as "*.cs": nothing that could be an option or pathspec magic.
+    [GeneratedRegex(@"^[A-Za-z0-9*][A-Za-z0-9*._/-]*$")]
+    private static partial Regex PathPattern();
 }
