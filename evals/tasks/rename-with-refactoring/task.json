@@ -1,0 +1,13 @@
+{
+  "prompt": "Rename the property `Invoice.Total` to `GrossTotal` everywhere it is used (Lib and Checks, including the `nameof` usage). `Order` and `CartSummary` also have a `Total` property; those keep their name. Behaviour must stay the same. Do not edit the Verify project.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --no-build --nologo",
+    "dotnet run --project Verify --no-build --nologo"
+  ],
+  "expectUnchanged": ["Verify/**", "Lib/Order.cs", "Lib/CartSummary.cs"],
+  "requireTools": ["preview_rename", "apply_refactoring"],
+  "maxTurns": 3,
+  "tags": ["refactor", "roslyn", "small"]
+}

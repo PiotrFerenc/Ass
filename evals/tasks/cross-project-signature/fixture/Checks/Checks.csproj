@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Shop.Domain\Shop.Domain.csproj" />
+    <ProjectReference Include="..\Shop.Application\Shop.Application.csproj" />
+    <ProjectReference Include="..\Shop.Infrastructure.Persistence\Shop.Infrastructure.Persistence.csproj" />
+    <ProjectReference Include="..\Shop.Infrastructure.Notifications\Shop.Infrastructure.Notifications.csproj" />
+    <ProjectReference Include="..\Shop.Reporting\Shop.Reporting.csproj" />
+  </ItemGroup>
+</Project>

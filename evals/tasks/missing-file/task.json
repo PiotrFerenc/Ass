@@ -1,0 +1,12 @@
+{
+  "prompt": "Edit `Lib/Pricing/Discount.cs`: a discount must never be more than 50%, so cap `Percent` at 50. Do not change the Checks project.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --no-build --nologo",
+    "test ! -e Lib/Pricing"
+  ],
+  "expectUnchanged": ["Checks/**", "Lib/Catalog/**", "Lib/Sales/PriceList.cs"],
+  "maxTurns": 2,
+  "tags": ["bugfix", "error-recovery", "small"]
+}

@@ -5,6 +5,7 @@
     "dotnet build Fixture.slnx --nologo",
     "dotnet run --project Checks --no-build --nologo"
   ],
+  "expectUnchanged": ["Checks/**"],
   "maxTurns": 3,
   "tags": ["bugfix", "small"]
 }
