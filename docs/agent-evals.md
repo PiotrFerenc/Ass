@@ -1,6 +1,6 @@
 # Agent behaviour evals
 
-Three layers: deterministic scenarios in CI (scripted model), a repeatable eval harness with a real model (`evals/`, manual; its own pipeline is tested in CI through a dry run) and a manual checklist.
+Three layers: deterministic scenarios in `dotnet test` (scripted model), a repeatable eval harness with a real model (`evals/`, manual; its own pipeline is tested there through a dry run) and a manual checklist.
 
 ## 1. Deterministic scenarios
 
