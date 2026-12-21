@@ -62,11 +62,11 @@ public class ExploreToolTests
         holder.Usage.Take();
         var client = new FakeChatClient()
             .Enqueue(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g1", "grep", new Dictionary<string, object?> { ["pattern"] = "x" })]))
-                { Usage = new UsageDetails { InputTokenCount = 100, OutputTokenCount = 7 } })
+                { Usage = new UsageDetails { InputTokenCount = 100, OutputTokenCount = 7, CachedInputTokenCount = 60 } })
             .Say("Found in src/A.cs:12");   // 10 in / 5 out
         Run(host, client, ("question", "where is x?"));
-        Assert.Equal((110L, 12L, 2), holder.Usage.Take());
-        Assert.Equal((0L, 0L, 0), holder.Usage.Take());   // taking resets
+        Assert.Equal((110L, 12L, 60L, 2), holder.Usage.Take());
+        Assert.Equal((0L, 0L, 0L, 0), holder.Usage.Take());   // taking resets
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public class ExploreToolTests
         var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
 
         Assert.Contains("[explore used 430 tokens]", text);
-        Assert.Equal((700L, 50L, 2), holder.Usage.Take());
+        Assert.Equal((700L, 50L, 0L, 2), holder.Usage.Take());
     }
 
     [Fact]

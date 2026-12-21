@@ -42,7 +42,7 @@ public class RunnerTests
         var explore = AIFunctionFactory.Create((string question) =>
         {
             subUsage.Add(new UsageDetails { InputTokenCount = 1000, OutputTokenCount = 50 });
-            subUsage.Add(new UsageDetails { InputTokenCount = 2000, OutputTokenCount = 70 });
+            subUsage.Add(new UsageDetails { InputTokenCount = 2000, OutputTokenCount = 70, CachedInputTokenCount = 1500 });
             return "found";
         }, "explore", "Explores");
         var runner = new AgentRunner(Harness.BuildAgent(client, dir.Path, [explore]), "fake", "m", "cfg", new MemorySessionStore(), new ScriptedApprovals(), new RecordingHooks(),
@@ -55,10 +55,40 @@ public class RunnerTests
         // The scripted main agent reports 10 in / 5 out for its one answer with usage.
         Assert.Equal((3010L, 125L, 10L, 3120L), (done.InputTokens!.Value, done.OutputTokens!.Value, done.LastInputTokens!.Value, done.SubAgentTokens!.Value));
 
+        Assert.Equal((1500L, 3), (done.CachedInputTokens!.Value, done.ModelCalls));   // one main call with usage + two sub-agent calls
+
         // Taken once: the next turn without a sub-agent call reports only its own usage.
         var next = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(session, "more", default)))[^1]);
         Assert.Equal((10L, 5L), (next.InputTokens!.Value, next.OutputTokens!.Value));
         Assert.Null(next.SubAgentTokens);
+    }
+
+    [Fact]
+    public async Task Cached_input_tokens_and_model_calls_are_carried_to_turn_completed()
+    {
+        var (runner, client, _, _, _, dir) = Make(new ScriptedApprovals());
+        using var _d = dir;
+        ChatResponse Answer(string text, UsageDetails usage) => new(new ChatMessage(ChatRole.Assistant, text) { MessageId = Guid.NewGuid().ToString("N") })
+            { ResponseId = Guid.NewGuid().ToString("N"), FinishReason = ChatFinishReason.Stop, Usage = usage };
+        client.Enqueue(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("r1", "read_file", new Dictionary<string, object?> { ["path"] = "a.cs" })]))
+            { Usage = new UsageDetails { InputTokenCount = 1000, OutputTokenCount = 10 } });                    // first call: nothing cached yet
+        client.Enqueue(_ => Answer("done", new UsageDetails { InputTokenCount = 1200, OutputTokenCount = 20, CachedInputTokenCount = 900 }));
+        var session = await runner.NewSessionAsync(default);
+
+        var done = Assert.IsType<TurnCompleted>((await Harness.Collect(runner.RunTurnAsync(session, "hi", default)))[^1]);
+
+        Assert.Equal((2200L, 30L, 1200L, 900L, 2), (done.InputTokens!.Value, done.OutputTokens!.Value, done.LastInputTokens!.Value, done.CachedInputTokens!.Value, done.ModelCalls));
+    }
+
+    [Fact]
+    public void Cached_input_is_read_from_the_typed_counter_or_from_additional_counts()
+    {
+        Assert.Equal(0, TokenUsage.CachedInput(null));
+        Assert.Equal(0, TokenUsage.CachedInput(new UsageDetails { InputTokenCount = 10 }));
+        Assert.Equal(7, TokenUsage.CachedInput(new UsageDetails { CachedInputTokenCount = 7 }));
+        Assert.Equal(5, TokenUsage.CachedInput(new UsageDetails { AdditionalCounts = new() { ["InputTokenDetails.AudioTokenCount"] = 1, ["InputTokenDetails.CachedTokenCount"] = 5 } }));
+        // The typed counter wins when both are present.
+        Assert.Equal(7, TokenUsage.CachedInput(new UsageDetails { CachedInputTokenCount = 7, AdditionalCounts = new() { ["InputTokenDetails.CachedTokenCount"] = 5 } }));
     }
 
     [Fact]

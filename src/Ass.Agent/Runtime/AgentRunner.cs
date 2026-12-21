@@ -154,7 +154,8 @@ internal sealed class AgentRunner(
     private async Task PumpAsync(AgentSessionHandle handle, string input, ChannelWriter<AgentEvent> writer, CancellationToken ct)
     {
         var cancelled = false;
-        long? inTok = null, outTok = null, lastInTok = null;
+        long? inTok = null, outTok = null, lastInTok = null, cachedTok = null;
+        var modelCalls = 0;
         IReadOnlyList<string>? usedLessons = null;
         try
         {
@@ -237,6 +238,8 @@ internal sealed class AgentRunner(
                                 inTok = (inTok ?? 0) + (u.Details.InputTokenCount ?? 0);
                                 if (u.Details.InputTokenCount is > 0) lastInTok = u.Details.InputTokenCount; // last model call = current context size
                                 outTok = (outTok ?? 0) + (u.Details.OutputTokenCount ?? 0);
+                                cachedTok = (cachedTok ?? 0) + TokenUsage.CachedInput(u.Details);   // measurement only: tells whether the endpoint caches the prompt prefix
+                                modelCalls++;
                                 break;
                         }
                     }
@@ -320,8 +323,10 @@ internal sealed class AgentRunner(
                 inTok = (inTok ?? 0) + sub.InputTokens;
                 outTok = (outTok ?? 0) + sub.OutputTokens;
                 subTok = sub.InputTokens + sub.OutputTokens;
+                cachedTok = (cachedTok ?? 0) + sub.CachedInputTokens;
+                modelCalls += sub.Calls;
             }
-            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok, subTok), CancellationToken.None).ConfigureAwait(false);
+            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok, subTok, cachedTok, modelCalls), CancellationToken.None).ConfigureAwait(false);
             writer.TryComplete();
         }
     }

@@ -1,4 +1,5 @@
 using Ass.Domain.Common;
+using Microsoft.Extensions.AI;
 
 namespace Ass.Agent.Runtime;
 
@@ -20,9 +21,32 @@ public sealed record ApprovalResolved(string RequestId, string ToolName, Approva
 /// End of a turn. <paramref name="InputTokens"/> and <paramref name="OutputTokens"/> are everything the turn spent, including the model calls of
 /// sub-agents (<paramref name="SubAgentTokens"/> says how much of the total that was). <paramref name="LastInputTokens"/> is the input size of
 /// the MAIN agent's last model call only: it is the current size of the conversation (context fill), which a sub-agent's own short
-/// conversation says nothing about.
+/// conversation says nothing about. <paramref name="CachedInputTokens"/> is the part of <paramref name="InputTokens"/> the endpoint reported as
+/// read from its prompt cache (sub-agents included); <paramref name="ModelCalls"/> is the number of model calls that reported usage, so a
+/// consumer can tell "nothing cached" from "nothing measured yet".
 /// </summary>
-public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null, long? SubAgentTokens = null) : AgentEvent;
+public sealed record TurnCompleted(bool Cancelled, long? InputTokens, long? OutputTokens, long? LastInputTokens = null, long? SubAgentTokens = null,
+    long? CachedInputTokens = null, int ModelCalls = 0) : AgentEvent;
+
+/// <summary>Reads counters from <see cref="UsageDetails"/> that not every adapter version reports in the same place.</summary>
+public static class TokenUsage
+{
+    /// <summary>
+    /// Input tokens served from the endpoint's prompt cache, 0 when not reported. The typed property is what the OpenAI adapter referenced
+    /// here fills (from <c>usage.prompt_tokens_details.cached_tokens</c>); older adapters and some other clients put the same number into
+    /// <see cref="UsageDetails.AdditionalCounts"/> under a key such as "InputTokenDetails.CachedTokenCount", which is accepted as a fallback.
+    /// </summary>
+    public static long CachedInput(UsageDetails? usage)
+    {
+        if (usage is null) return 0;
+        if (usage.CachedInputTokenCount is { } typed) return Math.Max(0, typed);
+        if (usage.AdditionalCounts is not { } extra) return 0;
+        foreach (var (key, value) in extra)
+            if (key.EndsWith("CachedTokenCount", StringComparison.OrdinalIgnoreCase) || key.Equals("CachedInputTokenCount", StringComparison.OrdinalIgnoreCase))
+                return Math.Max(0, value);
+        return 0;
+    }
+}
 /// <summary>Execute mode: the model tried to finish with unverified workspace edits; the runner asked it to build/test first (once per turn).</summary>
 public sealed record VerificationRequested(IReadOnlyList<string> ChangedBy) : AgentEvent;
 public sealed record TurnError(Error Error) : AgentEvent;

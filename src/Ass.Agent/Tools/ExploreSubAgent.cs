@@ -25,7 +25,7 @@ public sealed class ExploreClientHolder
 public sealed class SubAgentUsage
 {
     private readonly object _lock = new();
-    private long _in, _out;
+    private long _in, _out, _cached;
     private int _calls;
 
     /// <summary>Adds the usage of one model call; a response without usage data is ignored.</summary>
@@ -36,17 +36,18 @@ public sealed class SubAgentUsage
         {
             _in += Math.Max(0, usage.InputTokenCount ?? 0);
             _out += Math.Max(0, usage.OutputTokenCount ?? 0);
+            _cached += Runtime.TokenUsage.CachedInput(usage);
             _calls++;
         }
     }
 
     /// <summary>Returns what was added since the last call and starts again from zero.</summary>
-    public (long InputTokens, long OutputTokens, int Calls) Take()
+    public (long InputTokens, long OutputTokens, long CachedInputTokens, int Calls) Take()
     {
         lock (_lock)
         {
-            var taken = (_in, _out, _calls);
-            _in = _out = 0; _calls = 0;
+            var taken = (_in, _out, _cached, _calls);
+            _in = _out = _cached = 0; _calls = 0;
             return taken;
         }
     }
