@@ -29,6 +29,8 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
     public List<(string Path, string Text)> Notified { get; } = [];
     public ImmutableArray<DiagnosticAnalyzer> Analyzers { get; set; } = [];
     public bool MultiProject { get; set; }
+    /// <summary>Parse options of every project (language version); null = the compiler's default.</summary>
+    public Microsoft.CodeAnalysis.CSharp.CSharpParseOptions? ParseOptions { get; set; }
     public List<(string From, string To)> References { get; } = [];
 
     public Task<IWorkspaceLease> AcquireAsync(WorkspaceScope scope, CancellationToken ct)
@@ -61,6 +63,7 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
             var info = ProjectInfo.Create(pid, VersionStamp.Create(), name, name, LanguageNames.CSharp,
                 filePath: MultiProject ? Path.Combine(root, name, name + ".csproj") : null, metadataReferences: projectMetadata,
                 compilationOptions: new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary),
+                parseOptions: ParseOptions,
                 documents: docs, projectReferences: projectRefs, analyzerReferences: analyzerRefs);
             ws.AddProject(info);
         }
