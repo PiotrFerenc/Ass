@@ -25,7 +25,8 @@ internal sealed class HarnessAgentFactory(
     ILoggerFactory loggerFactory,
     IServiceProvider services,
     AgentPaths paths,
-    AgentFeatureOptions features) : IHarnessAgentFactory
+    AgentFeatureOptions features,
+    SkillCatalog? skillCatalog = null) : IHarnessAgentFactory
 {
     public async Task<HarnessAgentBundle> CreateAsync(IChatClient chatClient, AssSettings settings, IEnumerable<AITool> tools, CancellationToken ct)
     {
@@ -35,6 +36,8 @@ internal sealed class HarnessAgentFactory(
         // The prompt sections follow the tool set: a feature whose tools were left out (see ToolFeatures) is not described either.
         var options = BuildOptions(settings, workspace.RootPath, memoryText, toolList, skillsResult.Source, features.EnableCompaction, Tools.ToolFeatures.FromTools(toolList));
         var agent = chatClient.AsHarnessAgent(options, loggerFactory, services);
+        // The UI lists and runs skills from the same source objects this agent reads (see SkillCatalog).
+        if (skillCatalog is not null) await skillCatalog.BindAsync(skillsResult, agent, ct).ConfigureAwait(false);
         return new HarnessAgentBundle(agent, ComputeConfigHash(settings, toolList), skillsResult.ProjectStatus);
     }
 

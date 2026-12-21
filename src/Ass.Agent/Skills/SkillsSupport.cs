@@ -42,7 +42,20 @@ public interface ISkillTrustPrompt
 
 public enum ProjectSkillsStatus { NoProjectSkills, Trusted, TrustedByPrompt, Declined, RejectedOutsideRoot }
 
-public sealed record SkillsSourceResult(AgentSkillsSource? Source, ProjectSkillsStatus ProjectStatus);
+/// <summary>One directory the agent's skills source reads, with the source object that reads it.</summary>
+public sealed record SkillsSourcePart(SkillOrigin Origin, string Directory, AgentSkillsSource Source);
+
+/// <param name="Source">What the harness gets: the single part, or the parts aggregated in order; null when there is none.</param>
+public sealed record SkillsSourceResult(AgentSkillsSource? Source, ProjectSkillsStatus ProjectStatus)
+{
+    /// <summary>
+    /// The sources behind <see cref="Source"/>, user first: the very objects the agent reads, so that the skill catalog
+    /// (<see cref="ISkillCatalog"/>) lists what the agent can load and nothing else.
+    /// </summary>
+    public IReadOnlyList<SkillsSourcePart> Parts { get; init; } = [];
+    public string? UserDirectory { get; init; }
+    public string? ProjectDirectory { get; init; }
+}
 
 /// <summary>Builds an explicit skills source (FR-H2a); never falls back to cwd discovery.</summary>
 internal sealed class SkillsSourceProvider(
@@ -53,9 +66,9 @@ internal sealed class SkillsSourceProvider(
 {
     public async Task<SkillsSourceResult> BuildAsync(string? userSkillsDir, string workspaceRoot, CancellationToken ct)
     {
-        var sources = new List<AgentSkillsSource>();
+        var parts = new List<SkillsSourcePart>();
         if (!string.IsNullOrWhiteSpace(userSkillsDir) && Directory.Exists(userSkillsDir))
-            sources.Add(CreateSource(userSkillsDir));
+            parts.Add(new SkillsSourcePart(SkillOrigin.User, userSkillsDir, CreateSource(userSkillsDir)));
 
         var status = ProjectSkillsStatus.NoProjectSkills;
         var projectDir = Path.Combine(Path.GetFullPath(workspaceRoot), ".ass", "skills");
@@ -76,12 +89,17 @@ internal sealed class SkillsSourceProvider(
                 else status = ProjectSkillsStatus.Declined;
 
                 if (status is ProjectSkillsStatus.Trusted or ProjectSkillsStatus.TrustedByPrompt)
-                    sources.Add(CreateSource(projectDir));
+                    parts.Add(new SkillsSourcePart(SkillOrigin.Project, projectDir, CreateSource(projectDir)));
             }
         }
 
-        AgentSkillsSource? source = sources.Count switch { 0 => null, 1 => sources[0], _ => new AggregatingAgentSkillsSource(sources) };
-        return new SkillsSourceResult(source, status);
+        AgentSkillsSource? source = parts.Count switch { 0 => null, 1 => parts[0].Source, _ => new AggregatingAgentSkillsSource(parts.Select(p => p.Source)) };
+        return new SkillsSourceResult(source, status)
+        {
+            Parts = parts,
+            UserDirectory = string.IsNullOrWhiteSpace(userSkillsDir) ? null : userSkillsDir,
+            ProjectDirectory = projectDir,
+        };
     }
 
     // No script runner: skill scripts cannot be executed at all (FR-H2c: a skill cannot extend its own permissions).

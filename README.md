@@ -129,7 +129,7 @@ data directory is `$XDG_DATA_HOME/ass` or `~/.local/share/ass` on Linux, `~/Libr
 `%LOCALAPPDATA%\ass` on Windows. Under `<solution dir>/.ass/`: `sessions/`, `memory/` (file memory) and `state/` (per-machine
 counters), which Ass keeps out of git through `.git/info/exclude`, and `MEMORY.md`, `rules/`, `plans/`, `lessons/` and `skills/`,
 which can be committed. Skills are read from `~/.ass/skills` (user) and `<solution dir>/.ass/skills` (project, asks for trust once
-per content hash).
+per content hash); see *Skills*.
 
 Telemetry: OpenTelemetry traces for the `Ass.Agent` source; export only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
@@ -293,8 +293,38 @@ in front of it.
 | `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |
 | `/learn [list\|show <id>\|forget <id>\|prune\|share <id>]` | Proposes lessons from this session, see *Lessons*. |
 | `/memory [edit\|add <text>]` | Project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md` plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`. `add` appends to `.ass/MEMORY.md`, `edit` opens it in `$VISUAL`/`$EDITOR`. |
+| `/skills` | Lists the skills the agent can load: name, origin (user or project) and description, and says when project skills exist but were not loaded. See *Skills*. |
+| `/skill <name> [request]` | Runs a skill: starts a turn that tells the agent to load that skill and apply it to the request (or, without one, to the current task). `/<name> [request]` is the short form for a skill whose name is not a command. |
 
-Tab completes a partially typed command name; an unknown command suggests the closest one. End a line with `\` for multi-line input.
+Tab completes a partially typed command name, and after `/skill ` a skill name; the menu below the input line lists the skills after
+the commands, marked `skill:`. An unknown command suggests the closest command or skill. End a line with `\` for multi-line input.
+
+### Skills
+
+A skill is a directory with a `SKILL.md` ([Agent Skills](https://agentskills.io/specification)): YAML front matter with `name` and
+`description`, then the instructions. The `name` must equal the directory name and use only lower-case letters, digits and single
+hyphens (at most 64 characters); the description is required (at most 1024 characters). A skill that breaks these rules is skipped.
+Skills live in `~/.ass/skills/<name>/` (user) and `<solution dir>/.ass/skills/<name>/` (project), at most two directories below the
+skills directory; links are not followed. Project skills are loaded only after you trust the set (asked once per content hash), and
+not at all when the directory, or a link in it, leads outside the solution directory. When both places have a skill of one name, the
+user's is used.
+
+The agent sees the names and descriptions and loads a skill with `load_skill` when the task fits. You can also ask for one yourself:
+
+- `/skills` lists them.
+- `/skill <name> [request]` runs one. Everything after the name goes to the agent as typed.
+- `/<name> [request]` does the same when no command has that name. Commands always win; `/skills` marks such a skill with
+  `run with /skill <name>`.
+
+Running a skill is an ordinary turn: Ass sends the agent a short instruction to load that skill with `load_skill` and follow it,
+followed by your request. The current mode, approvals, token usage, the session history and Ctrl+C work as for any prompt;
+`load_skill` and `read_skill_resource` are approved automatically, `run_skill_script` still asks. A session that starts with a
+skill is titled by that instruction (`Use the skill "<name>" ...`) in `/resume`.
+
+The set of skills directories and the trust decision are fixed when the agent is created (at start, and again after `/model`): a
+skills directory created later, or a project set you declined, needs a restart. Inside a directory that is loaded, skills are read
+again on every turn and by `/skills`, so a new or edited user skill is available at once; the completion menu shows the list as of
+the last `/skills`, `/skill` or `/<name>`.
 Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 
 ## Security model

@@ -104,7 +104,12 @@ public static class CliServiceCollectionExtensions
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();
-        services.AddSingleton<SlashCommandRegistry>(_ => SlashCommandRegistry.CreateDefault());
+        services.AddSingleton<SlashCommandRegistry>(sp =>
+        {
+            var registry = SlashCommandRegistry.CreateDefault();
+            registry.Skills = sp.GetRequiredService<Agent.Skills.ISkillCatalog>();
+            return registry;
+        });
         services.AddSingleton<TurnCancellation>(_ => new TurnCancellation());
         services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>()));
         services.AddSingleton<StartupCoordinator>();
