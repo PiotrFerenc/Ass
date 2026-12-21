@@ -293,6 +293,20 @@ public class AdapterTests
     }
 
     [Fact]
+    public void History_pruning_is_shown_as_one_dim_line()
+    {
+        var c = T.Console();
+        var sut = new AgentEventRenderer(c, T.Theme(c), new ConsoleGate(), new Sink(), new WorkspaceInvalidator(new FakeWorkspace()));
+        sut.BeginTurn();
+        sut.Render(new HistoryPruned(3, 48_200));
+        sut.Render(new HistoryPruned(1, 0));
+        Assert.Contains("trimmed 3 old tool result(s) from the history: about 48.2k characters freed", c.Output);
+        Assert.Contains("trimmed 1 old tool result(s) from the history", c.Output);
+        Assert.DoesNotContain("about 0", c.Output);
+        Assert.Equal(2, c.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+    }
+
+    [Fact]
     public void Error_and_cancellation_are_rendered()
     {
         var c = T.Console();
