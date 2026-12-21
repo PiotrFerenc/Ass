@@ -9,16 +9,19 @@ using Ass.Domain.Common;
 namespace Ass.Infrastructure.Environment;
 
 /// <summary>Reads MSBuild project files as XML (no MSBuild evaluation) and edits them structurally. All paths are confined to the workspace (SEC-1).</summary>
-internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectService
+internal sealed partial class ProjectService(IWorkspaceRoot root, TimeProvider? clock = null) : IProjectService
 {
     private const int MaxProjects = 500;
     private const int MaxSourceFiles = 5000;
     private const int MaxNamespaceUses = 200;
     private const int PreviewCapacity = 32;
+    /// <summary>Same lifetime as the other preview stores: a preview may be applied in a later turn, but not indefinitely.</summary>
+    internal static readonly TimeSpan PreviewLifetime = TimeSpan.FromMinutes(30);
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private static readonly string[] SkipDirs = ["bin", "obj", ".git", ".ass", "node_modules", ".vs", ".idea"];
     private static readonly string[] EditableExtensions = [".csproj", ".fsproj", ".vbproj", ".props", ".targets"];
 
-    private sealed record Pending(string Abs, string Rel, string BaseHash, string NewText, bool Bom);
+    private sealed record Pending(string Abs, string Rel, string BaseHash, string NewText, bool Bom, DateTimeOffset CreatedAt);
     private readonly object _gate = new();
     private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly Queue<string> _order = new();
@@ -352,18 +355,24 @@ internal sealed partial class ProjectService(IWorkspaceRoot root) : IProjectServ
         var id = "pe-" + Guid.NewGuid().ToString("N")[..12];
         lock (_gate)
         {
-            _pending[id] = new Pending(abs, rel, Hash(bytes), edited.Value, bom);
+            _pending[id] = new Pending(abs, rel, Hash(bytes), edited.Value, bom, _clock.GetUtcNow());
             _order.Enqueue(id);
             while (_order.Count > PreviewCapacity) _pending.Remove(_order.Dequeue());
         }
         return new RefactoringPreview(id, $"Edit {rel}: {string.Join("; ", summary)}", [new FileDiff(rel, diff, added, removed)]);
     }
 
+    public void ClearPreviews() { lock (_gate) { _pending.Clear(); _order.Clear(); } }
+
     public async Task<Result<AppliedRefactoring>> ApplyEditAsync(string previewId, CancellationToken ct)
     {
         Pending? p;
-        lock (_gate) _pending.TryGetValue(previewId, out p);
-        if (p is null) return Result<AppliedRefactoring>.Fail("project.preview_not_found", $"No project edit preview '{previewId}' (previews are kept in memory only).");
+        lock (_gate)
+        {
+            _pending.TryGetValue(previewId, out p);
+            if (p is not null && _clock.GetUtcNow() - p.CreatedAt > PreviewLifetime) { _pending.Remove(previewId); p = null; }
+        }
+        if (p is null) return Result<AppliedRefactoring>.Fail("project.preview_not_found", $"No project edit preview '{previewId}' (unknown or expired). Call preview_edit_project_file again.");
         var again = root.Resolve(p.Abs);
         if (again.IsFailure) return Result<AppliedRefactoring>.Fail(again.Error!);
         if (!File.Exists(p.Abs) || Hash(await File.ReadAllBytesAsync(p.Abs, ct)) != p.BaseHash)

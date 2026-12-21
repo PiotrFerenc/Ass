@@ -32,8 +32,9 @@ There is no per-user override file. Sources, lowest to highest priority:
 | 2b | API key shortcuts (override everything above) | `ASS_API_KEY`, or `OPENAI_API_KEY` when `ASS_API_KEY` is not set |
 
 A missing file is fine (defaults + first-run guidance). A corrupt file (not a JSON object, or unreadable) is ignored with a logged
-warning, and Ass does not overwrite it: runtime changes fail until it is fixed or removed. A value of the wrong type (for example
-text where a number is expected), in the file or in a variable, makes Ass log a warning and fall back to the defaults for **all** keys.
+warning, and Ass never overwrites it: runtime changes are kept in memory for the current run only (one warning line) until it is fixed
+or removed. A value of the wrong type (for example text where a number is expected), in the file or in a variable, costs only that key:
+it uses its default and is named in a logged warning, every other key is honoured.
 The project-level `.ass/settings.json` is **no longer a configuration source**: allow/deny lists are global. Arrays follow standard
 .NET merging (by index), so to replace a list from a lower source supply at least as many entries. The file is read again only when
 its modification time or size, or an `ASS_` variable, has changed.

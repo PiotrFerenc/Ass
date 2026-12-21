@@ -10,6 +10,35 @@ public class ProjectServiceTests
 
     private static ProjectService Svc(TestDir d) => new(d.Workspace());
 
+    private sealed class ManualClock : TimeProvider
+    {
+        public DateTimeOffset Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task Edit_preview_expires_and_is_dropped_with_the_conversation()
+    {
+        using var d = new TestDir();
+        d.Write("a.csproj", Lib);
+        var clock = new ManualClock();
+        var s = new ProjectService(d.Workspace(), clock);
+        ProjectEditOperation[] ops = [new("set_property", "Nullable", "enable")];
+
+        var old = await s.PreviewEditAsync("a.csproj", ops, Ct);
+        clock.Now += ProjectService.PreviewLifetime + TimeSpan.FromSeconds(1);
+        Assert.Equal("project.preview_not_found", (await s.ApplyEditAsync(old.Value.PreviewId, Ct)).Error?.Code);
+
+        var cleared = await s.PreviewEditAsync("a.csproj", ops, Ct);
+        s.ClearPreviews();
+        Assert.Equal("project.preview_not_found", (await s.ApplyEditAsync(cleared.Value.PreviewId, Ct)).Error?.Code);
+
+        var kept = await s.PreviewEditAsync("a.csproj", ops, Ct);
+        clock.Now += TimeSpan.FromMinutes(5);   // a later turn
+        Assert.True((await s.ApplyEditAsync(kept.Value.PreviewId, Ct)).IsSuccess);
+        Assert.Contains("<Nullable>enable</Nullable>", File.ReadAllText(d.InRoot("a.csproj")));
+    }
+
     private static string Edit(TestDir d, string path, params ProjectEditOperation[] ops)
     {
         var s = Svc(d);
