@@ -222,6 +222,10 @@ seconds exits.
 - Writing tools (edit, write, git commit/branch, refactoring apply, shell commands outside the allow list) need approval for
   every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
   arguments for shell and git. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
+- Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
+  preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
+  it and answer "apply it" in your next message. It is dropped when newer previews push it out (and refactoring and format
+  previews when they are 30 minutes old), and applying is refused (`*.stale`) when a file it touches changed after the preview.
 - Git is the safety net: before a turn that writes, a checkpoint is created on a hidden ref and `/undo` restores it. If the
   directory is not a repository Ass asks whether to create one (declining is remembered in the project settings and `/undo`
   is then unavailable). Files that look like secrets are left out of the initial commit and listed; `/undo` does not cover them.

@@ -49,7 +49,7 @@ Decyzje dla projektu:
 - **FR-R2 Diagnostyka:** błędy i ostrzeżenia kompilatora oraz analizatorów bez pełnego `dotnet build`.
 - **FR-R3 Refaktoryzacje:** rename symbolu, extract method, zmiana sygnatury, organize usings, code fixes z analizatorów. Każda refaktoryzacja działa w dwóch krokach (patrz FR-R5).
 - **FR-R5 Podział preview/apply (decyzja).** `ApprovalRequiredAIFunction` pyta o zgodę przed wykonaniem narzędzia, a diff refaktoryzacji istnieje dopiero po obliczeniu zmian. Dlatego:
-  - narzędzie **preview** (bez zgody, tylko odczyt) oblicza zmiany Roslyn, zapisuje je pod identyfikatorem w pamięci tury i zwraca diff oraz identyfikator,
+  - narzędzie **preview** (bez zgody, tylko odczyt) oblicza zmiany Roslyn, zapisuje je pod identyfikatorem w pamięci procesu (ograniczona liczba wpisów, wygasają po 30 minutach; podgląd przeżywa granicę tury, żeby użytkownik mógł go zatwierdzić w następnej) i zwraca diff oraz identyfikator,
   - narzędzie **apply** (z zatwierdzaniem) przyjmuje identyfikator, a TUI pokazuje zapisany diff w prompcie. Zapis na dysk następuje dopiero po zgodzie.
   - Apply odrzuca identyfikator, jeśli stan plików zmienił się po podglądzie (walidacja odcisku plików objętych zmianą).
   - Ten sam wzorzec posłuży później do zbiorczego changesetu (FR-A5).

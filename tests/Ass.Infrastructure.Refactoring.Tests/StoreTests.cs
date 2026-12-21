@@ -27,4 +27,37 @@ public class StoreTests
         clock.Advance(TimeSpan.FromMinutes(2));
         Assert.False(store.TryGet("a", out _));
     }
+
+    [Fact]
+    public void Reset_AtATurnBoundary_DropsOnlyExpiredEntries_ClearDropsAll()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var store = new PreviewStore(8, TimeSpan.FromMinutes(30), clock);
+        store.Add(Make("old", clock.GetUtcNow()));
+        clock.Advance(TimeSpan.FromMinutes(20));
+        store.Add(Make("fresh", clock.GetUtcNow()));
+
+        store.Reset();
+        Assert.True(store.TryGet("old", out _));
+        Assert.True(store.TryGet("fresh", out _));
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        store.Reset();
+        Assert.False(store.TryGet("old", out _));
+        Assert.True(store.TryGet("fresh", out _));
+
+        store.Clear();
+        Assert.Equal(0, store.Count);
+    }
+
+    [Fact]
+    public void Defaults_AreBounded_32Entries_30Minutes()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var store = new PreviewStore(clock: clock);
+        for (var i = 0; i < 40; i++) store.Add(Make("p" + i, clock.GetUtcNow().AddMilliseconds(i)));
+        Assert.Equal(32, store.Count);
+        clock.Advance(TimeSpan.FromMinutes(31));
+        Assert.Equal(0, store.Count);
+    }
 }

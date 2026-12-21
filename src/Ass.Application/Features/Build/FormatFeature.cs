@@ -35,12 +35,20 @@ public sealed record ApplyFormatCommand(FormatPreview Preview) : IRequest<Result
         : Guard.First(FormatCommands.ValidateFiles(Preview.Files), BuildCommands.ValidateProject(Preview.Project));
 }
 
-/// <summary>In-memory store of format previews (one per preview id, newest 16).</summary>
-public sealed class FormatPreviewStore
+/// <summary>
+/// In-memory store of format previews (one per preview id, newest <see cref="Capacity"/>, each for at most <see cref="DefaultTtl"/>).
+/// A preview survives the end of the turn that made it, so the user can answer "yes, format it" in the next one; it is safe to keep
+/// because <see cref="ApplyFormatCommand"/> compares the hash of every file with the one taken at preview time ("format.stale").
+/// </summary>
+public sealed class FormatPreviewStore(TimeProvider? clock = null, TimeSpan? ttl = null)
 {
-    private const int Capacity = 16;
+    public const int Capacity = 16;
+    public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(30);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly TimeSpan _ttl = ttl ?? DefaultTtl;
     private readonly object _gate = new();
-    private readonly Dictionary<string, FormatPreview> _items = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (FormatPreview Preview, DateTimeOffset At)> _items = new(StringComparer.Ordinal);
     private readonly Queue<string> _order = new();
 
     public void Store(FormatPreview p)
@@ -49,12 +57,23 @@ public sealed class FormatPreviewStore
         lock (_gate)
         {
             if (!_items.ContainsKey(p.PreviewId)) _order.Enqueue(p.PreviewId);
-            _items[p.PreviewId] = p;
+            _items[p.PreviewId] = (p, _clock.GetUtcNow());
             while (_order.Count > Capacity) _items.Remove(_order.Dequeue());
         }
     }
 
-    public FormatPreview? Get(string id) { lock (_gate) return _items.GetValueOrDefault(id); }
+    public FormatPreview? Get(string id)
+    {
+        lock (_gate)
+        {
+            if (!_items.TryGetValue(id, out var item)) return null;
+            if (_clock.GetUtcNow() - item.At <= _ttl) return item.Preview;
+            _items.Remove(id);   // its id stays in _order and is skipped when it reaches the front
+            return null;
+        }
+    }
+
+    /// <summary>Drops every preview (for a new or cleared session; not called at a turn boundary).</summary>
     public void Clear() { lock (_gate) { _items.Clear(); _order.Clear(); } }
 }
 

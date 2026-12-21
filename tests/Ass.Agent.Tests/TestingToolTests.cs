@@ -86,6 +86,38 @@ public class TestingToolTests
     }
 
     [Fact]
+    public async Task A_format_preview_is_applied_in_the_next_turn_unless_its_files_changed()
+    {
+        var shell = new ScriptShell(c => c.Contains("--verify-no-changes")
+            ? (2, "/ws/a.cs(2,1): error WHITESPACE: Fix whitespace formatting. Insert '\\s'. [/ws/A.csproj]")
+            : (0, "ok"));
+        using var host = Host(shell);
+        var file = Path.Combine(host.Dir.Path, "a.cs");
+        File.WriteAllText(file, "class A{}");
+        static string Id(string text) => text.Split('\n')[0]["Preview id: ".Length..].Trim();
+        var hooks = host.Services.GetRequiredService<Ass.Agent.Runtime.IAgentTurnHooks>();
+
+        // Turn 1 previews, turn 2 ("ok, apply it") applies.
+        var first = Id(await host.Call("preview_format_code", ("files", new[] { "a.cs" })));
+        await hooks.BeginTurnAsync(default);
+        Assert.StartsWith("Formatted. Files: a.cs", await host.Call("apply_format_code", ("preview_id", first)));
+
+        // The same flow, but the file was edited between the turns: the preview is refused, not applied blindly.
+        var second = Id(await host.Call("preview_format_code", ("files", new[] { "a.cs" })));
+        await hooks.BeginTurnAsync(default);
+        File.WriteAllText(file, "class A{ int x; }");
+        var ran = shell.Ran.Count;
+        var stale = await host.Call("apply_format_code", ("preview_id", second));
+        Assert.StartsWith("ERROR [format.stale]", stale);
+        Assert.Contains("'a.cs' changed since the preview", stale);
+        Assert.Equal(ran, shell.Ran.Count);                        // dotnet format did not run
+
+        var unknown = await host.Call("apply_format_code", ("preview_id", "fmt-nope"));
+        Assert.Contains("unknown or expired", unknown);
+        Assert.DoesNotContain("turn", unknown);
+    }
+
+    [Fact]
     public async Task Preview_format_rejects_invalid_files_without_running()
     {
         var shell = new ScriptShell(_ => (0, ""));

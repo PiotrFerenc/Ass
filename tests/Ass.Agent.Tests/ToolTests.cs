@@ -210,7 +210,7 @@ public class ApprovalSupportTests
     }
 
     [Fact]
-    public async Task Preview_provider_returns_stored_diff_for_apply_tools_and_cache_is_per_turn()
+    public async Task Preview_provider_returns_stored_diff_for_apply_tools_also_in_the_next_turn()
     {
         using var host = new ToolHost();
         var p = host.Services.GetRequiredService<IApprovalPreviewProvider>();
@@ -219,8 +219,17 @@ public class ApprovalSupportTests
         Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
         Assert.Contains("SYNTAX-DIFF", await p.GetDiffAsync("apply_syntax_edit", new Dictionary<string, object?> { ["preview_id"] = "s1" }, default));
 
+        // The user approves in the turn after the preview: the diff must still be there for the approval prompt.
         await host.Services.GetRequiredService<IAgentTurnHooks>().BeginTurnAsync(default);
-        Assert.Contains("no stored preview", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
+        Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
+        Assert.Contains("SYNTAX-DIFF", await p.GetDiffAsync("apply_syntax_edit", new Dictionary<string, object?> { ["preview_id"] = "s1" }, default));
+
+        var unknown = await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "nope" }, default);
+        Assert.Contains("unknown or has expired", unknown);
+        Assert.DoesNotContain("turn", unknown);
+
+        host.Services.GetRequiredService<PreviewCache>().Clear();   // what a new session would do
+        Assert.Contains("no stored diff", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
     }
 
     [Fact]

@@ -40,7 +40,7 @@ internal sealed partial class ToolCatalog
     private async Task<string> ApplyFormatCode([Description("Id returned by preview_format_code.")] string preview_id, CancellationToken ct = default)
     {
         var p = string.IsNullOrWhiteSpace(preview_id) ? null : _formatPreviews.Get(preview_id.Trim());
-        if (p is null) return ToolOutput.Error(Error.Of("format.unknown_preview", "No format preview with this id (it may belong to an earlier turn). Call preview_format_code again."));
+        if (p is null) return ToolOutput.Error(Error.Of("format.unknown_preview", "No format preview with this id (unknown or expired). Call preview_format_code again."));
         return Render(await mediator.Send(new ApplyFormatCommand(p), ct), TestingToolOutput.RenderApplied);
     }
 }
