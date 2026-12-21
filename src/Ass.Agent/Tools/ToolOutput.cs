@@ -11,6 +11,7 @@ internal static partial class ToolOutput
     public const int MaxListLines = 500;
     private const string TruncatedSymbolKind = "truncated";   // mirrors Ass.Infrastructure.Roslyn.TruncationMarker.Kind
     private const string TruncatedDiagnosticId = "ASS-TRUNCATED";
+    private const string SingleTargetDiagnosticId = "ASS-SINGLE-TARGET";   // mirrors RoslynDiagnosticsService.SingleTargetNoteId
 
     public static string Error(Error error) => $"ERROR [{error.Code}]: {error.Message}";
 
@@ -192,6 +193,7 @@ internal static partial class ToolOutput
     public static string Diagnostics(IReadOnlyList<DiagnosticInfo> items) => Lines(items.Select(d =>
         d.Id == TruncatedDiagnosticId
             ? $"Note: results truncated. {d.Message}"
+            : d.Id == SingleTargetDiagnosticId ? $"Note: {d.Message}"
             : $"{d.Severity} {d.Id} {Location(d.Location)}: {d.Message}"), "No diagnostics.");
 
     public static string Preview(RefactoringPreview p)
@@ -204,6 +206,15 @@ internal static partial class ToolOutput
         sb.AppendLine().Append("Nothing has been written yet. To write the change call apply_refactoring (or apply_syntax_edit for member edits) with this preview id (the user must approve).");
         return Bound(sb.ToString());
     }
+
+    /// <summary>Start of the result of every apply tool that writes a stored preview; the workspace-relative paths follow, separated by ", ".</summary>
+    internal const string AppliedPrefix = "Applied. Changed files: ";
+
+    /// <summary>
+    /// Result of apply_refactoring, apply_syntax_edit and apply_project_edit. One line on purpose: <see cref="Runtime.HistoryPruner"/> reads
+    /// the written files back from it (the call itself only carries a preview id), so the shape must stay "prefix + paths".
+    /// </summary>
+    public static string Applied(AppliedRefactoring a) => AppliedPrefix + string.Join(", ", a.ChangedFiles);
 
     public static string PreviewDiffText(RefactoringPreview p) => Bound(string.Join("\n\n", p.Diffs.Select(Diff)));
 }

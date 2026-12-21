@@ -712,10 +712,12 @@ public class MemoryAndTrustTests
     {
         using var e = new TestEnv();
         Assert.Null((await e.Settings().LoadAsync(default)).SessionTokenBudget);
-        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"InputPricePerMillionTokens\": 2.5, \"OutputPricePerMillionTokens\": null, \"SessionTokenBudget\": 100000 } }");
+        Assert.Null((await e.Settings().LoadAsync(default)).CachedInputPricePerMillionTokens);
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"InputPricePerMillionTokens\": 2.5, \"OutputPricePerMillionTokens\": null, \"CachedInputPricePerMillionTokens\": 0.25, \"SessionTokenBudget\": 100000 } }");
         var s = await e.Settings().LoadAsync(default);
         Assert.Equal(2.5m, s.InputPricePerMillionTokens);
         Assert.Null(s.OutputPricePerMillionTokens);
+        Assert.Equal(0.25m, s.CachedInputPricePerMillionTokens);
         Assert.Equal(100_000L, s.SessionTokenBudget);
     }
 

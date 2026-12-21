@@ -77,6 +77,11 @@ internal static class ExtraCommands
             var u = ctx.Services.Usage;
             if (u is null) { ctx.Say("Usage tracking is not available.", ctx.Theme.Warning); return Task.CompletedTask; }
             ctx.Say($"Tokens: {N(u.InputTokens)} in · {N(u.OutputTokens)} out · {N(u.TotalTokens)} total ({u.Turns} turns)");
+            if (u.SubAgentTokens > 0) ctx.Say($"  of which the explore sub-agent: {N(u.SubAgentTokens)} tokens", ctx.Theme.Dim);
+            // Measurement of the endpoint's prompt caching: the application sends a stable prefix, whether it is cached is up to the endpoint.
+            if (u.CachedInputTokens > 0) ctx.Say($"Cached input: {N(u.CachedInputTokens)} tokens ({u.CachedInputPercent}% of input)");
+            else if (u.NoCacheReported)
+                ctx.Say($"Cached input: 0 after {u.ModelCalls} model calls. No cached input tokens reported by the endpoint: prompt caching is probably not active.", ctx.Theme.Warning);
             if (u.Cost is { } cost) ctx.Say($"Cost: {SessionUsage.FormatCost(cost)}");
             else ctx.Say("Cost: set Ass:InputPricePerMillionTokens and Ass:OutputPricePerMillionTokens to see it.", ctx.Theme.Dim);
             if (u.Budget is { } b)
@@ -142,15 +147,11 @@ internal static class ExtraCommands
             foreach (var e in status.Value.Entries.Take(30)) ctx.Say($"  {e.Status,-2} {e.Path}", ctx.Theme.Dim);
             if (status.Value.Entries.Count > 30) ctx.Say($"  {ctx.Theme.Ellipsis} {status.Value.Entries.Count - 30} more", ctx.Theme.Dim);
 
-            // the two diffs only read the repository, so they run side by side
-            var unstagedTask = git.DiffAsync(false, ct);
-            var stagedTask = git.DiffAsync(true, ct);
-            await Task.WhenAll(unstagedTask, stagedTask);
-            var unstaged = await unstagedTask;
-            var staged = await stagedTask;
-            var unstagedText = unstaged.IsSuccess ? unstaged.Value : "";
-            var stagedText = staged.IsSuccess ? staged.Value : "";
-            var stat = DiffStat.Compute(unstagedText, stagedText);
+            // One diff of everything the commit will record for tracked files (staged and unstaged together). Two separate diffs would
+            // not run side by side anyway: git calls wait for one gate.
+            var diff = await git.DiffAllAsync(ct);
+            var combined = diff.IsSuccess ? diff.Value : "";
+            var stat = DiffStat.Compute(combined);
             if (stat.Count > 0)
             {
                 ctx.Say("Diff stat", ctx.Theme.Heading);
@@ -167,8 +168,7 @@ internal static class ExtraCommands
             }
 
             // the diff itself (tracked changes; untracked files are only listed above)
-            var combined = (unstagedText + "\n" + stagedText).Trim();
-            if (combined.Length > 0)
+            if (!string.IsNullOrWhiteSpace(combined))
             {
                 ctx.Say("Diff", ctx.Theme.Heading);
                 var hidden = new DiffRenderer(ctx.Console, ctx.Theme).Render(combined, 120);

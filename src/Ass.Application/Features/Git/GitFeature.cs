@@ -13,6 +13,9 @@ public sealed record GetGitDiffQuery(string? Path = null, bool Staged = false) :
     public Error? Validate() => Guard.NoNul(Path, nameof(Path));
 }
 
+/// <summary>All tracked changes, staged or not, against the last commit (see <see cref="IGitService.DiffAllAsync"/>).</summary>
+public sealed record GetGitAllChangesDiffQuery : IRequest<Result<string>>;
+
 /// <summary>Creates the repository and baseline commit. Deliberately NOT IMutatingRequest: it must not trigger a checkpoint.</summary>
 public sealed record InitGitRepositoryCommand : IRequest<Result<GitInitResult>>;
 
@@ -36,6 +39,11 @@ internal sealed class GetGitStatusHandler(IGitService git) : IRequestHandler<Get
 internal sealed class GetGitDiffHandler(IGitService git) : IRequestHandler<GetGitDiffQuery, Result<string>>
 {
     public async ValueTask<Result<string>> Handle(GetGitDiffQuery r, CancellationToken ct) => await git.DiffAsync(r.Path, r.Staged, ct);
+}
+
+internal sealed class GetGitAllChangesDiffHandler(IGitService git) : IRequestHandler<GetGitAllChangesDiffQuery, Result<string>>
+{
+    public async ValueTask<Result<string>> Handle(GetGitAllChangesDiffQuery r, CancellationToken ct) => await git.DiffAllAsync(ct);
 }
 
 internal sealed class InitGitRepositoryHandler(IGitService git) : IRequestHandler<InitGitRepositoryCommand, Result<GitInitResult>>

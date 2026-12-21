@@ -87,32 +87,9 @@ internal sealed partial class RoslynCodeNavigation
                 return Result<CallHierarchy>.Fail("symbol.not_a_method", $"'{sym.Name}' ({sym.Kind}) is not a method or property.");
             }
 
-            var entries = new List<CallEntry>();
-            var total = 0;
-            void Add(CallEntry e) { total++; if (entries.Count < MaxCallEntries) { entries.Add(e); } }
-            // Every further target costs a solution-wide search whose results could not be reported any more.
-            bool Full() => entries.Count >= MaxCallEntries;
-            var cutShort = false;
-
-            var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { sym.OriginalDefinition };
-            var frontier = new List<ISymbol> { sym };
-            for (var d = 1; d <= depth && frontier.Count > 0; d++)
-            {
-                var next = new List<ISymbol>();
-                foreach (var target in frontier)
-                {
-                    if (Full()) { cutShort = true; break; }
-                    var callers = await SymbolFinder.FindCallersAsync(target, lease.Solution, ct).ConfigureAwait(false);
-                    foreach (var c in callers.OrderBy(c => c.CallingSymbol.ToDisplayString(), StringComparer.Ordinal))
-                    {
-                        var loc = c.Locations.Select(l => Mapping.ToLocation(l, root)).FirstOrDefault(l => l is not null);
-                        Add(new CallEntry(d, "caller", c.CallingSymbol.ToDisplayString(), loc));
-                        if (visited.Add(c.CallingSymbol.OriginalDefinition)) { next.Add(c.CallingSymbol); }
-                    }
-                }
-                frontier = next;
-            }
-
+            // Callees first although they are listed second: they cost no solution-wide search, and how many there are
+            // decides how much of the limit the callers may use (and so how many caller searches are worth running).
+            var callees = new CallDirection("callee", MaxCallEntries);
             if (includeCallees)
             {
                 var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { sym.OriginalDefinition };
@@ -122,10 +99,10 @@ internal sealed partial class RoslynCodeNavigation
                     var next = new List<ISymbol>();
                     foreach (var owner in level)
                     {
-                        if (Full()) { cutShort = true; break; }
+                        if (callees.Full) { callees.CutShort = true; break; }
                         foreach (var (callee, location) in await CalleesAsync(owner, lease.Solution, ct).ConfigureAwait(false))
                         {
-                            Add(new CallEntry(d, "callee", callee.ToDisplayString(), location));
+                            callees.Add(new CallEntry(d, callees.Name, callee.ToDisplayString(), location));
                             if (seen.Add(callee.OriginalDefinition)) { next.Add(callee); }
                         }
                     }
@@ -133,12 +110,77 @@ internal sealed partial class RoslynCodeNavigation
                 }
             }
 
-            // Stopped early: the real total is unknown, but it must still say that the list is incomplete.
-            if (cutShort && total <= entries.Count) { total = entries.Count + 1; }
+            // Every further target costs a solution-wide search, so the callers stop at what can still be reported.
+            var callers = new CallDirection("caller", CallerShare(MaxCallEntries, includeCallees, callees.Entries.Count));
+            var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { sym.OriginalDefinition };
+            var frontier = new List<ISymbol> { sym };
+            for (var d = 1; d <= depth && frontier.Count > 0; d++)
+            {
+                var next = new List<ISymbol>();
+                foreach (var target in frontier)
+                {
+                    if (callers.Full) { callers.CutShort = true; break; }
+                    var found = await SymbolFinder.FindCallersAsync(target, lease.Solution, ct).ConfigureAwait(false);
+                    foreach (var c in found.OrderBy(c => c.CallingSymbol.ToDisplayString(), StringComparer.Ordinal))
+                    {
+                        var loc = c.Locations.Select(l => Mapping.ToLocation(l, root)).FirstOrDefault(l => l is not null);
+                        callers.Add(new CallEntry(d, callers.Name, c.CallingSymbol.ToDisplayString(), loc));
+                        if (visited.Add(c.CallingSymbol.OriginalDefinition)) { next.Add(c.CallingSymbol); }
+                    }
+                }
+                frontier = next;
+            }
+
+            var entries = new List<CallEntry>();
+            var total = 0;
+            var left = MaxCallEntries;
+            foreach (var direction in new[] { callers, callees })
+            {
+                var shown = Math.Min(direction.Entries.Count, left);
+                left -= shown;
+                entries.AddRange(direction.Entries.Take(shown));
+                total += direction.Found;
+                if (direction.Marker(shown) is { } marker) { entries.Add(marker); total++; }
+            }
+            // The markers are counted on both sides, so total - entries.Count is the number of calls found but not listed.
             return Result<CallHierarchy>.Ok(new CallHierarchy(sym.ToDisplayString(), entries, total));
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { log.LogWarning("CallHierarchy failed: {Message}", ex.Message); return Mapping.FromException<CallHierarchy>(ex); }
+    }
+
+    /// <summary>
+    /// How many of the <paramref name="limit"/> entries the callers may take: all of them when no callees are listed,
+    /// otherwise half plus whatever the callees leave unused. The callees then get what the callers did not need, so
+    /// neither direction can crowd the other out and nothing of the limit is wasted.
+    /// </summary>
+    internal static int CallerShare(int limit, bool includeCallees, int calleeCount) =>
+        includeCallees ? Math.Max(limit - limit / 2, limit - calleeCount) : limit;
+
+    /// <summary>The calls found in one direction; holds at most <paramref name="capacity"/> of them but counts all.</summary>
+    private sealed class CallDirection(string name, int capacity)
+    {
+        public string Name => name;
+        public List<CallEntry> Entries { get; } = [];
+        /// <summary>Everything the searches that did run returned, listed or not.</summary>
+        public int Found { get; private set; }
+        /// <summary>Deeper levels were not searched at all, so <see cref="Found"/> is only a lower bound.</summary>
+        public bool CutShort { get; set; }
+        public bool Full => Entries.Count >= capacity;
+
+        public void Add(CallEntry e) { Found++; if (!Full) { Entries.Add(e); } }
+
+        /// <summary>
+        /// The entry that closes an incomplete direction (depth 0, no location; real entries start at depth 1), so the
+        /// reader sees which of the two lists was cut and not just that the output as a whole was.
+        /// </summary>
+        public CallEntry? Marker(int shown)
+        {
+            if (shown >= Found && !CutShort) { return null; }
+            var found = CutShort ? $"at least {Found}" : Found.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var why = CutShort ? "; deeper levels were not searched" : "";
+            return new CallEntry(0, name, $"[{name}s truncated: showing {shown} of {found}{why}; reduce depth or query a more specific symbol]", null);
+        }
     }
 
     private async Task<List<(ISymbol Callee, SourceLocation? Location)>> CalleesAsync(ISymbol owner, Solution solution, CancellationToken ct)

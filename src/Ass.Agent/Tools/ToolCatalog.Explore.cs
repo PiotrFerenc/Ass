@@ -12,6 +12,6 @@ internal sealed partial class ToolCatalog
     ];
 
     private async Task<string> Explore([Description("The question to investigate. Be specific about what you want to know.")] string question,
-        [Description("Optional comma-separated paths or globs to start from.")] string? paths = null, CancellationToken ct = default) =>
+        [Description("Comma-separated paths or globs to start from.")] string? paths = null, CancellationToken ct = default) =>
         explore is null ? "ERROR [explore.failed]: explore is not available in this host." : await explore.RunAsync(question, Blank(paths), ct).ConfigureAwait(false);
 }

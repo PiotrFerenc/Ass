@@ -69,6 +69,20 @@ public interface IGitService
     Task<Result<string>> DiffAsync(string? path, bool staged, CancellationToken ct);
     /// <summary>One diff for several paths (a single git process). An empty list gives an empty diff. Hunks come in git's order, not in the order of <paramref name="paths"/>.</summary>
     Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct);
+    /// <summary>
+    /// The tracked changes a commit of everything would record: staged and unstaged together, compared with the last commit (untracked
+    /// files are not part of it). Implementations should answer with one git process; the default asks for the two diffs one after the
+    /// other and joins them, which is also what a repository without a commit gets.
+    /// </summary>
+    async Task<Result<string>> DiffAllAsync(CancellationToken ct)
+    {
+        var unstaged = await DiffAsync(null, false, ct);
+        if (unstaged.IsFailure) return unstaged;
+        var staged = await DiffAsync(null, true, ct);
+        if (staged.IsFailure) return staged;
+        if (staged.Value.Length == 0) return unstaged;
+        return unstaged.Value.Length == 0 ? staged : unstaged.Value + "\n" + staged.Value;
+    }
     Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct);
     Task<Result> CreateBranchAsync(string name, CancellationToken ct);
 }
@@ -99,7 +113,7 @@ public interface IDiagnosticsService
     Task<Result<IReadOnlyList<DiagnosticInfo>>> GetDiagnosticsAsync(string? path, CancellationToken ct);
 }
 
-/// <summary>Two-step refactorings (FR-R5): Preview* computes and stores changes (in-memory, per turn), Apply writes them.</summary>
+/// <summary>Two-step refactorings (FR-R5): Preview* computes and stores changes (in-memory, bounded, kept across turns until they expire), Apply writes them.</summary>
 public interface IRefactoringService
 {
     Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct);

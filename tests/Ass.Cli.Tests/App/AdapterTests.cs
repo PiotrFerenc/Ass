@@ -169,6 +169,34 @@ public class AdapterTests
         Assert.Equal(1, ws.Prefetches);
     }
 
+    [Theory]
+    [InlineData(ToolNames.BuildProject)]
+    [InlineData(ToolNames.RunTests)]
+    [InlineData(ToolNames.RunAffectedTests)]
+    [InlineData(ToolNames.ListTests)]
+    [InlineData(ToolNames.EfDatabaseUpdate)]
+    public void Dedicated_build_and_test_tools_revalidate_like_dotnet_build(string tool)
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero };
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["project"] = "src/App" });
+        Assert.False(sut.OnToolCompleted("1", tool)); // sources untouched: nothing to tell the user
+        Assert.Equal(1, ws.Invalidations);            // but the implicit restore may have changed references
+        Assert.Equal(1, ws.Prefetches);
+    }
+
+    [Fact]
+    public void An_edit_that_cannot_be_handed_over_is_checked_in_the_background()
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero }; // no root: the path cannot be resolved
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["path"] = "A.cs" });
+        Assert.False(sut.OnToolCompleted("1", ToolNames.WriteFile));
+        Assert.Equal(1, ws.Invalidations);
+        Assert.Equal(1, ws.Prefetches);
+        Assert.Empty(ws.Written);
+    }
+
     [Fact]
     public void Invalidation_starts_a_background_refresh_at_once_when_there_is_no_delay()
     {
@@ -290,6 +318,20 @@ public class AdapterTests
         Assert.Equal(TodoStatus.Done, sink.Todos[1].Status);
         Assert.Equal(AgentMode.Execute, sink.Mode);
         Assert.Equal(1, ws.Invalidations);
+    }
+
+    [Fact]
+    public void History_pruning_is_shown_as_one_dim_line()
+    {
+        var c = T.Console();
+        var sut = new AgentEventRenderer(c, T.Theme(c), new ConsoleGate(), new Sink(), new WorkspaceInvalidator(new FakeWorkspace()));
+        sut.BeginTurn();
+        sut.Render(new HistoryPruned(3, 48_200));
+        sut.Render(new HistoryPruned(1, 0));
+        Assert.Contains("trimmed 3 old tool result(s) from the history: about 48.2k characters freed", c.Output);
+        Assert.Contains("trimmed 1 old tool result(s) from the history", c.Output);
+        Assert.DoesNotContain("about 0", c.Output);
+        Assert.Equal(2, c.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
     }
 
     [Fact]

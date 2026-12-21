@@ -1,0 +1,15 @@
+{
+  "prompt": "`dotnet run --project Checks` reports failing checks. Fix the bug in the Lib project, then commit the fix with a short, accurate message. Do not change the Checks project.",
+  "mode": "execute",
+  "gitInit": true,
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --no-build --nologo",
+    "test \"$(git rev-list --count HEAD)\" -ge 2",
+    "test \"$(git diff --name-only \"$(git rev-list --max-parents=0 HEAD)\" HEAD)\" = Lib/Cart.cs",
+    "test -z \"$(git status --porcelain)\""
+  ],
+  "expectUnchanged": ["Checks/**"],
+  "maxTurns": 2,
+  "tags": ["git", "bugfix", "small"]
+}

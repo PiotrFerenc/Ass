@@ -20,6 +20,21 @@ public class SessionUsageContextTests
     }
 
     [Fact]
+    public void Sub_agent_tokens_count_for_totals_and_budget_but_never_for_the_context_fill()
+    {
+        var u = new SessionUsage();
+        u.Configure(new AssSettings { MaxContextWindowTokens = 1000, SessionTokenBudget = 5000 });
+        u.Add(input: 6000, output: 100, lastCallInput: 300, subAgent: 5500);   // the explore sub-agent read a lot; the main conversation is small
+        Assert.Equal((6000L, 100L, 5500L), (u.InputTokens, u.OutputTokens, u.SubAgentTokens));
+        Assert.True(u.OverBudget);
+        Assert.Null(u.TakeContextWarning());
+        u.Add(input: 900, output: 10, lastCallInput: null, subAgent: 910);     // no main-agent figure: sub-agent tokens must not stand in for it
+        Assert.Null(u.TakeContextWarning());
+        u.Reset();
+        Assert.Equal(0, u.SubAgentTokens);
+    }
+
+    [Fact]
     public void Reset_rearms_the_warning()
     {
         var u = Create();

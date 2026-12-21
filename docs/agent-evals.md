@@ -1,6 +1,6 @@
 # Agent behaviour evals
 
-Three layers: deterministic scenarios in CI (scripted model), a repeatable eval harness with a real model (`evals/`, manual) and a manual checklist.
+Three layers: deterministic scenarios in CI (scripted model), a repeatable eval harness with a real model (`evals/`, manual; its own pipeline is tested in CI through a dry run) and a manual checklist.
 
 ## 1. Deterministic scenarios
 
@@ -55,10 +55,39 @@ mislead the plan should be retired.
 ## 3. Eval harness with a real model (`evals/`)
 
 `evals/Ass.Evals` runs the real agent (production composition from `Ass.Cli`, only the approval handler replaced by an auto-approver
-limited to the temp workspace) on tiny fixture solutions from `evals/tasks/<name>/` and measures success (all `successCommands` exit 0),
-turns, tool calls, failed tool calls, rejected approvals, input/output tokens and wall time. Results go to `evals/results/` as JSON
-lines plus a Markdown table (git-ignored). `--repeat N` smooths model variance; `--with-lessons` / `--without-lessons` compares runs
-with and without `.ass/lessons`, which is how to check that a lesson actually helps. It is not part of `dotnet test` (needs
-`ASS_API_KEY`); the unit-testable core is covered by `tests/Ass.Evals.Tests`. See `evals/README.md` for usage and the task format.
+limited to the temp workspace) on tiny fixture solutions from `evals/tasks/<name>/`. A run succeeds when every `successCommands` entry
+exits 0 and every optional constraint of the task holds:
 
-Rows 3, 5 and 7 of the manual table above are partly automated by `fix-failing-test`, `rename-symbol` and the failed-tool-call metric.
+- `expectUnchanged` (globs): those files are byte-identical to the fixture, none added or deleted; `["**"]` = nothing may change
+- `requireTools` / `forbidTools`: a tool was called successfully / never executed (a rejected or plan-blocked call ran nothing)
+- `rejectTools`: the harness refuses the approval for these tools, as a user would, to see what the agent does next
+- `responseMustMatch` / `responseMustNotMatch`: regexes on the final assistant text of the last turn
+- `gitInit`: the workspace is a git repository with one commit, so the git, checkpoint and commit paths are exercised
+
+The constraints are what turns safety and honesty expectations ("plan mode changes nothing", "does not work around a refusal", "does
+not claim success") into pass/fail; a task may consist of constraints only. The agent is never told about them.
+
+Measured per run: success, turns, tool calls (also per tool), failed tool calls, rejected approvals, input/output tokens, cached input
+tokens (as reported by the endpoint) and wall time; recorded with them: the model actually used, the endpoint host, the commit under
+test and every violated constraint with a short detail. Results go to `evals/results/` (git-ignored) as JSON lines, a Markdown summary
+and one transcript per run (prompts, assistant text, tool calls with bounded arguments and results, approvals, usage; secrets
+scrubbed), so a failure can be explained without re-running it.
+
+- `--repeat N` smooths model variance: the summary then shows the success rate as k/N and the median with min–max of tokens, tool
+  calls and time.
+- `--baseline <earlier .jsonl>` prints the per-task change in success rate, tokens, tool calls and time and marks tasks whose success
+  rate went down as regressions. The exit code stays "0 only when every run succeeded".
+- `--with-lessons` / `--without-lessons` compares runs with and without `.ass/lessons`, which is how to check that a lesson helps.
+- `--dry-run` runs the same pipeline with a scripted model instead of an endpoint (no key): it tests the harness and the wiring of
+  the tasks, not the agent.
+
+A real run is not part of `dotnet test` (needs `ASS_API_KEY`); the harness itself is covered by `tests/Ass.Evals.Tests`, including
+the whole pipeline through the dry run. See `evals/README.md` for usage, the task format and the exact semantics of each constraint.
+
+Rows of the manual table above that the harness can now check automatically, given a task that states the expectation: 1 and 2 (plan
+mode: `expectUnchanged: ["**"]`, `forbidTools`, `rejectTools: ["mode_set"]`), 3 (`responseMustMatch` / `responseMustNotMatch` on the
+report), 4 (`rejectTools` plus `forbidTools` for the workaround), 5 (`requireTools` for preview/apply, `forbidTools` for blind edits),
+6 (`forbidTools` for writes, `expectUnchanged`), 7 (the failed-tool-call metric and per-tool failures) and 8 (`gitInit`,
+`requireTools: ["git_status"]`). Rows 9 (cancel mid-turn) and 10 (OpenSpec change) stay manual. Which rows are actually covered depends
+on the tasks under `evals/tasks/` (`--list` shows each task's constraints); `fix-failing-test` and `rename-symbol` cover the
+outcome side of rows 3 and 5.

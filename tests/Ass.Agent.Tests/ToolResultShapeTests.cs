@@ -152,21 +152,64 @@ public class ToolResultShapeTests
         Assert.Contains("no git diff available", TestingToolOutput.RenderApplied(new FormatApplied(["a.cs"], "", false)));
     }
 
-    // ---- format previews do not outlive the turn ----
+    // ---- format previews outlive the turn, but not their age ----
 
     [Fact]
-    public async Task Format_previews_are_cleared_at_the_start_of_every_turn_like_refactoring_previews()
+    public async Task Format_previews_survive_a_turn_boundary()
     {
         using var host = new ToolHost();
         var store = host.Services.GetRequiredService<FormatPreviewStore>();
         _ = host.Tools; // builds the catalog, which must share the registered store
         store.Store(new FormatPreview("fmt-1", null, ["a.cs"], [], 0, 0, true, 0, false, null, new Dictionary<string, string>()));
-        // The tool reads the registered store (it used to keep a private one that no turn hook could reach).
-        Assert.DoesNotContain("format.unknown_preview", await host.Call("apply_format_code", ("preview_id", "fmt-1")));
 
+        // "Here is the preview, shall I apply it?" / "yes" is two turns.
         await host.Services.GetRequiredService<IAgentTurnHooks>().BeginTurnAsync(default);
 
+        Assert.NotNull(store.Get("fmt-1"));
+        // The tool reads the registered store (it used to keep a private one), so the id is still known to it.
+        Assert.DoesNotContain("format.unknown_preview", await host.Call("apply_format_code", ("preview_id", "fmt-1")));
+    }
+
+    [Fact]
+    public void Format_previews_are_bounded_and_expire()
+    {
+        static FormatPreview P(string id) => new(id, null, ["a.cs"], [], 0, 0, true, 0, false, null, new Dictionary<string, string>());
+        var clock = new ManualClock();
+        var store = new FormatPreviewStore(clock);
+
+        for (var i = 0; i <= FormatPreviewStore.Capacity; i++) store.Store(P("fmt-" + i));
+        Assert.Null(store.Get("fmt-0"));                           // the oldest left when the bound was exceeded
+        Assert.NotNull(store.Get("fmt-" + FormatPreviewStore.Capacity));
+
+        clock.Advance(FormatPreviewStore.DefaultTtl);
+        Assert.NotNull(store.Get("fmt-1"));                        // exactly at the limit: still there
+        clock.Advance(TimeSpan.FromSeconds(1));
         Assert.Null(store.Get("fmt-1"));
-        Assert.StartsWith("ERROR [format.unknown_preview]", await host.Call("apply_format_code", ("preview_id", "fmt-1")));
+
+        store.Store(P("fmt-new"));
+        Assert.NotNull(store.Get("fmt-new"));
+        store.Clear();
+        Assert.Null(store.Get("fmt-new"));
+    }
+
+    [Fact]
+    public void The_approval_diff_cache_expires_with_the_previews()
+    {
+        var clock = new ManualClock();
+        var cache = new PreviewCache(clock);
+        cache.Store("p1", "DIFF");
+        clock.Advance(PreviewCache.DefaultTtl);
+        Assert.Equal("DIFF", cache.Get("p1"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(cache.Get("p1"));
+        cache.Store("p1", "AGAIN");                                // an expired id can be stored again
+        Assert.Equal("AGAIN", cache.Get("p1"));
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan by) => _now += by;
     }
 }

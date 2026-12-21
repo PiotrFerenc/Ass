@@ -58,7 +58,13 @@ public static class CliServiceCollectionExtensions
 
         // CLI composition.
         services.AddSingleton<WorkspaceInvalidator>();
-        services.AddSingleton<SessionHost>();
+        // A new or resumed conversation must not apply previews made in another one: empty every preview store then.
+        services.AddSingleton<SessionHost>(sp => ActivatorUtilities.CreateInstance<SessionHost>(sp, (Action)(() =>
+        {
+            sp.GetService<Ass.Agent.Tools.PreviewCache>()?.Clear();
+            sp.GetService<Ass.Application.Features.Build.FormatPreviewStore>()?.Clear();
+            sp.GetService<Ass.Infrastructure.Refactoring.IRefactoringTurnReset>()?.Clear();
+        })));
         services.AddSingleton<ISessionControl>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<ISessionCatalog>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<ITurnRunner>(sp => sp.GetRequiredService<SessionHost>());

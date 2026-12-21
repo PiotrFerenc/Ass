@@ -15,11 +15,15 @@ internal static partial class ToolOutput
         {
             lines.Add($"{(group.Key == "caller" ? "Callers (who calls this)" : "Callees (what this calls)")}:");
             foreach (var e in group)
-                lines.Add($"{new string(' ', e.Depth * 2)}{e.Symbol} at {Location(e.Location)}");
+                // A truncation marker of one direction (depth 0, no location, bracketed text) is printed as it is.
+                lines.Add(IsMarker(e) ? e.Symbol : $"{new string(' ', e.Depth * 2)}{e.Symbol} at {Location(e.Location)}");
         }
-        if (h.Total > h.Entries.Count) lines.Add($"[results truncated: showing {h.Entries.Count} of {h.Total} entries; reduce depth]");
+        // The per-direction markers already say what was cut; the general line is only for results without them.
+        if (h.Total > h.Entries.Count && !h.Entries.Any(IsMarker)) lines.Add($"[results truncated: showing {h.Entries.Count} of {h.Total} entries; reduce depth]");
         return Lines(lines, "No callers or callees found.");
     }
+
+    private static bool IsMarker(CallEntry e) => e.Location is null && e.Symbol.StartsWith('[');
 
     public static string SymbolDetails(SymbolDetails d)
     {

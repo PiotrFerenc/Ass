@@ -140,6 +140,12 @@ public sealed class AgentEventRenderer(
                 _stream.Complete();
                 Dim($"{theme.Bullet} recalled {lr.Titles.Count} lesson(s): {string.Join("; ", lr.Titles)}");
                 break;
+            case HistoryPruned hp:
+                // Otherwise invisible: the agent re-reading a file it "already read" is explained by this line.
+                _stream.Complete();
+                Dim($"{theme.Bullet} trimmed {hp.Results} old tool result(s) from the history" +
+                    (hp.Characters > 0 ? $": about {SessionUsage.Compact(hp.Characters)} characters freed" : ""));
+                break;
             case ApprovalResolved r when r.Decision == AgentDecision.Reject:
                 { console.Write(new Text($"{theme.Cross} ", theme.Error)); Dim($"{r.ToolName} rejected"); }
                 break;
@@ -155,10 +161,10 @@ public sealed class AgentEventRenderer(
                 break;
             case TurnCompleted done:
                 _stream.Complete();
-                if (done.InputTokens is not null || done.OutputTokens is not null) usage?.Add(done.InputTokens, done.OutputTokens, done.LastInputTokens);
+                if (done.InputTokens is not null || done.OutputTokens is not null) usage?.Add(done.InputTokens, done.OutputTokens, done.LastInputTokens, done.SubAgentTokens, done.CachedInputTokens, done.ModelCalls);
                 if (done.Cancelled) Dim("Turn cancelled.");
                 else if ((done.InputTokens ?? 0) + (done.OutputTokens ?? 0) > 0 && statusBar is not { IsEnabled: true })
-                    Dim($"{done.InputTokens ?? 0} in · {done.OutputTokens ?? 0} out tokens", rightAlign: true);
+                    Dim($"{done.InputTokens ?? 0} in{(done.CachedInputTokens is > 0 ? $" ({done.CachedInputTokens} cached)" : "")} · {done.OutputTokens ?? 0} out tokens", rightAlign: true);
                 break;
         }
     }

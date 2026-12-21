@@ -47,6 +47,7 @@ internal sealed class FakeGit : IGitService
     public Task<Result<GitInitResult>> InitAsync(CancellationToken ct) => R(new GitInitResult(false, "abc123", ["secret.env"]));
     public Task<Result<GitStatus>> StatusAsync(CancellationToken ct) => R(new GitStatus("main", []));
     public Task<Result<string>> DiffAsync(string? p, bool s, CancellationToken ct) => R("diff");
+    public Task<Result<string>> DiffAllAsync(CancellationToken ct) => R("all");
     public List<IReadOnlyList<string>> DiffPathsCalls { get; } = [];
     public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> p, bool s, CancellationToken ct) { DiffPathsCalls.Add(p); return R("diff"); }
     public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => R("abc123");

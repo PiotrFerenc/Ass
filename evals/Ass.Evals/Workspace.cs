@@ -20,6 +20,50 @@ public static class Fixture
             File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
     }
 
+    /// <summary>Copies everything, build output included: used to stamp out a run's workspace from the restored per-task template.</summary>
+    public static void CopyAll(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var dir in Directory.EnumerateDirectories(source)) CopyAll(dir, Path.Combine(destination, Path.GetFileName(dir)));
+        foreach (var file in Directory.EnumerateFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+    }
+
+    /// <summary>Paths git must not see in a <c>gitInit</c> workspace: build output and what the agent and the harness keep there.</summary>
+    internal static readonly string[] GitExcludes = ["bin/", "obj/", ".ass/", AgentEvalRunner.UserDataDirectoryName + "/"];
+
+    /// <summary>
+    /// Turns <paramref name="workspace"/> into a git repository (branch <c>main</c>) with one commit of everything in it. Identity, dates
+    /// and the few settings that matter are set in that repository only; the user's and the system's git configuration are neither read
+    /// (so signing, hooks templates or a different default branch cannot change the outcome) nor written. Build output and the agent's own
+    /// directories are excluded through <c>.git/info/exclude</c> rather than a <c>.gitignore</c>, which would be a file the fixture does
+    /// not have. Throws when git is missing or a step fails: a task that asks for a repository cannot run without one.
+    /// </summary>
+    public static async Task GitInitAsync(string workspace, CancellationToken ct = default)
+    {
+        var env = new Dictionary<string, string>
+        {
+            ["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null",
+            ["GIT_CONFIG_NOSYSTEM"] = "1",
+            ["GIT_TERMINAL_PROMPT"] = "0",
+            ["GIT_AUTHOR_DATE"] = "2000-01-01T00:00:00+00:00",
+            ["GIT_COMMITTER_DATE"] = "2000-01-01T00:00:00+00:00",
+        };
+        async Task Git(params string[] args)
+        {
+            var (code, output) = await ProcessRunner.RunAsync("git", args, workspace, TimeSpan.FromMinutes(1), env, ct).ConfigureAwait(false);
+            if (code != 0) throw new InvalidOperationException($"gitInit: 'git {string.Join(' ', args)}' exited with {code}: {output.Trim()}");
+        }
+        await Git("init", "--quiet", "--initial-branch=main").ConfigureAwait(false);
+        File.AppendAllLines(Path.Combine(workspace, ".git", "info", "exclude"), GitExcludes);
+        await Git("config", "user.name", "Ass Eval").ConfigureAwait(false);
+        await Git("config", "user.email", "eval@example.invalid").ConfigureAwait(false);
+        await Git("config", "commit.gpgsign", "false").ConfigureAwait(false);
+        await Git("config", "core.autocrlf", "false").ConfigureAwait(false);
+        await Git("add", "--all").ConfigureAwait(false);
+        await Git("commit", "--quiet", "--allow-empty", "--message", "Initial commit").ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Restores the solution (or, without one, the projects) at the top of <paramref name="workspace"/> so that <c>obj/project.assets.json</c>
     /// exists before anything loads the projects. Returns the exit code, or null when there is nothing to restore.
@@ -48,6 +92,36 @@ public static class Fixture
         var path = Path.Combine(Path.GetTempPath(), "ass-eval-" + Guid.NewGuid().ToString("N")[..12]);
         Directory.CreateDirectory(path);
         return path;
+    }
+}
+
+/// <summary>Runs a program without a shell and returns its exit code with the combined output (-1 when it timed out or could not start).</summary>
+public static class ProcessRunner
+{
+    public static async Task<(int ExitCode, string Output)> RunAsync(string fileName, IReadOnlyList<string> arguments, string workDir, TimeSpan timeout,
+        IReadOnlyDictionary<string, string>? environment = null, CancellationToken ct = default)
+    {
+        var psi = new ProcessStartInfo { FileName = fileName, WorkingDirectory = workDir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in arguments) psi.ArgumentList.Add(a);
+        foreach (var (k, v) in environment ?? new Dictionary<string, string>()) psi.Environment[k] = v;
+        Process? p;
+        try { p = Process.Start(psi); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException) { return (-1, ex.Message); }
+        if (p is null) return (-1, "cannot start " + fileName);
+        using (p)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(timeout);
+            var stdout = p.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            var stderr = p.StandardError.ReadToEndAsync(CancellationToken.None);
+            try { await p.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (-1, "timed out");
+            }
+            return (p.ExitCode, await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false));
+        }
     }
 }
 

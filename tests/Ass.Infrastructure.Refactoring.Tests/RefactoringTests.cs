@@ -206,6 +206,21 @@ public class RefactoringTests : IDisposable
     }
 
     [Fact]
+    public async Task CodeFix_SecondUse_FindsTheProviderAgain()
+    {
+        // The providers of an analyzer assembly are discovered once and reused: a later fix must still find them.
+        _f.Workspace.Analyzers = [new TestAnalyzer()];
+        foreach (var file in new[] { "A.cs", "B.cs" })
+        {
+            _f.Write(file, "class Foo" + file[0] + " { }\n");
+            var p = await _f.Refactoring.PreviewApplyCodeFixAsync(file, TestAnalyzer.Id, 1, default);
+            Assert.True(p.IsSuccess, p.Error?.ToString());
+            await _f.Refactoring.ApplyAsync(p.Value.PreviewId, default);
+            Assert.Contains("Fixed", _f.Read(file));
+        }
+    }
+
+    [Fact]
     public async Task CodeFix_DiagnosticOnAnotherLine_IsNotFound()
     {
         _f.Workspace.Analyzers = [new TestAnalyzer()];

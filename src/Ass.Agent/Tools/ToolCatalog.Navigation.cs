@@ -9,10 +9,10 @@ internal sealed partial class ToolCatalog
 {
     private IEnumerable<AIFunction> NavigationTools() =>
     [
-        Fn(ToolNames.FindImplementations, "Finds the implementations of an interface or abstract/virtual member (and overrides), or the implementing/derived types of an interface or class (path+line+column or qualified_name). Results are capped.", FindImplementations),
-        Fn(ToolNames.GetCallHierarchy, "Shows the callers of a method or property to the given depth (default 1, max 3) and optionally its callees (source code only). Symbol: path+line+column or qualified_name. Output is capped.", GetCallHierarchy),
+        Fn(ToolNames.FindImplementations, "Finds the implementations of an interface or abstract/virtual member (and overrides), or the implementing/derived types of an interface or class (path+line+column or qualified_name).", FindImplementations),
+        Fn(ToolNames.GetCallHierarchy, "Shows the callers of a method or property to the given depth (default 1, max 3) and optionally its callees (source code only). Symbol: path+line+column or qualified_name.", GetCallHierarchy),
         Fn(ToolNames.GetSymbolInfo, "Returns the details of a symbol (path+line+column or qualified_name): kind, signature, accessibility, modifiers, attributes, XML doc summary, containing type, namespace and assembly.", GetSymbolInfo),
-        Fn(ToolNames.GetTypeMembers, "Lists the public and protected members of a type with signatures, also for types from referenced assemblies/NuGet packages (use the metadata name, e.g. 'System.Collections.Generic.List`1'). Optionally includes inherited and non-public members. Output is capped.", GetTypeMembers),
+        Fn(ToolNames.GetTypeMembers, "Lists the public and protected members of a type with signatures, also for types from referenced assemblies/NuGet packages (use the metadata name, e.g. 'System.Collections.Generic.List`1'). Optionally includes inherited and non-public members.", GetTypeMembers),
     ];
 
     private async Task<string> FindImplementations([Description(SymPath)] string? path = null, [Description(SymLine)] int? line = null,

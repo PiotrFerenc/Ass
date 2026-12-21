@@ -9,11 +9,29 @@ public interface IKeySource
 
     /// <summary>Reads a key, giving up with <see cref="OperationCanceledException"/> when the token is cancelled (sources that cannot be interrupted ignore it).</summary>
     ConsoleKeyInfo ReadKey(CancellationToken ct) => ReadKey();
+
+    /// <summary>
+    /// True when the next <see cref="ReadKey()"/> would return at once, as in the middle of a paste. The editor uses it to apply all
+    /// waiting keys before it redraws. A source that cannot tell answers false, which only means a redraw after every key.
+    /// </summary>
+    bool KeyAvailable => false;
 }
 
 public sealed class ConsoleKeySource : IKeySource
 {
     public ConsoleKeyInfo ReadKey() => Console.ReadKey(intercept: true);
+
+    public bool KeyAvailable => ConsoleKeys.Available();
+}
+
+internal static class ConsoleKeys
+{
+    /// <summary><see cref="Console.KeyAvailable"/>, false where the console cannot say (redirected input, no terminal).</summary>
+    public static bool Available()
+    {
+        try { return Console.KeyAvailable; }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException) { return false; }
+    }
 }
 
 /// <summary>
@@ -24,13 +42,33 @@ public sealed class ConsoleKeySource : IKeySource
 public sealed class HandoffKeySource : IKeySource
 {
     private readonly Func<ConsoleKeyInfo> _read;
+    private readonly Func<bool> _available;
     private readonly object _lock = new();
     private Task<ConsoleKeyInfo>? _pending;
 
-    public HandoffKeySource(Func<ConsoleKeyInfo>? read = null) => _read = read ?? (() => Console.ReadKey(intercept: true));
+    /// <param name="read">The blocking read; null reads the console.</param>
+    /// <param name="available">Whether <paramref name="read"/> would return at once; null asks the console when the console is read, and answers false for another reader.</param>
+    public HandoffKeySource(Func<ConsoleKeyInfo>? read = null, Func<bool>? available = null)
+    {
+        _read = read ?? (() => Console.ReadKey(intercept: true));
+        _available = available ?? (read is null ? ConsoleKeys.Available : () => false);
+    }
 
     /// <summary>True while a read left behind by a cancelled caller is still waiting for a key.</summary>
     public bool HasPendingRead { get { lock (_lock) return _pending is { IsCompleted: false }; } }
+
+    /// <summary>
+    /// A read left behind by a cancelled caller decides on its own: its key is there once it has completed, and while it still waits
+    /// the console is not asked at all (it serialises its readers, so the question would block behind that read until a key arrives).
+    /// </summary>
+    public bool KeyAvailable
+    {
+        get
+        {
+            lock (_lock) if (_pending is { } pending) return pending.IsCompleted;
+            return _available();
+        }
+    }
 
     public ConsoleKeyInfo ReadKey() => ReadKey(CancellationToken.None);
 
@@ -79,7 +117,8 @@ public sealed record CompletionItem(string Value, string Hint = "");
 
 /// <summary>
 /// Minimal line editor: cursor movement, history (up/down), multi-line via trailing backslash or Shift+Enter.
-/// A character typed at the end of the line is written on its own; every other change redraws the line with one write. With a known
+/// A character typed at the end of the line is written on its own; every other change redraws the line with one write, and when more
+/// keys are already waiting (a paste) the text changes are all applied first and drawn once. With a known
 /// terminal width the editor follows the line over as many rows as it wraps to (one cell per character is assumed, so double-width
 /// characters are only placed right while the line fits in one row).
 /// </summary>
@@ -182,6 +221,7 @@ public sealed class LineEditor
         var sel = -1;
         var menuLines = 0;
         var menuOff = false;
+        var stale = false;      // the text changed but was not drawn: more keys were waiting (see Edited)
         _out.Write(prompt);
         _out.Flush();
 
@@ -211,6 +251,7 @@ public sealed class LineEditor
             }
             row = cur / w;
             drawn = buf.Length;
+            stale = false;
             _out.Write(sb.ToString());
             _out.Flush();
         }
@@ -245,6 +286,9 @@ public sealed class LineEditor
         {
             var k = replay ?? _keys.ReadKey(ct);
             replay = null;
+            // Everything but a plain text change looks at what is on screen (the menu, the selection) or leaves the line, so the text
+            // collected from a paste is drawn before such a key is handled.
+            if (stale && !EditsTextOnly(k)) Redraw();
             if (k.Key == ConsoleKey.Tab && !k.Modifiers.HasFlag(ConsoleModifiers.Shift) && items.Count > 0)
             {
                 if (sel >= 0) Set(items[sel].Value);
@@ -280,10 +324,12 @@ public sealed class LineEditor
                     _out.Flush();
                     return (buf.ToString(), k.Modifiers.HasFlag(ConsoleModifiers.Shift));
                 case ConsoleKey.Backspace:
-                    if (pos > 0) { buf.Remove(--pos, 1); changed = true; Redraw(); }
+                    if (pos > 0) { buf.Remove(--pos, 1); Edited(true); }
+                    else Edited(false);
                     continue;
                 case ConsoleKey.Delete:
-                    if (pos < buf.Length) { buf.Remove(pos, 1); changed = true; Redraw(); }
+                    if (pos < buf.Length) { buf.Remove(pos, 1); Edited(true); }
+                    else Edited(false);
                     continue;
                 case ConsoleKey.LeftArrow: if (pos > 0) { pos--; Redraw(); } continue;
                 case ConsoleKey.RightArrow: if (pos < buf.Length) { pos++; Redraw(); } continue;
@@ -317,10 +363,18 @@ public sealed class LineEditor
             if (!char.IsControl(k.KeyChar))
             {
                 buf.Insert(pos++, k.KeyChar);
-                changed = true;
-                if (pos == buf.Length && menuLines == 0 && !MayComplete()) AppendTyped(k.KeyChar);
-                else Redraw();
+                if (!stale && pos == buf.Length && menuLines == 0 && !MayComplete()) { changed = true; AppendTyped(k.KeyChar); }
+                else Edited(true);
             }
+        }
+
+        // After a key that can only change the text. A paste arrives as a burst of such keys: redrawing the whole line (and asking the
+        // completer) after each of them costs output quadratic in the pasted length, so while another key is already waiting the
+        // change is only recorded, and the line is drawn once, after the last key of the burst or before the first key of another kind.
+        void Edited(bool modified)
+        {
+            if (modified) { changed = true; stale = true; }
+            if (stale && !_keys.KeyAvailable) Redraw();
         }
 
         // Fast path for typing and pasting: a character added at the end, with no menu on screen or about to appear, needs no redraw.
@@ -350,6 +404,19 @@ public sealed class LineEditor
             Redraw();
         }
     }
+
+    /// <summary>
+    /// True for the keys whose whole effect is a change of the text at the cursor: a printable character, Backspace, Delete. Keys the
+    /// loop handles in another way (Enter, Tab, Esc, cursor and history keys, Ctrl+D, Ctrl+U) are not, whatever character they carry.
+    /// </summary>
+    private static bool EditsTextOnly(ConsoleKeyInfo k) => k.Key switch
+    {
+        ConsoleKey.Backspace or ConsoleKey.Delete => true,
+        ConsoleKey.Enter or ConsoleKey.Tab or ConsoleKey.Escape or ConsoleKey.LeftArrow or ConsoleKey.RightArrow or ConsoleKey.UpArrow
+            or ConsoleKey.DownArrow or ConsoleKey.Home or ConsoleKey.End => false,
+        ConsoleKey.D or ConsoleKey.U when k.Modifiers.HasFlag(ConsoleModifiers.Control) => false,
+        _ => !char.IsControl(k.KeyChar),
+    };
 
     private static string CommonPrefix(IReadOnlyList<string> items)
     {

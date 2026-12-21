@@ -10,12 +10,23 @@ using Mediator;
 
 namespace Ass.Agent.Tools;
 
-/// <summary>Bounded cache of refactoring diffs by preview id (the Application layer has no "get preview" query). Cleared every turn.</summary>
-public sealed class PreviewCache
+/// <summary>
+/// Cache of refactoring and project-edit diffs by preview id, shown in the approval prompt of the apply tools (the Application layer
+/// has no "get preview" query). It is NOT cleared at a turn boundary: "the agent shows a preview, the user answers 'apply it'" spans
+/// two turns. Like the stores that hold the changes themselves it is bounded (newest <see cref="Capacity"/>) and entries expire
+/// after <see cref="DefaultTtl"/>; whether a preview may still be written is decided by the apply step, which compares the files
+/// with their state at preview time (FR-R5).
+/// </summary>
+public sealed class PreviewCache(TimeProvider? clock = null, TimeSpan? ttl = null)
 {
-    private const int Capacity = 32;
+    public const int Capacity = 32;
+    /// <summary>Same lifetime as the refactoring preview store, so a diff is never gone while its preview can still be applied.</summary>
+    public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(30);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly TimeSpan _ttl = ttl ?? DefaultTtl;
     private readonly object _gate = new();
-    private readonly Dictionary<string, string> _items = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Diff, DateTimeOffset At)> _items = new(StringComparer.Ordinal);
     private readonly Queue<string> _order = new();
 
     public void Store(string previewId, string diffText)
@@ -23,14 +34,20 @@ public sealed class PreviewCache
         lock (_gate)
         {
             if (!_items.ContainsKey(previewId)) _order.Enqueue(previewId);
-            _items[previewId] = diffText;
+            _items[previewId] = (diffText, _clock.GetUtcNow());
             while (_order.Count > Capacity) _items.Remove(_order.Dequeue());
         }
     }
 
     public string? Get(string previewId)
     {
-        lock (_gate) return _items.GetValueOrDefault(previewId);
+        lock (_gate)
+        {
+            if (!_items.TryGetValue(previewId, out var item)) return null;
+            if (_clock.GetUtcNow() - item.At <= _ttl) return item.Diff;
+            _items.Remove(previewId);   // its id stays in _order and is skipped when it reaches the front
+            return null;
+        }
     }
 
     public void Clear()
@@ -89,7 +106,7 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                 case ToolNames.ApplyProjectEdit:
                 {
                     var id = ToolArgs.Str(arguments, "preview_id");
-                    return id is null ? null : cache.Get(id) ?? "(no stored preview for this id; it may belong to an earlier turn)";
+                    return id is null ? null : cache.Get(id) ?? "(no stored diff for this preview id; the preview is unknown or has expired)";
                 }
                 case ToolNames.GitCommit:
                     return await GitSummaryAsync(ToolArgs.Str(arguments, "message"), ct).ConfigureAwait(false);
@@ -195,10 +212,14 @@ internal sealed class PlanModeGuard(IWorkspaceRoot root) : IPlanModeGuard
     }
 }
 
-/// <summary>Resets turn state at turn start: ITurnContext.BeginTurn (checkpoint flag), the refactoring preview cache and the format previews.</summary>
-internal sealed class BuiltInTurnHook(ITurnContext turn, PreviewCache cache, FormatPreviewStore? formatPreviews = null) : IAgentTurnHooks
+/// <summary>
+/// Resets turn state at turn start: ITurnContext.BeginTurn (checkpoint flag). Previews are deliberately NOT dropped here: a preview
+/// shown in one turn is usually applied in the next one, after the user said yes. They leave by their size bound and age
+/// (<see cref="PreviewCache"/>, <see cref="FormatPreviewStore"/>), and a preview whose files changed is refused by the apply step.
+/// </summary>
+internal sealed class BuiltInTurnHook(ITurnContext turn) : IAgentTurnHooks
 {
-    public ValueTask BeginTurnAsync(CancellationToken ct) { turn.BeginTurn(); cache.Clear(); formatPreviews?.Clear(); return ValueTask.CompletedTask; }
+    public ValueTask BeginTurnAsync(CancellationToken ct) { turn.BeginTurn(); return ValueTask.CompletedTask; }
     public ValueTask EndTurnAsync(CancellationToken ct) => ValueTask.CompletedTask;
 }
 

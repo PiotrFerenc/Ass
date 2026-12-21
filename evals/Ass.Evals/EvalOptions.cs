@@ -13,6 +13,12 @@ public sealed record EvalOptions
     public string? LessonsDirectory { get; init; }
     public int TimeoutMinutes { get; init; } = 15;
     public bool KeepWorkspaces { get; init; }
+    /// <summary>A previous results .jsonl to compare this run with.</summary>
+    public string? Baseline { get; init; }
+    /// <summary>Run the whole pipeline with a scripted model instead of an endpoint.</summary>
+    public bool DryRun { get; init; }
+    /// <summary>Script file for <see cref="DryRun"/> (optional; implies nothing on its own).</summary>
+    public string? Script { get; init; }
     public bool List { get; init; }
     public bool Help { get; init; }
 
@@ -42,11 +48,15 @@ public sealed record EvalOptions
                 case "--out": o = o with { OutputDirectory = Value() }; break;
                 case "--lessons-dir": o = o with { LessonsDirectory = Value() }; break;
                 case "--keep-workspaces": o = o with { KeepWorkspaces = true }; break;
+                case "--baseline": o = o with { Baseline = Value() }; break;
+                case "--dry-run": o = o with { DryRun = true }; break;
+                case "--script": o = o with { Script = Value() }; break;
                 case "--list": o = o with { List = true }; break;
                 case "-h" or "--help": o = o with { Help = true }; break;
                 default: throw new ArgumentException($"Unknown argument '{args[i]}'.");
             }
         }
+        if (o.Script is not null && !o.DryRun) throw new ArgumentException("--script is only used with --dry-run.");
         return o;
     }
 
@@ -64,7 +74,11 @@ public sealed record EvalOptions
           --out <dir>            results directory (default: evals/results)
           --lessons-dir <dir>    lessons directory (default: .ass/lessons found upwards from cwd)
           --keep-workspaces      do not delete the temp workspaces
+          --baseline <jsonl>     compare with a previous results file: per-task deltas, regressions marked (exit code unchanged)
+          --dry-run              run the whole pipeline with a scripted model: no endpoint is called, no API key needed
+          --script <json>        with --dry-run: what the scripted model answers ({ "default": [steps], "tasks": { "<name>": [steps] } })
           --list                 list tasks and exit
+        Exit code: 0 every run succeeded, 1 at least one run failed, 2 no API key, 64 bad arguments, 66 bad tasks, baseline or script.
         Requires ASS_API_KEY (or OPENAI_API_KEY) for a real run.
         """;
 }

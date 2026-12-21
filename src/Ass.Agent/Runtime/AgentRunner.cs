@@ -54,7 +54,8 @@ internal sealed class AgentRunner(
     Tools.IApprovalAutoResolver? autoResolver = null,
     Tools.IPlanModeGuard? planGuard = null,
     ILessonStore? lessons = null,
-    HistoryPruningOptions? pruning = null) : IAgentRunner
+    HistoryPruningOptions? pruning = null,
+    Tools.SubAgentUsage? subAgentUsage = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -153,7 +154,8 @@ internal sealed class AgentRunner(
     private async Task PumpAsync(AgentSessionHandle handle, string input, ChannelWriter<AgentEvent> writer, CancellationToken ct)
     {
         var cancelled = false;
-        long? inTok = null, outTok = null, lastInTok = null;
+        long? inTok = null, outTok = null, lastInTok = null, cachedTok = null;
+        var modelCalls = 0;
         IReadOnlyList<string>? usedLessons = null;
         try
         {
@@ -236,6 +238,8 @@ internal sealed class AgentRunner(
                                 inTok = (inTok ?? 0) + (u.Details.InputTokenCount ?? 0);
                                 if (u.Details.InputTokenCount is > 0) lastInTok = u.Details.InputTokenCount; // last model call = current context size
                                 outTok = (outTok ?? 0) + (u.Details.OutputTokenCount ?? 0);
+                                cachedTok = (cachedTok ?? 0) + TokenUsage.CachedInput(u.Details);   // measurement only: tells whether the endpoint caches the prompt prefix
+                                modelCalls++;
                                 break;
                         }
                     }
@@ -311,7 +315,18 @@ internal sealed class AgentRunner(
             {
                 try { await lessons.MarkUsedAsync(usedLessons, CancellationToken.None).ConfigureAwait(false); } catch { /* usage stats are best effort */ }
             }
-            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok), CancellationToken.None).ConfigureAwait(false);
+            // Sub-agent calls (explore) are not part of the main agent's response stream: add what they spent so that totals, cost and the
+            // budget see it. lastInTok is deliberately left alone: the context fill is about the main conversation only.
+            long? subTok = null;
+            if (subAgentUsage?.Take() is { Calls: > 0 } sub)
+            {
+                inTok = (inTok ?? 0) + sub.InputTokens;
+                outTok = (outTok ?? 0) + sub.OutputTokens;
+                subTok = sub.InputTokens + sub.OutputTokens;
+                cachedTok = (cachedTok ?? 0) + sub.CachedInputTokens;
+                modelCalls += sub.Calls;
+            }
+            await writer.WriteAsync(new TurnCompleted(cancelled, inTok, outTok, lastInTok, subTok, cachedTok, modelCalls), CancellationToken.None).ConfigureAwait(false);
             writer.TryComplete();
         }
     }
