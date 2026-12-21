@@ -427,7 +427,8 @@ public sealed class SymbolDescriptionTests(NavigationSample sample)
     public async Task Signature_ShowsAccessibilityModifiersTypesAndConstantValues()
     {
         Assert.Equal("public const int Documented.Max = 3", (await DetailsAsync("Lib.Documented.Max")).Signature);
-        Assert.Equal("public double Documented.Scale(double)", (await DetailsAsync("Lib.Documented.Scale")).Signature);
+        // Parameter names and default values are part of the signature: the model needs them to write a call.
+        Assert.Equal("public double Documented.Scale(double factor = 1.5)", (await DetailsAsync("Lib.Documented.Scale")).Signature);
         Assert.Equal("public abstract double ShapeBase.Area()", (await DetailsAsync("Lib.ShapeBase.Area")).Signature);
         Assert.Equal("public int Documented.Count", (await DetailsAsync("Lib.Documented.Count")).Signature);
         Assert.Equal("public static readonly string Documented.Tag", (await DetailsAsync("Lib.Documented.Tag")).Signature);
@@ -475,7 +476,7 @@ public sealed class SymbolDescriptionTests(NavigationSample sample)
             "Method public void Documented.Blank()",
             "Method public void Documented.Long()",
             "Method public void Documented.Remarked()",
-            "Method public double Documented.Scale(double)",
+            "Method public double Documented.Scale(double factor = 1.5)",
             "Method public Task Documented.WaitAsync()",
             "NamedType Documented.Nested",
         ], r.Value.Members.Select(m => $"{m.Kind} {m.Signature}"));

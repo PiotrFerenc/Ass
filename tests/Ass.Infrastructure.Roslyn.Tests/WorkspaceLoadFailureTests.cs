@@ -113,8 +113,10 @@ public sealed class WorkspaceLoadFailureTests : IDisposable
     [Fact]
     public async Task SeveralProjectsInOneDirectory_TheFirstByNameOwnsTheFile_UnlessTheOtherIsNamed()
     {
-        var a = Write("Two/A.csproj", "<Project />");
-        var b = Write("Two/B.csproj", "<Project />");
+        const string sdk = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>";
+        var a = Write("Two/A.csproj", sdk);
+        var b = Write("Two/B.csproj", sdk);
+        Write("Two/sub/Code.cs", "class C { }");
         await using (var lease = await _svc.AcquireAsync(WorkspaceScope.ProjectContaining("Two/sub/Code.cs"), default))
         {
             Assert.Equal([a], lease.Solution.Projects.Select(p => p.FilePath));
@@ -124,6 +126,19 @@ public sealed class WorkspaceLoadFailureTests : IDisposable
             Assert.Equal([a, b], lease.Solution.Projects.Select(p => p.FilePath).Order());
             Assert.Equal("B", lease.FindProject(b)!.Name);
         }
+    }
+
+    [Fact]
+    public async Task ProjectFileThatCannotBeEvaluated_IsRefusedWithTheReason_NotLoadedEmpty()
+    {
+        Write("Bad/Bad.csproj", "<Project><PropertyGroup>");
+        Write("Bad/Code.cs", "class C { int x = \"s\"; }");
+
+        var ex = await Assert.ThrowsAsync<WorkspaceLoadException>(() => _svc.AcquireAsync(WorkspaceScope.ProjectContaining("Bad/Code.cs"), default));
+
+        Assert.Equal("workspace.load_failed", ex.Error.Code);
+        Assert.Contains("Bad/Bad.csproj", ex.Error.Message);
+        Assert.Contains("Details:", ex.Error.Message);
     }
 
     private sealed class ListLogger : ILogger<RoslynWorkspaceService>

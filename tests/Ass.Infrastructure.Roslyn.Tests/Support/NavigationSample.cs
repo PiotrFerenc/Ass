@@ -78,7 +78,7 @@ public sealed class NavigationSample : IDisposable
             public int Count { get; private set; }
 
             /// <summary>Scales by <paramref name="factor"/>.</summary>
-            public double Scale(double factor) => factor * Max;
+            public double Scale(double factor = 1.5) => factor * Max;
 
             /// <remarks>No summary here.</remarks>
             public void Remarked() { Changed?.Invoke(this, EventArgs.Empty); Count += _secret; }

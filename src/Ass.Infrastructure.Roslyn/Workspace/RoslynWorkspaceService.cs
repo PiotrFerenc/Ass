@@ -741,7 +741,11 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
                 current = csproj;
                 // Already there as a reference of an earlier one; asked for before but deleted since: nothing to open.
                 var loaded = state.Workspace.CurrentSolution.Projects.Any(p => string.Equals(p.FilePath, csproj, StringComparison.Ordinal));
-                if (!loaded && File.Exists(csproj)) { await state.Workspace.OpenProjectAsync(csproj, cancellationToken: ct).ConfigureAwait(false); }
+                if (!loaded && File.Exists(csproj))
+                {
+                    await state.Workspace.OpenProjectAsync(csproj, cancellationToken: ct).ConfigureAwait(false);
+                    EnsureEvaluated(state, state.Workspace.CurrentSolution, csproj);
+                }
                 if (!state.RequestedProjects.Contains(csproj)) { state.RequestedProjects.Add(csproj); }
                 state.LoadedProjects.Add(csproj);
             }
@@ -751,6 +755,7 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
             CaptureExtras(state, sol, csprojs, state.Snapshot.CapturedUtc);
         }
         catch (OperationCanceledException) { Abandon(state); throw; }
+        catch (WorkspaceLoadException) { Abandon(state); throw; }
         catch (Exception ex)
         {
             Abandon(state);
@@ -768,6 +773,7 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
         try
         {
             var project = await state.Workspace.OpenProjectAsync(csproj, cancellationToken: ct).ConfigureAwait(false);
+            EnsureEvaluated(state, project.Solution, csproj);
             RegisterProjects(state, project.Solution);
             state.LoadedProjects.Add(csproj);
             state.RequestedProjects.Add(csproj);
@@ -784,10 +790,27 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
             return state;
         }
         catch (OperationCanceledException) { throw; }
+        catch (WorkspaceLoadException) { throw; }
         catch (Exception ex)
         {
             throw Fail("workspace.load_failed", $"Failed to open '{_root.ToRelative(csproj)}': {ex.Message} {state.FailureSummary()}");
         }
+    }
+
+    /// <summary>
+    /// MSBuildWorkspace does not throw for a project file it cannot evaluate (broken XML, a failing import): it reports a failure and
+    /// hands back a project without documents. Left like that, every tool would answer "file is not part of the workspace" for the
+    /// project's own files and the real reason would only be in the log. A project that was asked for by path is therefore refused
+    /// when it comes back empty and a load failure names it.
+    /// </summary>
+    private void EnsureEvaluated(LoadedState state, Solution solution, string csproj)
+    {
+        var project = solution.Projects.FirstOrDefault(p => string.Equals(p.FilePath, csproj, StringComparison.Ordinal));
+        if (project is null || project.DocumentIds.Count > 0) { return; }
+        var file = Path.GetFileName(csproj);
+        bool named;
+        lock (state.Failures) { named = state.Failures.Any(f => f.Contains(file, StringComparison.OrdinalIgnoreCase)); }
+        if (named) { throw Fail("workspace.load_failed", $"Failed to open '{_root.ToRelative(csproj)}': the project file could not be evaluated. {state.FailureSummary()}"); }
     }
 
     private static void RegisterProjects(LoadedState state, Solution sol)
