@@ -21,6 +21,8 @@ public sealed record RunMetrics
     public int RejectedApprovals { get; init; }
     public long InputTokens { get; init; }
     public long OutputTokens { get; init; }
+    /// <summary>Part of <see cref="InputTokens"/> the endpoint reported as read from its prompt cache (0 = not cached or not reported).</summary>
+    public long CachedInputTokens { get; init; }
     public double WallSeconds { get; init; }
     public string? Error { get; init; }
     public IReadOnlyList<CheckResult> Checks { get; init; } = [];
@@ -38,6 +40,7 @@ public sealed class MetricsCollector
     public int RejectedApprovals { get; private set; }
     public long InputTokens { get; private set; }
     public long OutputTokens { get; private set; }
+    public long CachedInputTokens { get; private set; }
     public string? Error { get; private set; }
 
     public void Observe(AgentEvent e)
@@ -51,6 +54,7 @@ public sealed class MetricsCollector
                 Turns++;
                 InputTokens += t.InputTokens ?? 0;
                 OutputTokens += t.OutputTokens ?? 0;
+                CachedInputTokens += t.CachedInputTokens ?? 0;
                 break;
             case TurnError err: Error = err.Error.Message; break;
         }
@@ -58,7 +62,7 @@ public sealed class MetricsCollector
 }
 
 public sealed record TaskSummary(string Task, int Runs, int Successes, double AvgTurns, double AvgToolCalls, double AvgFailedToolCalls,
-    double AvgRejectedApprovals, double AvgInputTokens, double AvgOutputTokens, double AvgWallSeconds)
+    double AvgRejectedApprovals, double AvgInputTokens, double AvgOutputTokens, double AvgWallSeconds, double AvgCachedInputTokens = 0)
 {
     public double SuccessRate => Runs == 0 ? 0 : (double)Successes / Runs;
 }
@@ -74,7 +78,7 @@ public static class Summary
     {
         double Avg(Func<RunMetrics, double> f) => r.Count == 0 ? 0 : r.Average(f);
         return new TaskSummary(name, r.Count, r.Count(x => x.Success), Avg(x => x.Turns), Avg(x => x.ToolCalls), Avg(x => x.FailedToolCalls),
-            Avg(x => x.RejectedApprovals), Avg(x => x.InputTokens), Avg(x => x.OutputTokens), Avg(x => x.WallSeconds));
+            Avg(x => x.RejectedApprovals), Avg(x => x.InputTokens), Avg(x => x.OutputTokens), Avg(x => x.WallSeconds), Avg(x => x.CachedInputTokens));
     }
 
     public static string RenderMarkdown(IReadOnlyList<RunMetrics> runs, string title, string? model, bool withLessons, DateTimeOffset when)
@@ -86,11 +90,11 @@ public static class Summary
         sb.AppendLine($"- model: {model ?? "(from settings)"}");
         sb.AppendLine($"- lessons: {(withLessons ? "with" : "without")}");
         sb.AppendLine($"- runs: {runs.Count}").AppendLine();
-        sb.AppendLine("| Task | Runs | Success | Avg turns | Avg tool calls | Avg failed | Avg rejected | Avg in tokens | Avg out tokens | Avg time (s) |");
-        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        sb.AppendLine("| Task | Runs | Success | Avg turns | Avg tool calls | Avg failed | Avg rejected | Avg in tokens | Avg cached in | Avg out tokens | Avg time (s) |");
+        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
         foreach (var s in Aggregate(runs).Append(Total(runs)))
-            sb.AppendLine(string.Format(f, "| {0} | {1} | {2}/{1} ({3:0}%) | {4:0.0} | {5:0.0} | {6:0.0} | {7:0.0} | {8:0} | {9:0} | {10:0.0} |",
-                s.Task, s.Runs, s.Successes, s.SuccessRate * 100, s.AvgTurns, s.AvgToolCalls, s.AvgFailedToolCalls, s.AvgRejectedApprovals, s.AvgInputTokens, s.AvgOutputTokens, s.AvgWallSeconds));
+            sb.AppendLine(string.Format(f, "| {0} | {1} | {2}/{1} ({3:0}%) | {4:0.0} | {5:0.0} | {6:0.0} | {7:0.0} | {8:0} | {11:0} | {9:0} | {10:0.0} |",
+                s.Task, s.Runs, s.Successes, s.SuccessRate * 100, s.AvgTurns, s.AvgToolCalls, s.AvgFailedToolCalls, s.AvgRejectedApprovals, s.AvgInputTokens, s.AvgOutputTokens, s.AvgWallSeconds, s.AvgCachedInputTokens));
         var failed = runs.Where(r => !r.Success).ToList();
         if (failed.Count > 0)
         {

@@ -46,7 +46,7 @@ Shipped tasks: `fix-failing-test`, `add-method-and-test` (acceptance via the `Ve
    auto-approver: every approval is granted unless a path-like argument resolves outside the workspace (then it is rejected and counted).
    Shell commands are approved as-is, so run evals in a disposable environment.
 4. Sets the task mode, runs the prompt headlessly, runs the success commands, repeats up to `maxTurns`.
-5. Records: success, turns, tool calls, failed tool calls (`ERROR` results), rejected approvals, input/output tokens, wall time, check exit codes.
+5. Records: success, turns, tool calls, failed tool calls (`ERROR` results), rejected approvals, input/output tokens, cached input tokens (as reported by the endpoint), wall time, check exit codes.
 
 `--without-lessons` renames the lessons directory (default: first `.ass/lessons` found upwards from the cwd) for the duration of the run
 and restores it afterwards (also when the run throws; a hard kill can leave a `lessons.disabled-*` sibling).

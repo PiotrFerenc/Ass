@@ -80,12 +80,15 @@ public sealed class EvalCoreTests
         c.Observe(new TurnCompleted(false, 100, 20));
         c.Observe(new TurnCompleted(false, 50, null));
         Assert.Equal((2, 1, 1, 2, 150L, 20L), (c.ToolCalls, c.FailedToolCalls, c.RejectedApprovals, c.Turns, c.InputTokens, c.OutputTokens));
+        Assert.Equal(0, c.CachedInputTokens);
+        c.Observe(new TurnCompleted(false, 400, 10, CachedInputTokens: 300, ModelCalls: 2));
+        Assert.Equal((550L, 300L), (c.InputTokens, c.CachedInputTokens));
         c.Observe(new TurnError(new Error("x", "boom")));
         Assert.Equal("boom", c.Error);
     }
 
     private static RunMetrics Run(string task, int n, bool ok, int tools, double secs) =>
-        new() { Task = task, Run = n, Success = ok, Turns = 1, ToolCalls = tools, WallSeconds = secs, InputTokens = 100, OutputTokens = 10,
+        new() { Task = task, Run = n, Success = ok, Turns = 1, ToolCalls = tools, WallSeconds = secs, InputTokens = 100, OutputTokens = 10, CachedInputTokens = n == 1 ? 80 : 0,
                 Checks = [new CheckResult("dotnet test", ok ? 0 : 1)] };
 
     [Fact]
@@ -100,6 +103,11 @@ public sealed class EvalCoreTests
 
         var md = Summary.RenderMarkdown(runs, "T", "m1", false, new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         Assert.Contains("| a | 2 | 1/2 (50%) |", md);
+        Assert.Equal(40, agg[0].AvgCachedInputTokens);
+        Assert.Contains("| Avg in tokens | Avg cached in | Avg out tokens |", md);
+        Assert.Contains("| 100 | 40 | 10 |", md);        // task a: 80 and 0 cached of 100 input
+        Assert.Contains("| 100 | 53 | 10 |", md);        // total: 160 / 3
+        Assert.All(md.Split('\n').Where(l => l.StartsWith('|')), l => Assert.Equal(12, l.Trim().Count(ch => ch == '|')));
         Assert.Contains("| TOTAL | 3 | 2/3 (67%) |", md);
         Assert.Contains("- lessons: without", md);
         Assert.Contains("a #2: `dotnet test` exit 1", md);
@@ -112,6 +120,7 @@ public sealed class EvalCoreTests
         Assert.DoesNotContain('\n', line);
         Assert.Contains("\"failedToolCalls\":0", line);
         Assert.Contains("\"task\":\"a\"", line);
+        Assert.Contains("\"cachedInputTokens\":80", line);
     }
 
     [Fact]

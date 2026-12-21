@@ -104,6 +104,40 @@ public class ExtraCommandTests
     }
 
     [Fact]
+    public void Cached_input_is_priced_separately_only_when_its_price_is_set()
+    {
+        var u = new SessionUsage();
+        u.Add(1_000_000, 500_000, cachedInput: 800_000, modelCalls: 4);
+        Assert.Equal((800_000L, 80, 4), (u.CachedInputTokens, u.CachedInputPercent, u.ModelCalls));
+        u.Configure(new AssSettings { InputPricePerMillionTokens = 3m, OutputPricePerMillionTokens = 15m });
+        Assert.Equal(10.5m, u.Cost);                       // no cached price: the formula is what it was
+        u.Configure(new AssSettings { InputPricePerMillionTokens = 3m, OutputPricePerMillionTokens = 15m, CachedInputPricePerMillionTokens = 0.3m });
+        Assert.Equal(0.2m * 3m + 0.8m * 0.3m + 7.5m, u.Cost);   // cached tokens are part of the input count: 200k full price + 800k cached price
+        u.Configure(new AssSettings { InputPricePerMillionTokens = 3m, CachedInputPricePerMillionTokens = 0.3m });
+        Assert.Null(u.Cost);                               // still needs both base prices
+
+        var odd = new SessionUsage();
+        odd.Configure(new AssSettings { InputPricePerMillionTokens = 1m, OutputPricePerMillionTokens = 1m, CachedInputPricePerMillionTokens = 0m });
+        odd.Add(100, 0, cachedInput: 500, modelCalls: 1);  // an endpoint reporting more cached than input never produces a negative cost
+        Assert.Equal((100L, 100, 0m), (odd.CachedInputTokens, odd.CachedInputPercent, odd.Cost!.Value));
+        odd.Reset();
+        Assert.Equal((0L, 0), (odd.CachedInputTokens, odd.ModelCalls));
+    }
+
+    [Fact]
+    public void No_cache_verdict_needs_a_few_model_calls()
+    {
+        var u = new SessionUsage();
+        Assert.False(u.NoCacheReported);
+        u.Add(1000, 10, cachedInput: 0, modelCalls: SessionUsage.MinCallsForCacheVerdict - 1);
+        Assert.False(u.NoCacheReported);                   // too early to tell
+        u.Add(1000, 10, cachedInput: null, modelCalls: 1);
+        Assert.True(u.NoCacheReported);
+        u.Add(1000, 10, cachedInput: 1, modelCalls: 1);
+        Assert.False(u.NoCacheReported);
+    }
+
+    [Fact]
     public void Usage_budget_block_and_resets()
     {
         var u = new SessionUsage();
@@ -146,6 +180,10 @@ public class ExtraCommandTests
         sut.Render(new TurnCompleted(false, 5, null));
         sut.Render(new TurnCompleted(false, null, null));
         Assert.Equal((105L, 20L, 2), (u.InputTokens, u.OutputTokens, u.Turns));
+        sut.Render(new TurnCompleted(false, 1000, 50, LastInputTokens: 200, SubAgentTokens: 800, CachedInputTokens: 600, ModelCalls: 5));
+        Assert.Equal((1105L, 70L, 800L, 600L, 5), (u.InputTokens, u.OutputTokens, u.SubAgentTokens, u.CachedInputTokens, u.ModelCalls));
+        Assert.Contains("1000 in (600 cached) · 50 out tokens", c.Output);
+        Assert.Contains("100 in · 20 out tokens", c.Output);
     }
 
     private sealed class Sink : ISessionStateSink
@@ -212,6 +250,44 @@ public class ExtraCommandTests
         Assert.Contains("500 out", c.Output);
         Assert.Contains("Cost: $0.00", c.Output);
         Assert.Contains("1,500 / 5,000", c.Output);
+        Assert.DoesNotContain("sub-agent", c.Output);
+        Assert.DoesNotContain("Cached input", c.Output);   // one turn without call counts: nothing to say yet
+    }
+
+    [Fact]
+    public async Task Usage_command_shows_cached_input_as_count_and_share()
+    {
+        var u = new SessionUsage();
+        u.Add(10_000, 500, cachedInput: 7_500, modelCalls: 6);
+        var (ctx, c, r) = Make(new SlashServices { Usage = u });
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.Contains("Cached input: 7,500 tokens (75% of input)", c.Output);
+        Assert.DoesNotContain("probably not active", c.Output);
+    }
+
+    [Fact]
+    public async Task Usage_command_says_so_when_the_endpoint_never_reports_cached_tokens()
+    {
+        var u = new SessionUsage();
+        u.Add(10_000, 500, cachedInput: 0, modelCalls: 2);
+        var (ctx, c, r) = Make(new SlashServices { Usage = u });
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.DoesNotContain("Cached input", c.Output);
+        u.Add(10_000, 500, cachedInput: 0, modelCalls: 2);
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.Contains("Cached input: 0 after 4 model calls.", c.Output.ReplaceLineEndings(" "));
+        Assert.Contains("prompt caching is probably not active", c.Output.ReplaceLineEndings(" "));
+    }
+
+    [Fact]
+    public async Task Usage_command_says_how_much_the_explore_sub_agent_spent()
+    {
+        var u = new SessionUsage();
+        u.Add(5000, 500, lastCallInput: 900, subAgent: 4200);
+        var (ctx, c, r) = Make(new SlashServices { Usage = u });
+        await r.TryExecuteAsync("/usage", ctx);
+        Assert.Contains("5,000 in", c.Output);
+        Assert.Contains("of which the explore sub-agent: 4,200 tokens", c.Output);
     }
 
     [Fact]

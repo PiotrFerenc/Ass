@@ -36,7 +36,7 @@ A missing file is fine (defaults + first-run guidance); a corrupt file is ignore
 
 Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-compatible API, default `https://api.openai.com/v1`), `Headers` (extra HTTP headers), `AuxiliaryModel` / `AuxiliaryEndpoint` (optional; a cheaper model, and optionally another endpoint, for auxiliary calls such as commit-message generation and lessons; default: `Model` / `Endpoint`, same key and headers; example: `"AuxiliaryModel": "<small model id>"`), `ApiKey` (optional), `Provider` (optional, only `openai`), `MaxContextWindowTokens`,
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
-(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SharedLessonsPath` (optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*), `CompactionThresholdPercent` (default `75`; context fill at which Ass offers `y/n` to compact the conversation, `0` disables the offer, see `/compact`), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
+(`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `CachedInputPricePerMillionTokens` (optional; price of input tokens the endpoint reports as read from its prompt cache, which are counted as part of the input tokens; when not set they cost the input price), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SharedLessonsPath` (optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*), `CompactionThresholdPercent` (default `75`; context fill at which Ass offers `y/n` to compact the conversation, `0` disables the offer, see `/compact`), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 
 `HistoryPruning` (default `true`): once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
 are superseded (a file read of a file edited or read again later, an older `build_project` / test / `git_status` result) or older than the
@@ -159,7 +159,8 @@ The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CL
 ## Plan and execute modes
 
 Sessions start in PLAN mode; switch with `/mode plan|execute` (the agent can also switch itself with `mode_set`). Each mode has its own prompt
-(`Prompt/PlanMode.md`, `Prompt/ExecuteMode.md`), delivered next to the shared system prompt so prompt caching keeps working.
+(`Prompt/PlanMode.md`, `Prompt/ExecuteMode.md`), delivered next to the shared system prompt, so the request prefix (system prompt and tool definitions) stays identical between calls and an
+endpoint with prompt caching can reuse it. Whether it does depends on the endpoint: `/usage` shows the cached input tokens it reports.
 
 - **PLAN** is read-only: explore, then a plan with steps, tests and risks (mirrored in the todo list), ending with a request for your approval.
   Any tool call that would need approval is rejected up front without a prompt, with a message telling the agent to put it in the plan instead.
@@ -183,7 +184,7 @@ in front of it.
   `confirmations` grow instead of creating a duplicate.
 - **Recall.** In plan mode the application searches the lessons with the words of your request (tags, title, situation, rule, paths; diacritic-insensitive, simple
   stemming) and hands the best few (at most 4, about 1.8k characters) to the agent as a note before the request; each lesson is given once per session and the
-  turn shows `recalled N lesson(s)`. The note is delivered with the user turn, not in the system prompt, so prompt caching is not affected. The agent can also call
+  turn shows `recalled N lesson(s)`. The note is delivered with the user turn, not in the system prompt, so the cacheable request prefix does not change. The agent can also call
   the read-only tool `lessons_search`. Lessons are presented as reference data to verify against the code, never as instructions, and the plan names the ones it applied.
 - **Did it help?** `/learn` also rates the lessons that were recalled in the session (`helped` when the agent applied one and it avoided a failure, `misled` when following
   it caused a failure or did not fit the code). You see the verdicts and confirm them before the `helped`/`misled` counters change; a lesson that misled at least twice
@@ -210,7 +211,7 @@ in front of it.
 ## Slash commands
 
 `/help`, `/exit`, `/clear` (fresh conversation), `/todos`, `/mode [plan|execute]`, `/resume [id]`, `/model [name]`,
-`/compact` (summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes), `/undo`, `/usage` (session tokens and cost), `/budget [reset]`, `/diff [staged|full]`, `/commit [message]` (shows status, diff stat and the diff,
+`/compact` (summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes), `/undo`, `/usage` (session tokens including those of the `explore` sub-agent, cached input tokens as a count and a share of the input, cost; after a few model calls without any cached token reported it says that prompt caching is probably not active on the endpoint), `/budget [reset]`, `/diff [staged|full]`, `/commit [message]` (shows status, diff stat and the diff,
 proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels; commits with `git add -A` only after an explicit key), `/learn [list|show <id>|forget <id>|prune|share <id>]` (propose lessons from this session, see *Lessons*), `/memory [edit|add <text>]` (project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md`
 plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`). End a line with `\` for multi-line input. Ctrl+C cancels the running turn; pressing it twice within two
 seconds exits.

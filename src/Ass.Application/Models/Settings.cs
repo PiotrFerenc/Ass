@@ -22,6 +22,7 @@ public sealed record AssSettings
     public int ShellMaxOutputBytes { get; init; } = 64 * 1024;
     public decimal? InputPricePerMillionTokens { get; init; }  // optional; cost on the status bar and /usage is shown only when both prices are set
     public decimal? OutputPricePerMillionTokens { get; init; }
+    public decimal? CachedInputPricePerMillionTokens { get; init; } // optional; price of input tokens read from the endpoint's prompt cache; unset = they cost the input price
     public long? SessionTokenBudget { get; init; }             // optional; when the session total exceeds it the user is asked whether to continue
     public int CompactionThresholdPercent { get; init; } = 75; // context fill (last input tokens / MaxContextWindowTokens) at which compaction is offered; 0 disables the offer (/compact still works)
     public bool HistoryPruning { get; init; } = true;         // replace superseded/old tool results of earlier turns by one-line markers once the history is large; false keeps every result

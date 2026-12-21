@@ -13,6 +13,10 @@ public sealed class SessionUsage
     private long _in;
     private long _out;
     private int _turns;
+    private long _subAgent;
+    private long _cached;
+    private int _calls;
+    private decimal? _cachedPrice;
     private long _budgetBaseline;
     private bool _blocked;
     private decimal? _inPrice;
@@ -27,7 +31,24 @@ public sealed class SessionUsage
     public long OutputTokens { get { lock (_lock) return _out; } }
     public long TotalTokens { get { lock (_lock) return _in + _out; } }
     public int Turns { get { lock (_lock) return _turns; } }
+    /// <summary>Tokens (input + output) spent by sub-agents (explore); already included in the totals.</summary>
+    public long SubAgentTokens { get { lock (_lock) return _subAgent; } }
     public long? Budget { get { lock (_lock) return _budget; } }
+
+    /// <summary>Input tokens the endpoint reported as read from its prompt cache; a part of <see cref="InputTokens"/>, not an addition to it.</summary>
+    public long CachedInputTokens { get { lock (_lock) return Math.Min(_cached, _in); } }
+    /// <summary>Model calls that reported usage (main agent and sub-agents).</summary>
+    public int ModelCalls { get { lock (_lock) return _calls; } }
+    /// <summary>Share of the input tokens that came from the prompt cache, 0-100.</summary>
+    public int CachedInputPercent { get { lock (_lock) return _in <= 0 ? 0 : (int)Math.Round(Math.Min(_cached, _in) * 100.0 / _in); } }
+
+    /// <summary>From this many model calls on, a cached count of zero is worth telling the user about (the first call of a session can never hit a cache).</summary>
+    public const int MinCallsForCacheVerdict = 3;
+    /// <summary>
+    /// True when the session made several model calls and the endpoint never reported a cached input token: every call resends the same
+    /// system prompt and tool definitions, so with working prompt caching the count could not stay at zero.
+    /// </summary>
+    public bool NoCacheReported { get { lock (_lock) return _calls >= MinCallsForCacheVerdict && _cached == 0 && _in > 0; } }
 
     /// <summary>True after the user declined to continue past the budget; turns are refused until <see cref="ResetBudget"/> or <see cref="Reset"/>.</summary>
     public bool Blocked { get { lock (_lock) return _blocked; } }
@@ -45,18 +66,34 @@ public sealed class SessionUsage
             lock (_lock)
             {
                 if (_inPrice is not { } pi || _outPrice is not { } po) return null;
-                return _in * pi / 1_000_000m + _out * po / 1_000_000m;
+                // Assumption (OpenAI-style usage): cached tokens are INCLUDED in the input count (prompt_tokens contains
+                // prompt_tokens_details.cached_tokens), so the cached part is taken out of the input before it is priced separately.
+                // An endpoint that reports cached tokens on top of the input count would be undercharged here by cached x input price.
+                // Without a cached price nothing changes: every input token costs the input price.
+                if (_cachedPrice is not { } pc) return _in * pi / 1_000_000m + _out * po / 1_000_000m;
+                var cached = Math.Min(_cached, _in);
+                return (_in - cached) * pi / 1_000_000m + cached * pc / 1_000_000m + _out * po / 1_000_000m;
             }
         }
     }
 
-    public void Add(long? input, long? output, long? lastCallInput = null)
+    /// <summary>
+    /// Adds one turn. <paramref name="input"/> and <paramref name="output"/> are the whole turn including sub-agents (of which
+    /// <paramref name="subAgent"/>); <paramref name="lastCallInput"/> is the main agent's last call and alone drives the context fill.
+    /// <paramref name="cachedInput"/> is the part of <paramref name="input"/> read from the prompt cache, <paramref name="modelCalls"/> the calls that reported usage.
+    /// </summary>
+    public void Add(long? input, long? output, long? lastCallInput = null, long? subAgent = null, long? cachedInput = null, int modelCalls = 0)
     {
         lock (_lock)
         {
-            if ((lastCallInput ?? input) is > 0) _lastIn = (lastCallInput ?? input)!.Value;
+            // Without a last-call figure the turn total stands in for it, but never the part spent by sub-agents: their conversations are not this context.
+            var context = lastCallInput ?? (subAgent is > 0 ? null : input);
+            if (context is > 0) _lastIn = context.Value;
             _in += Math.Max(0, input ?? 0);
             _out += Math.Max(0, output ?? 0);
+            _subAgent += Math.Max(0, subAgent ?? 0);
+            _cached += Math.Max(0, cachedInput ?? 0);
+            _calls += Math.Max(0, modelCalls);
             _turns++;
         }
     }
@@ -64,7 +101,7 @@ public sealed class SessionUsage
     /// <summary>New session (/clear, /resume, model change): totals, budget window and the block are cleared.</summary>
     public void Reset()
     {
-        lock (_lock) { _in = _out = 0; _lastIn = 0; _contextWarned = false; _turns = 0; _budgetBaseline = 0; _blocked = false; }
+        lock (_lock) { _in = _out = 0; _subAgent = 0; _cached = 0; _calls = 0; _lastIn = 0; _contextWarned = false; _turns = 0; _budgetBaseline = 0; _blocked = false; }
     }
 
     /// <summary>Starts a fresh budget window from the current total and lifts the block (/budget reset, or the user chose to continue).</summary>
@@ -102,6 +139,7 @@ public sealed class SessionUsage
         {
             _inPrice = settings.InputPricePerMillionTokens;
             _outPrice = settings.OutputPricePerMillionTokens;
+            _cachedPrice = settings.CachedInputPricePerMillionTokens;
             _contextWindow = settings.MaxContextWindowTokens;
             _compactionPercent = Math.Clamp(settings.CompactionThresholdPercent, 0, 100);
             _budget = settings.SessionTokenBudget is > 0 ? settings.SessionTokenBudget : null;

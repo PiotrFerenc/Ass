@@ -88,7 +88,7 @@ public sealed class AgentEvalRunner(EvalOptions options)
             Task = task.Name, Run = run, Mode = task.Mode, WithLessons = options.WithLessons, Model = options.Model,
             Success = error is null && metrics.Error is null && checks.Count > 0 && checks.All(c => c.ExitCode == 0),
             Turns = metrics.Turns, ToolCalls = metrics.ToolCalls, FailedToolCalls = metrics.FailedToolCalls, RejectedApprovals = metrics.RejectedApprovals,
-            InputTokens = metrics.InputTokens, OutputTokens = metrics.OutputTokens, WallSeconds = Math.Round(sw.Elapsed.TotalSeconds, 1),
+            InputTokens = metrics.InputTokens, OutputTokens = metrics.OutputTokens, CachedInputTokens = metrics.CachedInputTokens, WallSeconds = Math.Round(sw.Elapsed.TotalSeconds, 1),
             Error = error ?? metrics.Error, Checks = checks,
         };
     }
