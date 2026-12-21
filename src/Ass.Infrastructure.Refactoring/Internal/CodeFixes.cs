@@ -28,12 +28,8 @@ internal static class CodeFixes
         var assemblies = analyzers.Select(a => a.GetType().Assembly).Distinct().ToList();
         foreach (var asm in assemblies)
         {
-            foreach (var type in SafeTypes(asm))
+            foreach (var provider in Providers.GetValue(asm, Discover))
             {
-                if (type.IsAbstract || !typeof(CodeFixProvider).IsAssignableFrom(type) || type.GetConstructor(Type.EmptyTypes) is null) continue;
-                if (type.GetCustomAttribute<System.Composition.ExportAttribute>() is null && type.GetCustomAttribute<ExportCodeFixProviderAttribute>() is null) continue;
-                CodeFixProvider provider;
-                try { provider = (CodeFixProvider)Activator.CreateInstance(type)!; } catch { continue; }
                 if (!provider.FixableDiagnosticIds.Contains(diagnosticId)) continue;
 
                 var actions = new List<CodeAction>();
@@ -82,6 +78,27 @@ internal static class CodeFixes
             // a misbehaving analyzer: the full pass below decides
         }
         return Pick(await compilation.WithAnalyzers(analyzers).GetAllDiagnosticsAsync(ct));
+    }
+
+    /// <summary>
+    /// The exported code fix providers of an analyzer assembly, in type order. Finding them means reflecting over every
+    /// type of the assembly, and the answer cannot change while the assembly is loaded, so it is kept per assembly
+    /// (weakly, so a collectible analyzer load context can still unload). Providers are stateless by contract (hosts
+    /// share one instance), so the instances are reused as well. The table is thread-safe; two racing callers may both
+    /// discover, one result is kept.
+    /// </summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Assembly, CodeFixProvider[]> Providers = new();
+
+    private static CodeFixProvider[] Discover(Assembly asm)
+    {
+        var providers = new List<CodeFixProvider>();
+        foreach (var type in SafeTypes(asm))
+        {
+            if (type.IsAbstract || !typeof(CodeFixProvider).IsAssignableFrom(type) || type.GetConstructor(Type.EmptyTypes) is null) continue;
+            if (type.GetCustomAttribute<System.Composition.ExportAttribute>() is null && type.GetCustomAttribute<ExportCodeFixProviderAttribute>() is null) continue;
+            try { providers.Add((CodeFixProvider)Activator.CreateInstance(type)!); } catch { /* a provider that cannot be created is skipped */ }
+        }
+        return [.. providers];
     }
 
     private static IEnumerable<Type> SafeTypes(Assembly asm)

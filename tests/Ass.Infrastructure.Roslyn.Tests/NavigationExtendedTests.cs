@@ -85,11 +85,62 @@ public sealed class NavigationExtendedTests : IDisposable
         var r = await _nav.GetCallHierarchyAsync(Q("Lib.Fan.Target"), 2, true, default);
         Console.WriteLine($"[perf] CallHierarchy 200 callers, depth 2: {sw.ElapsedMilliseconds} ms");
         Assert.True(r.IsSuccess, r.Error?.ToString());
-        Assert.Equal(150, r.Value.Entries.Count);
-        Assert.All(r.Value.Entries, e => Assert.Equal((1, "caller"), (e.Depth, e.Direction))); // no second level, no callees
-        Assert.Equal(200, r.Value.Total);              // everything found by the searches that did run
-        Assert.True(r.Value.Total > r.Value.Entries.Count); // so the output says it is truncated
+        var listed = r.Value.Entries.Where(e => e.Depth > 0).ToList();
+        Assert.Equal(150, listed.Count);
+        Assert.All(listed, e => Assert.Equal((1, "caller"), (e.Depth, e.Direction))); // no second level; Target calls nothing
+        var marker = Assert.Single(r.Value.Entries, e => e.Depth == 0);                // and the callers say they are incomplete
+        Assert.Equal("caller", marker.Direction);
+        Assert.Contains("showing 150 of at least 200", marker.Symbol);
+        Assert.Null(marker.Location);
+        Assert.Equal(50, r.Value.Total - r.Value.Entries.Count); // found by the searches that did run, but not listed
     }
+
+    [Fact]
+    public async Task CallHierarchy_CallersCannotCrowdOutCallees_EachDirectionSaysWhenItWasCut()
+    {
+        // Busy: 200 callers and 100 callees, so both directions overflow and each gets half of the 150 entries.
+        // Quiet: 200 callers but only 3 callees, so the callers may use what the callees leave unused.
+        var sb = new System.Text.StringBuilder("namespace Lib;\npublic static class Hub\n{\n");
+        sb.Append("    public static void Busy() { ").AppendJoin(' ', Enumerable.Range(0, 100).Select(i => $"E{i:000}();")).Append(" }\n");
+        sb.Append("    public static void Quiet() { E000(); E001(); E002(); }\n");
+        for (var i = 0; i < 100; i++) { sb.Append($"    public static void E{i:000}() {{ }}\n"); }
+        for (var i = 0; i < 200; i++) { sb.Append($"    public static void B{i:000}() => Busy();\n    public static void Q{i:000}() => Quiet();\n"); }
+        sb.Append("}\n");
+        File.WriteAllText(_sln.Path_("Lib/Hub.cs"), sb.ToString());
+
+        var busy = await _nav.GetCallHierarchyAsync(Q("Lib.Hub.Busy"), 1, true, default);
+        Assert.True(busy.IsSuccess, busy.Error?.ToString());
+        Assert.Equal(75, busy.Value.Entries.Count(e => e is { Depth: 1, Direction: "caller" }));
+        Assert.Equal(75, busy.Value.Entries.Count(e => e is { Depth: 1, Direction: "callee" }));
+        var markers = busy.Value.Entries.Where(e => e.Depth == 0).ToList();
+        Assert.Contains(markers, m => m.Direction == "caller" && m.Symbol.Contains("showing 75 of 200"));
+        Assert.Contains(markers, m => m.Direction == "callee" && m.Symbol.Contains("showing 75 of 100"));
+        Assert.Equal(2, markers.Count);
+        Assert.Equal(150, busy.Value.Total - busy.Value.Entries.Count); // 125 callers + 25 callees left out
+
+        var quiet = await _nav.GetCallHierarchyAsync(Q("Lib.Hub.Quiet"), 1, true, default);
+        Assert.True(quiet.IsSuccess, quiet.Error?.ToString());
+        Assert.Equal(147, quiet.Value.Entries.Count(e => e is { Depth: 1, Direction: "caller" }));
+        Assert.Equal(3, quiet.Value.Entries.Count(e => e is { Depth: 1, Direction: "callee" }));
+        var only = Assert.Single(quiet.Value.Entries, e => e.Depth == 0);
+        Assert.Equal("caller", only.Direction);
+        Assert.Contains("showing 147 of 200", only.Symbol);
+
+        // Without callees the callers keep the whole limit, as before.
+        var callersOnly = await _nav.GetCallHierarchyAsync(Q("Lib.Hub.Busy"), 1, false, default);
+        Assert.Equal(150, callersOnly.Value.Entries.Count(e => e.Depth == 1));
+        Assert.DoesNotContain(callersOnly.Value.Entries, e => e.Direction == "callee");
+    }
+
+    [Theory]
+    [InlineData(150, false, 0, 150)]
+    [InlineData(150, true, 0, 150)]
+    [InlineData(150, true, 3, 147)]
+    [InlineData(150, true, 75, 75)]
+    [InlineData(150, true, 150, 75)]
+    [InlineData(151, true, 151, 76)]
+    public void CallerShare_IsHalfPlusWhatTheCalleesLeaveUnused(int limit, bool includeCallees, int calleeCount, int expected) =>
+        Assert.Equal(expected, RoslynCodeNavigation.CallerShare(limit, includeCallees, calleeCount));
 
     [Fact]
     public async Task QualifiedName_OfSourceSymbol_CompilesOnlyTheDeclaringProject()
