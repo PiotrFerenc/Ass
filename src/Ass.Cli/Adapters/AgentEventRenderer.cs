@@ -113,7 +113,7 @@ public sealed class AgentEventRenderer(
                 RenderCompleted(status, cleanSlot);
                 if (invalidator.OnToolCompleted(c.CallId, c.ToolName))
                 {
-                    Dim("  workspace will be reloaded on next use");
+                    Dim("  workspace is being rechecked against the disk");
                     _group = null;
                 }
                 break;
