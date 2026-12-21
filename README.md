@@ -38,6 +38,13 @@ Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-co
 `MaxOutputTokens`, `MaximumIterationsPerRequest`, `AllowedCommands` / `DeniedCommands` (shell allow/deny lists), `ShellTimeout`
 (`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SharedLessonsPath` (optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*), `CompactionThresholdPercent` (default `75`; context fill at which Ass offers `y/n` to compact the conversation, `0` disables the offer, see `/compact`), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 
+`HistoryPruning` (default `true`): once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
+are superseded (a file read of a file edited or read again later, an older `build_project` / test / `git_status` result) or older than the
+last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
+`false` keeps every result (use `/compact` instead). Tool groups that cannot work in the workspace are not offered to the model: the
+`ef_*` tools need a project that references an EntityFrameworkCore package, `knowledge_*` needs `KnowledgeBasePath`, `openspec_*` needs
+the `openspec/` directory; the choice is made when the session starts.
+
 Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
 (`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
 atomic (temp file + move in the same directory), serialised, and keep every other key; comments and formatting are not preserved.

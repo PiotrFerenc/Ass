@@ -25,16 +25,25 @@ internal sealed class AgentRunnerFactory(
     Tools.IApprovalAutoResolver? autoResolver = null,
     Tools.IPlanModeGuard? planGuard = null,
     ILessonStore? lessons = null,
-    Tools.ExploreClientHolder? exploreClient = null) : IAgentRunnerFactory
+    Tools.ExploreClientHolder? exploreClient = null,
+    Tools.IToolFeatureDetector? toolFeatures = null) : IAgentRunnerFactory
 {
     public async Task<Result<AgentRuntime>> CreateAsync(CancellationToken ct)
     {
         var s = await settings.LoadAsync(ct).ConfigureAwait(false);
         var client = clients.Create(s);
         if (client.IsFailure) return Result<AgentRuntime>.Fail(client.Error!);
-        if (exploreClient is not null) exploreClient.Client = client.Value; // explore sub-agent runs on the same model
-        var bundle = await harness.CreateAsync(client.Value, s, tools, ct).ConfigureAwait(false);
-        var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard, lessons: lessons);
+        // Tool groups that cannot work here (EF without EF Core, knowledge base without a path, OpenSpec without openspec/) are left out:
+        // their definitions would be sent with every request. Without a detector every registered tool is used.
+        var selected = toolFeatures is null ? tools.ToList() : toolFeatures.Detect(s).Select(tools);
+        if (exploreClient is not null)
+        {
+            exploreClient.Client = client.Value; // explore sub-agent runs on the same model
+            exploreClient.Tools = selected;      // and sees the same tool set
+        }
+        var bundle = await harness.CreateAsync(client.Value, s, selected, ct).ConfigureAwait(false);
+        var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard, lessons: lessons,
+            pruning: s.HistoryPruning ? HistoryPruningOptions.Default : HistoryPruningOptions.Disabled);
         return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus));
     }
 }

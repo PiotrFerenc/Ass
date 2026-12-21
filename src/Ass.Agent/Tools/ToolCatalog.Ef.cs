@@ -6,13 +6,13 @@ namespace Ass.Agent.Tools;
 
 internal sealed partial class ToolCatalog
 {
-    private const string EfProj = "Project containing the DbContext/migrations (.csproj or directory, relative to the workspace root). Default: the current directory's project.";
-    private const string EfStartup = "Startup project (.csproj or directory) used to configure the DbContext. Default: same as project.";
-    private const string EfCtx = "DbContext class name, only needed when there are several.";
+    private const string EfProj = "Project with the DbContext/migrations (.csproj or directory). Default: the current directory's project.";
+    private const string EfStartup = "Startup project (.csproj or directory). Default: same as project.";
+    private const string EfCtx = "DbContext class name, when there are several.";
 
     private IEnumerable<AIFunction> EfTools() =>
     [
-        Fn(ToolNames.EfListMigrations, "Lists EF Core migrations ('dotnet ef migrations list', read-only, no approval) with applied/pending state when the database is reachable (otherwise only the migrations in code). Reports when the dotnet-ef tool is not installed, with an install hint (never installed automatically).", EfListMigrations),
+        Fn(ToolNames.EfListMigrations, "Lists EF Core migrations ('dotnet ef migrations list', read-only, no approval) with applied/pending state when the database is reachable (otherwise only the migrations in code).", EfListMigrations),
         Fn(ToolNames.EfScriptMigrations, "Generates the idempotent SQL script of EF Core migrations ('dotnet ef migrations script [from] [to] --idempotent', read-only, no approval) and returns the SQL (bounded) so it can be reviewed BEFORE ef_database_update. from/to are migration names or 0 (empty database).", EfScriptMigrations),
         Fn(ToolNames.EfDatabaseInfo, "Shows which database an EF Core DbContext targets (provider, database name, data source; credentials redacted) via 'dotnet ef dbcontext info'. Read-only, no approval. Use it before ef_database_update.", EfDatabaseInfo),
         Fn(ToolNames.EfAddMigration, "Creates a new EF Core migration ('dotnet ef migrations add <name>'): writes migration and snapshot files into the workspace and returns the generated files. Requires user approval. name must be a C# identifier (letters, digits, '_').", EfAddMigration),

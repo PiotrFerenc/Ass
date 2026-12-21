@@ -8,7 +8,7 @@ internal sealed partial class ToolCatalog
 {
     private IEnumerable<AIFunction> ExploreTools() =>
     [
-        Fn(ToolNames.Explore, "Delegates a broad read-only investigation to a separate short-lived agent (fresh context, only read/search/navigation tools) and returns a concise answer (<= ~1500 chars) with file:line references, so your own context stays small. Use it for questions spanning many files ('where is X handled?', 'how does feature Y work?'); read files yourself when you need exact text. Never changes anything.", Explore),
+        Fn(ToolNames.Explore, "Delegates a broad read-only investigation to a separate short-lived agent (fresh context, only read/search/navigation tools) and returns a concise answer (about 1500 chars) with file:line references, so your own context stays small. Use it for questions spanning many files ('where is X handled?', 'how does feature Y work?'); read files yourself when you need exact text.", Explore),
     ];
 
     private async Task<string> Explore([Description("The question to investigate. Be specific about what you want to know.")] string question,

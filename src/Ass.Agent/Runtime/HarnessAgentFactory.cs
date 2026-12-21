@@ -32,15 +32,17 @@ internal sealed class HarnessAgentFactory(
         var toolList = tools.ToList();
         var memoryText = await projectMemory.LoadAsync(ct).ConfigureAwait(false);
         var skillsResult = await skills.BuildAsync(paths.UserSkillsDirectory, workspace.RootPath, ct).ConfigureAwait(false);
-        var options = BuildOptions(settings, workspace.RootPath, memoryText, toolList, skillsResult.Source, features.EnableCompaction);
+        // The prompt sections follow the tool set: a feature whose tools were left out (see ToolFeatures) is not described either.
+        var options = BuildOptions(settings, workspace.RootPath, memoryText, toolList, skillsResult.Source, features.EnableCompaction, Tools.ToolFeatures.FromTools(toolList));
         var agent = chatClient.AsHarnessAgent(options, loggerFactory, services);
         return new HarnessAgentBundle(agent, ComputeConfigHash(settings, toolList), skillsResult.ProjectStatus);
     }
 
     /// <summary>Pure mapping settings -> options (tested directly).</summary>
-    internal static HarnessAgentOptions BuildOptions(AssSettings settings, string root, string? memoryText, IReadOnlyList<AITool> tools, AgentSkillsSource? skillsSource, bool enableCompaction = false)
+    internal static HarnessAgentOptions BuildOptions(AssSettings settings, string root, string? memoryText, IReadOnlyList<AITool> tools, AgentSkillsSource? skillsSource, bool enableCompaction = false, Tools.ToolFeatures? toolFeatures = null)
     {
-        var prompt = SystemPromptBuilder.Build(root, memoryText);
+        var present = toolFeatures ?? Tools.ToolFeatures.All;
+        var prompt = SystemPromptBuilder.Build(root, memoryText, features: present);
         // File memory lives under <root>/.ass/memory: stays inside the workspace (SEC-1), is shared by all sessions of the
         // project (durable conventions/decisions) and is easy to git-ignore. The default (cwd/agent-file-memory/<ts>) would
         // write outside our control and create a new folder per run.
@@ -62,8 +64,8 @@ internal sealed class HarnessAgentFactory(
                 // One prompt per mode, delivered by the mode provider so the system prompt (and its cache) stays identical in both modes.
                 Modes =
                 [
-                    new AgentModeProviderOptions.AgentMode("plan", SystemPromptBuilder.PlanMode),
-                    new AgentModeProviderOptions.AgentMode("execute", SystemPromptBuilder.ExecuteMode),
+                    new AgentModeProviderOptions.AgentMode("plan", SystemPromptBuilder.PlanModeFor(present)),
+                    new AgentModeProviderOptions.AgentMode("execute", SystemPromptBuilder.ExecuteModeFor(present)),
                 ],
                 DefaultMode = "plan",
             },

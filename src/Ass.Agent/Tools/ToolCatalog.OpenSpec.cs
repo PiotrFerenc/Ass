@@ -13,7 +13,7 @@ internal sealed partial class ToolCatalog
     private IEnumerable<AIFunction> OpenSpecTools() =>
     [
         Fn(ToolNames.OpenSpecList, "Lists the OpenSpec specs (capabilities with their requirement count) and the active changes (task progress, proposal present, capabilities touched) of the workspace's openspec/ directory. Read-only. Call it first when working spec-driven.", OpenSpecList),
-        Fn(ToolNames.OpenSpecValidate, "Validates an active OpenSpec change (or all active changes when change_id is omitted): proposal.md exists, every spec delta has ADDED/MODIFIED/REMOVED/RENAMED requirements, each added or modified requirement uses SHALL/MUST and has at least one '#### Scenario:', and the deltas apply cleanly to the current specs (dry run, nothing is written). Returns the issues with file paths. Read-only.", OpenSpecValidate),
+        Fn(ToolNames.OpenSpecValidate, "Validates an active OpenSpec change (or all active changes when change_id is omitted): proposal and spec-delta structure, SHALL/MUST wording, at least one scenario per requirement, and that the deltas apply cleanly to the current specs (dry run, nothing is written). Returns the issues with file paths. Read-only.", OpenSpecValidate),
         Fn(ToolNames.OpenSpecArchive, "Archives a finished OpenSpec change: validates it, merges its spec deltas into openspec/specs/<capability>/spec.md and moves the change to openspec/changes/archive/<date>-<id>. Nothing is changed if validation fails. Refuses while tasks.md has open tasks unless allow_open_tasks is true. Requires user approval.", OpenSpecArchive),
     ];
 

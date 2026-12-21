@@ -2,6 +2,7 @@ using System.Text.Json;
 using Ass.Agent.Runtime;
 using Ass.Application.Abstractions;
 using Ass.Application.Common;
+using Ass.Application.Features.Build;
 using Ass.Application.Features.Files;
 using Ass.Application.Features.Git;
 using Ass.Application.Models;
@@ -109,14 +110,16 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
 
     private async Task<string> GitSummaryAsync(string? message, CancellationToken ct)
     {
+        // Three independent read-only git queries: run them together instead of one after another.
+        var statusTask = mediator.Send(new GetGitStatusQuery(), ct).AsTask();
+        var stagedTask = mediator.Send(new GetGitDiffQuery(null, true), ct).AsTask();
+        var workingTask = mediator.Send(new GetGitDiffQuery(null, false), ct).AsTask();
+        await Task.WhenAll(statusTask, stagedTask, workingTask).ConfigureAwait(false);
         var parts = new List<string> { $"Commit message: {message}" };
-        var status = await mediator.Send(new GetGitStatusQuery(), ct).ConfigureAwait(false);
+        var status = await statusTask.ConfigureAwait(false);
         if (status.IsSuccess) parts.Add(ToolOutput.Lines(status.Value.Entries.Select(e => $"{e.Status} {e.Path}"), "No changed files."));
-        foreach (var staged in new[] { true, false })
-        {
-            var diff = await mediator.Send(new GetGitDiffQuery(null, staged), ct).ConfigureAwait(false);
+        foreach (var diff in new[] { await stagedTask.ConfigureAwait(false), await workingTask.ConfigureAwait(false) })
             if (diff.IsSuccess && !string.IsNullOrWhiteSpace(diff.Value)) parts.Add(ToolOutput.Bound(diff.Value, 10_000));
-        }
         return string.Join("\n\n", parts);
     }
 }
@@ -192,10 +195,10 @@ internal sealed class PlanModeGuard(IWorkspaceRoot root) : IPlanModeGuard
     }
 }
 
-/// <summary>Resets turn state at turn start: ITurnContext.BeginTurn (checkpoint flag) and the refactoring preview cache.</summary>
-internal sealed class BuiltInTurnHook(ITurnContext turn, PreviewCache cache) : IAgentTurnHooks
+/// <summary>Resets turn state at turn start: ITurnContext.BeginTurn (checkpoint flag), the refactoring preview cache and the format previews.</summary>
+internal sealed class BuiltInTurnHook(ITurnContext turn, PreviewCache cache, FormatPreviewStore? formatPreviews = null) : IAgentTurnHooks
 {
-    public ValueTask BeginTurnAsync(CancellationToken ct) { turn.BeginTurn(); cache.Clear(); return ValueTask.CompletedTask; }
+    public ValueTask BeginTurnAsync(CancellationToken ct) { turn.BeginTurn(); cache.Clear(); formatPreviews?.Clear(); return ValueTask.CompletedTask; }
     public ValueTask EndTurnAsync(CancellationToken ct) => ValueTask.CompletedTask;
 }
 
