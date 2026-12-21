@@ -765,6 +765,16 @@ public class MemoryAndTrustTests
     }
 
     [Fact]
+    public async Task Settings_bind_worktrees_directory()
+    {
+        using var e = new TestEnv();
+        Assert.Null((await e.Settings().LoadAsync(default)).WorktreesDirectory);
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"WorktreesDirectory\": \"~/trees\" } }");
+        // Kept as written: the git infrastructure expands '~' and decides whether the value is usable.
+        Assert.Equal("~/trees", (await e.Settings().LoadAsync(default)).WorktreesDirectory);
+    }
+
+    [Fact]
     public async Task Trust_invalidated_by_content_change_and_stored_in_appsettings()
     {
         using var e = new TestEnv();

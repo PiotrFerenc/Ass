@@ -52,6 +52,22 @@ internal sealed class FakeGit : IGitService
     public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> p, bool s, CancellationToken ct) { DiffPathsCalls.Add(p); return R("diff"); }
     public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => R("abc123");
     public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail));
+    public List<string> WorktreeCalls { get; } = [];
+    public Task<Result<GitWorktreeList>> ListWorktreesAsync(CancellationToken ct)
+    {
+        WorktreeCalls.Add("list");
+        return R(new GitWorktreeList([new GitWorktree("/repo", "main", "abc", true, false, false, null), new GitWorktree("/repo.worktrees/feat", "feat", "abc", false, false, false, "feat")], "/repo.worktrees"));
+    }
+    public Task<Result<GitWorktreeAdded>> AddWorktreeAsync(string name, string? branch, string? baseRef, CancellationToken ct)
+    {
+        WorktreeCalls.Add($"add {name} branch={branch ?? "-"} base={baseRef ?? "-"}");
+        return R(new GitWorktreeAdded(name, "/repo.worktrees/" + name, branch ?? name, branch is null, branch is null ? baseRef ?? "HEAD" : null, "/repo.worktrees/" + name));
+    }
+    public Task<Result<GitWorktreeRemoved>> RemoveWorktreeAsync(string name, bool discardChanges, CancellationToken ct)
+    {
+        WorktreeCalls.Add($"remove {name} discard={discardChanges}");
+        return R(new GitWorktreeRemoved(name, "/repo.worktrees/" + name, name));
+    }
 }
 
 internal sealed class FakeCheckpoints : ICheckpointService

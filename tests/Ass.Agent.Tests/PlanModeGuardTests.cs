@@ -45,6 +45,8 @@ public class PlanModeGuardTests
     [InlineData("apply_project_edit", "")]
     [InlineData("git_commit", "")]
     [InlineData("git_create_branch", "")]
+    [InlineData("git_worktree_add", "")]
+    [InlineData("git_worktree_remove", "")]
     [InlineData("nuget_add", "")]
     [InlineData("openspec_archive", "")]
     [InlineData("run_shell", "")]

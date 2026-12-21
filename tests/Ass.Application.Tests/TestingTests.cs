@@ -205,6 +205,9 @@ public class TestingHandlerTests
         { DiffCalls++; return Task.FromResult(Result<string>.Ok(string.Join('\n', p.Select(x => "diff --git " + x)) + "\n")); }
         public Task<Result<string>> CommitAsync(string m, IReadOnlyList<string>? p, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GitWorktreeList>> ListWorktreesAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GitWorktreeAdded>> AddWorktreeAsync(string name, string? branch, string? baseRef, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GitWorktreeRemoved>> RemoveWorktreeAsync(string name, bool discardChanges, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private static IMediator Create(Shell shell, Fs fs, Git git, Func<string, CommandDecision>? decide = null)

@@ -43,7 +43,7 @@ public static class HistoryPruner
     /// <summary>State queries whose older answer is worthless once the same query was asked again.</summary>
     private static readonly HashSet<string> SnapshotTools = new(StringComparer.Ordinal)
     {
-        ToolNames.BuildProject, ToolNames.RunTests, ToolNames.RunAffectedTests, ToolNames.GetDiagnostics, ToolNames.GitStatus, ToolNames.GitDiff,
+        ToolNames.BuildProject, ToolNames.RunTests, ToolNames.RunAffectedTests, ToolNames.GetDiagnostics, ToolNames.GitStatus, ToolNames.GitDiff, ToolNames.GitWorktreeList,
     };
 
     private sealed record ResultRef(FunctionResultContent Content, int Message, int Order, FunctionCallContent? Call, string Text);
