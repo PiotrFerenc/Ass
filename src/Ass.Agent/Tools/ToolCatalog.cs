@@ -45,7 +45,7 @@ public static partial class ToolNames
     /// <summary>All tool names. Tool groups live in their own partial files (ToolNames.*.cs) to keep additions merge-friendly.</summary>
     public static IReadOnlyList<string> All => _all ??=
     [
-        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..ExploreAll, ..RepoMapAll, ..WorktreeAll,
+        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..ExploreAll, ..RepoMapAll, ..WorktreeAll, ..CoverageAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
@@ -156,6 +156,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(ExploreTools());
         tools.AddRange(RepoMapTools());
         tools.AddRange(WorktreeTools());
+        tools.AddRange(CoverageTools());
         return tools.Select(Wrap).ToList();
     }
 

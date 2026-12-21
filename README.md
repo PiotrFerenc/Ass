@@ -72,15 +72,18 @@ Keys of the `Ass` section (the file may contain comments and trailing commas):
 `HistoryPruning`: once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
 are superseded (a file read of a file that was read again with the same arguments or changed later by `edit_file`, `write_file` or an
 `apply_*` tool, i.e. an applied refactoring, syntax edit, project edit or format; an older `build_project`, `run_tests`,
-`run_affected_tests`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
+`run_affected_tests`, `coverage_run`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
 last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
 Results shorter than 500 characters are left alone. The turn shows `trimmed N old tool result(s) from the history` when it happens.
 `false` keeps every result (use `/compact` instead).
 
 Tool groups that cannot work in the workspace are not offered to the model: the `ef_*` tools need a project, `.props` or `.targets`
 file that mentions an EntityFrameworkCore package (or `dotnet-ef` in `.config/dotnet-tools.json`), `knowledge_*` needs
-`KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory. The choice is made when the agent is built at start-up, so a newly
-added `openspec/` directory or EF reference is picked up after a restart.
+`KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory, `coverage_*` needs a project, `.props` or `.targets` file that names
+a coverage collector (`coverlet.collector`, `Microsoft.CodeCoverage` or `Microsoft.Testing.Extensions.CodeCoverage`). The choice is made
+when the agent is built at start-up, so a newly added `openspec/` directory, EF reference or collector reference is picked up after a
+restart. The tool set and the system prompt are part of a session's configuration hash: a session saved before such a change (or
+before an upgrade that adds tools) cannot be resumed.
 
 Runtime writes go into that same `appsettings.json`: the `/model` choice, the remembered "do not offer `git init`" decision
 (`Ass:GitInitDeclinedRoots`, canonical root paths, per directory) and the skill trust store `Ass:TrustedSkillSets`. Writes are
@@ -126,8 +129,8 @@ On first run without a valid configuration Ass prints the resolved paths and the
 
 Other locations: logs `<user data dir>/logs` (daily files, 14 kept) and input history `<user data dir>/history.txt`, where the user
 data directory is `$XDG_DATA_HOME/ass` or `~/.local/share/ass` on Linux, `~/Library/Application Support/ass` on macOS and
-`%LOCALAPPDATA%\ass` on Windows. Under `<solution dir>/.ass/`: `sessions/`, `memory/` (file memory) and `state/` (per-machine
-counters), which Ass keeps out of git through `.git/info/exclude`, and `MEMORY.md`, `rules/`, `plans/`, `lessons/` and `skills/`,
+`%LOCALAPPDATA%\ass` on Windows. Under `<solution dir>/.ass/`: `sessions/`, `memory/` (file memory), `state/` (per-machine
+counters) and `coverage/` (the last coverage measurement, see *Test coverage*), which Ass keeps out of git through `.git/info/exclude`, and `MEMORY.md`, `rules/`, `plans/`, `lessons/` and `skills/`,
 which can be committed. Skills are read from `~/.ass/skills` (user) and `<solution dir>/.ass/skills` (project, asks for trust once
 per content hash); see *Skills*.
 
@@ -196,6 +199,46 @@ exact current name. Useful prompts: "show the openspec status" (`openspec_list`)
 changes without behavior impact need no proposal. Specs change only through archiving, never by hand while a change is in progress.
 
 The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CLI: there is no `openspec init`/`update`, and archiving covers the delta format above only.
+
+## Test coverage
+
+When a test project references a coverage collector, the agent gets three tools to measure and inspect coverage, so it can say how
+much code is covered, which places are not, and whether the change it just made is tested. None of them needs approval: like
+`run_tests` they run the repository's own tests and change no source file.
+
+- `coverage_run` (`project`, `filter` as for `run_tests`) runs `dotnet test` with the collector switched on, merges the Cobertura
+  reports of all test projects (per line the highest hit count, per branch line the best "taken of total") and stores the result as one
+  file, `.ass/coverage/coverage.json`; the collector's raw output is deleted. The answer starts with the test outcome, in the words
+  of `run_tests` (coverage of a failing run is reported, but never as if the tests had passed), then totals, a per-project table and
+  the files with the most uncovered lines. Coverage makes tests slower; the timeout is `ShellTimeout`, as for `run_tests`. A run that
+  produced no report (build failed, timeout, collector missing) leaves the previous result as it was. A run with `project` or `filter`
+  replaces the whole result and every later answer says that it is partial.
+- `coverage_report` reads the stored result and runs nothing. `mode` `summary` (default) repeats the tables, optionally for a
+  `path` (source file, directory or project file); `file` lists the uncovered line ranges of one file (`13-14, 20-23`) and the lines
+  whose branches were only partly taken (`12: 1/2`); `gaps` lists the methods, properties and constructors that are not or only
+  partly covered, with qualified name and line span, ordered by uncovered lines (at most 30 members from the 60 files with the most
+  uncovered lines; the answer says what was left out).
+- `coverage_diff` reports the coverage of changed lines only: per changed C# file "covered/coverable" and the uncovered ranges, and
+  the total "N of M changed coverable lines covered". `base` is `head` (default: uncommitted changes, staged or not, untracked
+  files included), `checkpoint` (since the newest checkpoint, i.e. what the last turn that changed files did) or a branch or commit.
+  Lines without a sequence point (comments, declarations) count neither way. Nothing is staged or committed for this: the working
+  tree is compared as a snapshot, the way checkpoints are taken.
+
+What is measured: source files inside the workspace that are neither generated (`obj/`, `bin/`, `*.g.cs`, `*.g.i.cs`,
+`*.Designer.cs`, the rule of the repository map) nor part of a test project. Files outside the workspace (shared code, SDK sources)
+are dropped.
+
+Stale results: every stored file carries a fingerprint of its source (length, modification time, SHA-256). Every answer states the
+age of the measurement and how its test run ended, and a file whose content is no longer the measured one is flagged
+"changed since measured; run coverage_run again" instead of being listed with line numbers that no longer fit; `coverage_diff`
+leaves such files out of its total and says plainly when the whole measurement predates the change. The fingerprint follows the
+content, so a checkout or a formatter that rewrote a file without changing it does not invalidate anything.
+
+Collectors: `coverlet.collector` (`--collect:"XPlat Code Coverage"`) is the primary one. With only Microsoft's VSTest collector
+referenced (package `Microsoft.CodeCoverage`) the run uses `--collect:"Code Coverage;Format=Cobertura"`, whose output the same
+reader understands. The Microsoft.Testing.Platform extension (`Microsoft.Testing.Extensions.CodeCoverage`) is recognised but not
+driven: `coverage_run` answers with an error that says to reference `coverlet.collector`. The stored result survives turns,
+sessions and `/clear`; it is per machine, never committed and never part of a checkpoint.
 
 ## Git worktrees
 

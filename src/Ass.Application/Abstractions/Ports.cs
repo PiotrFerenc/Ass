@@ -110,7 +110,7 @@ public interface ICheckpointService
     /// <summary>
     /// What changed from the commit <paramref name="baseRef"/> ("HEAD", a branch, a commit id) to the working tree as it is now, as a
     /// unified diff without context lines: staged and unstaged changes of tracked files, untracked files as new files, ignored files
-    /// left out, renames detected, paths relative to the workspace. <paramref name="pathPattern"/> (a git pathspec such as "*.cs")
+    /// left out, renames detected, paths relative to the workspace. <paramref name="pathPattern"/> ("*" and a file-name ending, such as "*.cs")
     /// limits the files. Nothing in the repository the user sees changes. The default says the operation is not available.
     /// </summary>
     Task<Result<string>> DiffWorkingTreeAsync(string baseRef, string? pathPattern, CancellationToken ct) =>

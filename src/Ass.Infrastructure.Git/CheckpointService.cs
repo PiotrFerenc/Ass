@@ -220,11 +220,36 @@ internal sealed partial class CheckpointService(GitCli git, GitGate gate, GitOpt
             return Result<string>.Fail("git.invalid_pathspec", $"Unsupported path pattern: {pathPattern}");
         var current = await SnapshotTreeAsync(ct);
         if (current.IsFailure) return Result<string>.Fail(current.Error!);
-        var args = new List<string> { "-c", "core.quotePath=false", "diff-tree", "-r", "-p", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", baseTree, current.Value };
-        if (pathPattern is not null) { args.Add("--"); args.Add(pathPattern); }
+
+        // GitCli runs every command with --literal-pathspecs (a path named by the model is never a pattern), so git cannot be asked
+        // for "*.cs". The changed files are listed first and the matching ones are passed literally; for a rename both names go in,
+        // otherwise git could not pair them and the whole file would count as new.
+        var paths = new List<string>();
+        if (pathPattern is not null)
+        {
+            var suffix = pathPattern[1..];
+            var names = await git.RunAsync(ct, "diff-tree", "-r", "-M", "--name-status", "-z", "--relative", baseTree, current.Value);
+            if (!names.Ok) return Result<string>.Fail("git.diff_failed", names.Error);
+            var tok = names.Stdout.Split('\0');
+            for (var i = 0; i + 1 < tok.Length;)
+            {
+                var status = tok[i++];
+                var first = tok[i++];
+                var second = status.Length > 0 && status[0] is 'R' or 'C' && i < tok.Length ? tok[i++] : null;
+                if (!(second ?? first).EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+                paths.Add(first);
+                if (second is not null) paths.Add(second);
+            }
+            if (paths.Count == 0) return string.Empty;
+            if (paths.Count > MaxDiffPaths) paths.Clear();   // too many for a command line: diff everything, the reader filters
+        }
+        var args = new List<string> { "diff-tree", "-r", "-p", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", baseTree, current.Value };
+        if (paths.Count > 0) { args.Add("--"); args.AddRange(paths); }
         var diff = await git.RunAsync(args, ct);
         return diff.Ok ? diff.Stdout : Result<string>.Fail("git.diff_failed", diff.Error);
     }
+
+    private const int MaxDiffPaths = 1_000;
 
     private async Task<Result> WriteFilesAsync(string snapTree, List<string> paths, List<string> failures, CancellationToken ct)
     {
@@ -316,7 +341,7 @@ internal sealed partial class CheckpointService(GitCli git, GitGate gate, GitOpt
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]*$")]
     private static partial Regex IdPattern();
 
-    // A file-name glob such as "*.cs": nothing that could be an option or pathspec magic.
-    [GeneratedRegex(@"^[A-Za-z0-9*][A-Za-z0-9*._/-]*$")]
+    // "*" and a file-name ending, such as "*.cs": the only pattern understood (matched here, not by git).
+    [GeneratedRegex(@"^\*[A-Za-z0-9._-]+$")]
     private static partial Regex PathPattern();
 }

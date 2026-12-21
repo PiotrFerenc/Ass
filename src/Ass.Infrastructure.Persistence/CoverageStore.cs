@@ -130,10 +130,10 @@ internal sealed class CoverageStore(IWorkspaceRoot root) : ICoverageStore
     private FileInfo? Source(string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath)) return null;
-        var resolved = root.Resolve(relativePath);   // symlinks and '..' resolved: must stay inside the workspace
-        if (resolved.IsFailure) return null;
         try
         {
+            var resolved = root.Resolve(relativePath);   // symlinks and '..' resolved: must stay inside the workspace
+            if (resolved.IsFailure) return null;
             var info = new FileInfo(resolved.Value);
             return info.Exists ? info : null;
         }
