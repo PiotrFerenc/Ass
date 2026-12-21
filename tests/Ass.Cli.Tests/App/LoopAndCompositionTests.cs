@@ -142,6 +142,30 @@ public class LoopAndCompositionTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(null, 30)]      // key absent: the default
+    [InlineData(5, 5)]
+    [InlineData(0, 0)]          // disabled
+    [InlineData(-10, 0)]        // negative is "disabled" too
+    [InlineData(int.MaxValue, CliServiceCollectionExtensions.MaxWorkspaceIdleUnloadMinutes)] // more than a timer can wait
+    public async Task Workspace_idle_unload_setting_reaches_the_roslyn_workspace_options(int? configured, int expectedMinutes)
+    {
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"));
+            if (configured is { } minutes)
+                await sp.GetRequiredService<ISettingsProvider>().SaveSettingAsync("WorkspaceIdleUnloadMinutes", minutes, default);
+            var options = sp.GetRequiredService<Ass.Infrastructure.Roslyn.Workspace.RoslynWorkspaceOptions>();
+            Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), options.IdleUnloadAfter);
+            Assert.Equal(new Ass.Infrastructure.Roslyn.Workspace.RoslynWorkspaceOptions().SlowRevalidation, options.SlowRevalidation);
+            // One instance for the process, and the workspace service is built from it (arming a timer with it must not throw).
+            Assert.Same(options, sp.GetRequiredService<Ass.Infrastructure.Roslyn.Workspace.RoslynWorkspaceOptions>());
+            Assert.NotNull(sp.GetRequiredService<Ass.Infrastructure.Roslyn.Workspace.IWorkspaceService>());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task Session_host_runs_a_turn_end_to_end_with_a_fake_chat_client()
     {

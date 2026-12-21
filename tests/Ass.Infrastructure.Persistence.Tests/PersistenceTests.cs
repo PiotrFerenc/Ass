@@ -751,6 +751,20 @@ public class MemoryAndTrustTests
     }
 
     [Fact]
+    public async Task Settings_bind_workspace_idle_unload_minutes()
+    {
+        using var e = new TestEnv();
+        Assert.Equal(30, (await e.Settings().LoadAsync(default)).WorkspaceIdleUnloadMinutes);
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"WorkspaceIdleUnloadMinutes\": 5 } }");
+        Assert.Equal(5, (await e.Settings().LoadAsync(default)).WorkspaceIdleUnloadMinutes);
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"WorkspaceIdleUnloadMinutes\": 0 } }");
+        Assert.Equal(0, (await e.Settings().LoadAsync(default)).WorkspaceIdleUnloadMinutes);
+        // Without the key the default is back.
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\" } }");
+        Assert.Equal(30, (await e.Settings().LoadAsync(default)).WorkspaceIdleUnloadMinutes);
+    }
+
+    [Fact]
     public async Task Trust_invalidated_by_content_change_and_stored_in_appsettings()
     {
         using var e = new TestEnv();
