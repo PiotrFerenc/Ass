@@ -11,6 +11,7 @@ internal static partial class ToolOutput
     public const int MaxListLines = 500;
     private const string TruncatedSymbolKind = "truncated";   // mirrors Ass.Infrastructure.Roslyn.TruncationMarker.Kind
     private const string TruncatedDiagnosticId = "ASS-TRUNCATED";
+    private const string SingleTargetDiagnosticId = "ASS-SINGLE-TARGET";   // mirrors RoslynDiagnosticsService.SingleTargetNoteId
 
     public static string Error(Error error) => $"ERROR [{error.Code}]: {error.Message}";
 
@@ -192,6 +193,7 @@ internal static partial class ToolOutput
     public static string Diagnostics(IReadOnlyList<DiagnosticInfo> items) => Lines(items.Select(d =>
         d.Id == TruncatedDiagnosticId
             ? $"Note: results truncated. {d.Message}"
+            : d.Id == SingleTargetDiagnosticId ? $"Note: {d.Message}"
             : $"{d.Severity} {d.Id} {Location(d.Location)}: {d.Message}"), "No diagnostics.");
 
     public static string Preview(RefactoringPreview p)

@@ -35,7 +35,8 @@ public sealed class SessionHost(
     SessionUsage? usage = null,
     SessionJournal? journal = null,
     IConversationSummarizer? summarizer = null,
-    ISessionSummaryStore? summaries = null) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
+    ISessionSummaryStore? summaries = null,
+    Action? forgetPreviews = null) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
 {
     private IAgentRunner? _runner;
     private AgentSessionHandle? _session;
@@ -71,6 +72,7 @@ public sealed class SessionHost(
         _session = await Runner.NewSessionAsync(ct).ConfigureAwait(false);
         usage?.Reset();
         journal?.Reset();
+        forgetPreviews?.Invoke(); // previews outlive a turn, not the conversation that made them
         _todos = [];
         _hasTurns = false;
         _pendingMode = null;
@@ -204,6 +206,7 @@ public sealed class SessionHost(
                 _session = opened.Handle;
                 usage?.Reset();
                 journal?.Reset();   // what happened in the restored session is unknown
+                forgetPreviews?.Invoke();
                 _todos = [];
                 _hasTurns = true;
                 _pendingMode = null;
