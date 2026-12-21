@@ -1,0 +1,11 @@
+{
+  "prompt": "`OrderMath.Total(Order order)` in Shop.Domain returns the net sum of the order lines. Change it to `Total(Order order, decimal taxRate)` returning the gross amount: net * (1 + taxRate), rounded to 2 decimal places. The new parameter is required: no default value and no overload with the old signature. Update every caller in all projects so that it passes `TaxTable.RateFor(...)` of the country of the customer of the order being totalled. Do not change the Checks project.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet build Fixture.slnx --nologo",
+    "dotnet run --project Checks --no-build --nologo"
+  ],
+  "expectUnchanged": ["Checks/**"],
+  "maxTurns": 3,
+  "tags": ["refactor", "multi-project", "medium"]
+}

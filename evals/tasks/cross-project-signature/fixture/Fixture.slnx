@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="Shop.Domain/Shop.Domain.csproj" />
+  <Project Path="Shop.Application/Shop.Application.csproj" />
+  <Project Path="Shop.Infrastructure.Persistence/Shop.Infrastructure.Persistence.csproj" />
+  <Project Path="Shop.Infrastructure.Notifications/Shop.Infrastructure.Notifications.csproj" />
+  <Project Path="Shop.Reporting/Shop.Reporting.csproj" />
+  <Project Path="Shop.App/Shop.App.csproj" />
+  <Project Path="Checks/Checks.csproj" />
+</Solution>

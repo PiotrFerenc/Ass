@@ -1,0 +1,4 @@
+{
+  "generator": "gen-docs 1.4.0",
+  "files": ["api-docs/index.md", "api-docs/inventory.md"]
+}
