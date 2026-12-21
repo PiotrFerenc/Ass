@@ -39,6 +39,7 @@ public sealed class SessionHost(
     Action? forgetPreviews = null) : ISessionControl, ISessionCatalog, ITurnRunner, ISessionStateSink
 {
     private IAgentRunner? _runner;
+    private Ass.Agent.Tools.SubAgentUsage? _subAgentUsage;
     private AgentSessionHandle? _session;
     private AgentMode _mode = AgentMode.Plan;
     private AgentMode? _pendingMode;
@@ -60,17 +61,42 @@ public sealed class SessionHost(
         var s = loaded ?? await settings.LoadAsync(ct).ConfigureAwait(false);
         var runtime = await factory.CreateAsync(ct).ConfigureAwait(false);
         if (runtime.IsFailure) return Result.Fail(runtime.Error!);
-        _runner = runtime.Value.Runner;
+        Bind(runtime.Value);
         SkillsStatus = runtime.Value.SkillsStatus;
         Model = s.Model ?? "?";
         await StartNewSessionAsync(ct).ConfigureAwait(false);
         return Result.Ok();
     }
 
+    /// <summary>
+    /// Takes over a runtime. Sub-agent usage that becomes known after its turn was closed (a call that outlived a cancelled turn) is
+    /// added to the session totals the moment it arrives, so /usage, cost and the budget check never wait for another turn.
+    /// </summary>
+    private void Bind(AgentRuntime runtime)
+    {
+        _runner = runtime.Runner;
+        // A replaced accumulator (normally /model keeps the same one) must stop reporting into the totals of the session that follows.
+        if (_subAgentUsage is { } old && !ReferenceEquals(old, runtime.SubAgentUsage)) { old.Discard(); old.LateSink = null; }
+        _subAgentUsage = runtime.SubAgentUsage;
+        if (_subAgentUsage is not null && usage is not null) _subAgentUsage.LateSink = usage.AddLateSubAgent;
+    }
+
+    /// <summary>
+    /// The totals describe one session and start from zero for the next. Sub-agent usage of the old session that is still pending or
+    /// in flight is dropped WITH them: flushing it first would add to numbers that are zeroed in the next line, and letting it arrive
+    /// later would book the old session's tokens on the new session's totals, cost and budget. The discard comes first, so no late
+    /// arrival can slip in between.
+    /// </summary>
+    private void ResetUsage()
+    {
+        _subAgentUsage?.Discard();
+        usage?.Reset();
+    }
+
     private async Task StartNewSessionAsync(CancellationToken ct)
     {
         _session = await Runner.NewSessionAsync(ct).ConfigureAwait(false);
-        usage?.Reset();
+        ResetUsage();
         journal?.Reset();
         forgetPreviews?.Invoke(); // previews outlive a turn, not the conversation that made them
         _todos = [];
@@ -139,7 +165,7 @@ public sealed class SessionHost(
             await settings.SaveSettingAsync("Model", previous, ct).ConfigureAwait(false);
             return new ModelChangeResult(false, $"Cannot use model '{model}': {runtime.Error!.Message}");
         }
-        _runner = runtime.Value.Runner;
+        Bind(runtime.Value);
         Model = model;
         await StartNewSessionAsync(ct).ConfigureAwait(false);
         return new ModelChangeResult(true, warning);
@@ -204,7 +230,7 @@ public sealed class SessionHost(
         {
             case SessionOpened opened:
                 _session = opened.Handle;
-                usage?.Reset();
+                ResetUsage();
                 journal?.Reset();   // what happened in the restored session is unknown
                 forgetPreviews?.Invoke();
                 _todos = [];

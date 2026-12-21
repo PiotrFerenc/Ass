@@ -4,7 +4,7 @@ using Ass.Application.Models;
 namespace Ass.Cli.Adapters;
 
 /// <summary>
-/// Cumulative token usage of the running session (fed from TurnCompleted), optional cost from the configured prices and the
+/// Cumulative token usage of the running session (fed from TurnCompleted, plus late sub-agent usage), optional cost from the configured prices and the
 /// optional session token budget. Thread-safe: events may be rendered from a background pump.
 /// </summary>
 public sealed class SessionUsage
@@ -95,6 +95,24 @@ public sealed class SessionUsage
             _cached += Math.Max(0, cachedInput ?? 0);
             _calls += Math.Max(0, modelCalls);
             _turns++;
+        }
+    }
+
+    /// <summary>
+    /// Adds sub-agent usage that became known after its turn was already reported (the turn was cancelled while a sub-agent model call
+    /// was in flight). It was spent in this session, so totals, cost and budget count it, but it is no turn of its own and says nothing
+    /// about the context fill.
+    /// </summary>
+    public void AddLateSubAgent(long input, long output, long cachedInput, int modelCalls)
+    {
+        lock (_lock)
+        {
+            input = Math.Max(0, input); output = Math.Max(0, output);
+            _in += input;
+            _out += output;
+            _subAgent += input + output;
+            _cached += Math.Max(0, cachedInput);
+            _calls += Math.Max(0, modelCalls);
         }
     }
 
