@@ -83,6 +83,177 @@ public class ExploreToolTests
         Assert.Equal((700L, 50L, 0L, 2), holder.Usage.Take());
     }
 
+    /// <summary>
+    /// First answers with a tool call, then hangs until cancelled; the closing call (tools switched off) announces itself and waits for
+    /// the test to hand out its response, so the test decides what happens while that call is in flight.
+    /// </summary>
+    private sealed class GatedClosingCall(TaskCompletionSource closingStarted, TaskCompletionSource<ChatResponse> closing) : IChatClient
+    {
+        private int _requests;
+        public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
+        {
+            if (options?.ToolMode is NoneChatToolMode) { closingStarted.SetResult(); return await closing.Task; }
+            if (Interlocked.Increment(ref _requests) > 1) await Task.Delay(Timeout.Infinite, ct);
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g1", "grep", new Dictionary<string, object?> { ["pattern"] = "x" })]))
+                { Usage = new UsageDetails { InputTokenCount = 300, OutputTokenCount = 20 } };
+        }
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    private static readonly ChatResponse ClosingAnswer = new(new ChatMessage(ChatRole.Assistant, "Found so far: src/A.cs:3"))
+        { Usage = new UsageDetails { InputTokenCount = 400, OutputTokenCount = 30, TotalTokenCount = 430 } };
+
+    [Fact]
+    public async Task The_closing_call_after_a_timeout_is_recorded_before_the_tool_returns_so_it_belongs_to_the_turn_that_asked()
+    {
+        using var host = new ToolHost();
+        var closingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = new ExploreClientHolder { Client = new GatedClosingCall(closingStarted, closing) };
+        var agent = new ExploreSubAgent(host.Services, holder, "p") { Timeout = TimeSpan.FromMilliseconds(100) };
+
+        var run = agent.RunAsync("where is x?", null, CancellationToken.None);
+        await closingStarted.Task;
+
+        // While the closing call is in flight the tool call has not returned: the main agent is still waiting for it, so the runner
+        // cannot reach the end of the turn. That is what closes the window in the normal path.
+        Assert.False(run.IsCompleted);
+        closing.SetResult(ClosingAnswer);
+        Assert.Contains("[explore used 430 tokens]", await run);
+
+        Assert.Equal((700L, 50L, 0L, 2), holder.Usage.Take());   // already recorded when the tool result exists
+        Assert.Equal((0L, 0L, 0L, 0), holder.Usage.TakeLate());
+    }
+
+    [Fact]
+    public async Task A_closing_call_that_outlives_its_turn_reports_late_and_not_with_the_next_turn()
+    {
+        using var host = new ToolHost();
+        var closingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = new ExploreClientHolder { Client = new GatedClosingCall(closingStarted, closing) };
+        var agent = new ExploreSubAgent(host.Services, holder, "p") { Timeout = TimeSpan.FromMilliseconds(100) };
+
+        var run = agent.RunAsync("where is x?", null, CancellationToken.None);
+        await closingStarted.Task;
+        Assert.Equal((300L, 20L, 0L, 1), holder.Usage.Take());   // the turn is closed under the call (what the runner does when a turn is abandoned)
+        closing.SetResult(ClosingAnswer);
+        await run;
+
+        Assert.Equal((0L, 0L, 0L, 0), holder.Usage.Take());      // the next turn starts clean
+        Assert.Equal((400L, 30L, 0L, 1), holder.Usage.TakeLate());
+        Assert.Equal((0L, 0L, 0L, 0), holder.Usage.TakeLate());
+    }
+
+    /// <summary>Does not react to cancellation: the response comes whenever the test hands it out (a request the endpoint had already answered).</summary>
+    private sealed class DeafClient(TaskCompletionSource started, TaskCompletionSource<ChatResponse> response) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
+        {
+            started.TrySetResult();
+            return response.Task;
+        }
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task A_model_call_in_flight_when_the_turn_is_cancelled_reports_late_when_it_completes_after_the_turn_was_closed()
+    {
+        using var host = new ToolHost();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = new ExploreClientHolder { Client = new DeafClient(started, response) };
+        var late = new List<(long In, long Out, long Cached, int Calls)>();
+        holder.Usage.LateSink = (i, o, c, n) => late.Add((i, o, c, n));
+        var agent = new ExploreSubAgent(host.Services, holder, "p");
+        using var cts = new CancellationTokenSource();
+
+        var run = agent.RunAsync("where is x?", null, cts.Token);
+        await started.Task;
+        cts.Cancel();                                            // Ctrl+C
+        Assert.Equal((0L, 0L, 0L, 0), holder.Usage.Take());      // the runner closes the cancelled turn: nothing known yet
+        response.SetResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "answer")) { Usage = new UsageDetails { InputTokenCount = 500, OutputTokenCount = 40, CachedInputTokenCount = 200 } });
+        try { await run; } catch (OperationCanceledException) { /* either outcome is fine: the answer is of no use any more */ }
+
+        Assert.Equal([(500L, 40L, 200L, 1)], late);
+        Assert.Equal((0L, 0L, 0L, 0), holder.Usage.Take());
+    }
+
+    [Fact]
+    public void Usage_of_a_discarded_session_is_dropped_whether_it_is_pending_or_still_in_flight()
+    {
+        var usage = new SubAgentUsage();
+        var one = new UsageDetails { InputTokenCount = 7, OutputTokenCount = 3 };
+        var abandoned = usage.Begin();
+        usage.Take();
+        abandoned.Add(one);                                      // late, nobody listening: waits
+        var inFlight = usage.Begin();
+        inFlight.Add(one);                                       // open turn of the old session
+
+        usage.Discard();
+        var delivered = 0;
+        usage.LateSink = (_, _, _, _) => delivered++;
+        abandoned.Add(one);
+        inFlight.Add(one);
+
+        Assert.Equal(0, delivered);
+        Assert.Equal((0L, 0L, 0L, 0), usage.Take());
+        Assert.Equal((0L, 0L, 0L, 0), usage.TakeLate());
+
+        usage.Begin().Add(one);                                  // the new session counts normally
+        Assert.Equal((7L, 3L, 0L, 1), usage.Take());
+    }
+
+    [Fact]
+    public void Late_usage_that_waited_for_a_sink_is_delivered_once_when_one_is_attached()
+    {
+        var usage = new SubAgentUsage();
+        var run = usage.Begin();
+        usage.Take();
+        run.Add(new UsageDetails { InputTokenCount = 7, OutputTokenCount = 3, CachedInputTokenCount = 2 });
+        run.Add(new UsageDetails { InputTokenCount = 1, OutputTokenCount = 1 });
+        var got = new List<(long, long, long, int)>();
+
+        usage.LateSink = (i, o, c, n) => got.Add((i, o, c, n));
+
+        Assert.Equal([(8L, 4L, 2L, 2)], got);
+        Assert.Equal((0L, 0L, 0L, 0), usage.TakeLate());
+    }
+
+    [Fact]
+    public async Task Concurrent_adds_while_turns_are_being_closed_are_counted_exactly_once()
+    {
+        const int writers = 8, perWriter = 20_000;
+        var usage = new SubAgentUsage();
+        long lateIn = 0, lateOut = 0, lateCalls = 0;
+        usage.LateSink = (i, o, _, n) => { lateIn += i; lateOut += o; lateCalls += n; };   // called under the accumulator's lock
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adding = Task.WhenAll(Enumerable.Range(0, writers).Select(_ => Task.Run(async () =>
+        {
+            await go.Task;
+            for (var i = 0; i < perWriter; i++)
+            {
+                var run = usage.Begin();                         // a turn may be closed between these two lines: then the add is late
+                run.Add(new UsageDetails { InputTokenCount = 3, OutputTokenCount = 1 });
+            }
+        })));
+
+        long turnIn = 0, turnOut = 0, turnCalls = 0;
+        void Close() { var t = usage.Take(); turnIn += t.InputTokens; turnOut += t.OutputTokens; turnCalls += t.Calls; }
+        go.SetResult();
+        while (!adding.IsCompleted) Close();
+        await adding;
+        Close();
+
+        const long total = writers * perWriter;
+        Assert.Equal((3 * total, total, total), (turnIn + Volatile.Read(ref lateIn), turnOut + Volatile.Read(ref lateOut), turnCalls + Volatile.Read(ref lateCalls)));
+        Assert.Equal((0L, 0L, 0L, 0), usage.TakeLate());
+    }
+
     [Fact]
     public void Long_answers_are_truncated()
     {

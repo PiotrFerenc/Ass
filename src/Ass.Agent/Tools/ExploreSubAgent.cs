@@ -17,39 +17,133 @@ public sealed class ExploreClientHolder
     public SubAgentUsage Usage { get; } = new();
 }
 
+/// <summary>Receives sub-agent usage that became known only after the turn it belongs to was closed (see <see cref="SubAgentUsage"/>).</summary>
+public delegate void LateSubAgentUsageHandler(long inputTokens, long outputTokens, long cachedInputTokens, int calls);
+
 /// <summary>
 /// Token usage of sub-agent model calls that the main agent's response stream never sees. Sub-agents add to it, the runner takes the
 /// total when a turn ends and reports it with the turn's own usage, so session totals, cost and the token budget include it.
-/// Thread-safe: tools may run concurrently. Usage added after a turn was closed (a cancelled call finishing late) is reported with the next turn.
+/// <para>
+/// Every sub-agent run is stamped with the turn it started in (<see cref="Begin"/>): <see cref="Take"/> closes that turn, and usage
+/// that arrives for a closed turn (a model call that was still in flight when the turn was cancelled or abandoned) is "late". Late usage
+/// never shows up in a later turn's figures: it goes straight to <see cref="LateSink"/> (the host adds it to the session totals at once),
+/// or waits for <see cref="TakeLate"/> when no sink is attached. <see cref="Discard"/> ends the session: what is pending, and whatever
+/// still arrives for runs started before it, is dropped, because the totals it would have been added to are gone.
+/// </para>
+/// Thread-safe: tools may run concurrently, and a call may complete on another thread while the runner closes the turn. Each usage
+/// lands, under one lock, in exactly one place: the open turn, the late channel, or nowhere (discarded session).
 /// </summary>
 public sealed class SubAgentUsage
 {
     private readonly object _lock = new();
     private long _in, _out, _cached;
     private int _calls;
+    private long _lateIn, _lateOut, _lateCached;
+    private int _lateCalls;
+    /// <summary>The open turn; runs stamped with a lower number belong to a turn that was already reported.</summary>
+    private long _generation;
+    /// <summary>Runs stamped below this belong to a session that was discarded.</summary>
+    private long _floor;
+    private LateSubAgentUsageHandler? _lateSink;
 
-    /// <summary>Adds the usage of one model call; a response without usage data is ignored.</summary>
-    public void Add(UsageDetails? usage)
+    /// <summary>
+    /// Where late usage is delivered the moment it is known. Called while the accumulator's lock is held, so that after
+    /// <see cref="Discard"/> returns no delivery for the old session can still be under way; the handler must therefore be quick, must
+    /// not throw and must not call back into sub-agent code. Late usage buffered before a sink was attached is delivered on attaching.
+    /// </summary>
+    public LateSubAgentUsageHandler? LateSink
     {
-        if (usage is null) return;
-        lock (_lock)
+        get { lock (_lock) return _lateSink; }
+        set
         {
-            _in += Math.Max(0, usage.InputTokenCount ?? 0);
-            _out += Math.Max(0, usage.OutputTokenCount ?? 0);
-            _cached += Runtime.TokenUsage.CachedInput(usage);
-            _calls++;
+            lock (_lock)
+            {
+                _lateSink = value;
+                if (value is null || _lateCalls == 0) return;
+                var (i, o, c, n) = (_lateIn, _lateOut, _lateCached, _lateCalls);
+                _lateIn = _lateOut = _lateCached = 0; _lateCalls = 0;
+                value(i, o, c, n);
+            }
         }
     }
 
-    /// <summary>Returns what was added since the last call and starts again from zero.</summary>
+    /// <summary>Starts one sub-agent run in the turn that is open now; everything the run spends is attributed to that turn, whenever it becomes known.</summary>
+    public Run Begin()
+    {
+        lock (_lock) return new Run(this, _generation);
+    }
+
+    /// <summary>Adds the usage of one model call to the open turn; a response without usage data is ignored.</summary>
+    public void Add(UsageDetails? usage) => Add(usage, null);
+
+    private void Add(UsageDetails? usage, long? generation)
+    {
+        if (usage is null) return;
+        var input = Math.Max(0, usage.InputTokenCount ?? 0);
+        var output = Math.Max(0, usage.OutputTokenCount ?? 0);
+        var cached = Runtime.TokenUsage.CachedInput(usage);
+        lock (_lock)
+        {
+            var g = generation ?? _generation;
+            if (g < _floor) return;   // the session this run belonged to was discarded together with its totals
+            if (g == _generation)
+            {
+                _in += input; _out += output; _cached += cached; _calls++;
+            }
+            else if (_lateSink is { } sink) sink(input, output, cached, 1);
+            else
+            {
+                _lateIn += input; _lateOut += output; _lateCached += cached; _lateCalls++;
+            }
+        }
+    }
+
+    /// <summary>Closes the open turn: returns what its runs reported so far and starts the next turn from zero. Anything those runs report from now on is late.</summary>
     public (long InputTokens, long OutputTokens, long CachedInputTokens, int Calls) Take()
     {
         lock (_lock)
         {
             var taken = (_in, _out, _cached, _calls);
             _in = _out = _cached = 0; _calls = 0;
+            _generation++;
             return taken;
         }
+    }
+
+    /// <summary>Late usage that no <see cref="LateSink"/> received; returns it once and starts again from zero.</summary>
+    public (long InputTokens, long OutputTokens, long CachedInputTokens, int Calls) TakeLate()
+    {
+        lock (_lock)
+        {
+            var taken = (_lateIn, _lateOut, _lateCached, _lateCalls);
+            _lateIn = _lateOut = _lateCached = 0; _lateCalls = 0;
+            return taken;
+        }
+    }
+
+    /// <summary>
+    /// The session ends (its totals are reset): drops what is pending and makes every run started so far report into the void, so that
+    /// tokens of the old session can never be booked on the new one. Call it BEFORE the totals are reset.
+    /// </summary>
+    public void Discard()
+    {
+        lock (_lock)
+        {
+            _in = _out = _cached = 0; _calls = 0;
+            _lateIn = _lateOut = _lateCached = 0; _lateCalls = 0;
+            _floor = ++_generation;
+        }
+    }
+
+    /// <summary>One sub-agent run, bound to the turn it started in.</summary>
+    public sealed class Run
+    {
+        private readonly SubAgentUsage _owner;
+        private readonly long _generation;
+        internal Run(SubAgentUsage owner, long generation) { _owner = owner; _generation = generation; }
+
+        /// <summary>Adds the usage of one model call of this run; a response without usage data is ignored.</summary>
+        public void Add(UsageDetails? usage) => _owner.Add(usage, _generation);
     }
 }
 
@@ -60,6 +154,9 @@ public sealed class SubAgentUsage
 /// answer from those findings, so the work is not thrown away.
 /// Token usage of every model call of the sub-agent is added to <see cref="ExploreClientHolder.Usage"/> (the tool boundary only carries text),
 /// from where the runner adds it to the turn's usage; the answer footer still tells the main agent what the question cost.
+/// The whole run, including the closing call, is booked on the turn that started it: the tool call is awaited by the main agent, so in
+/// the normal path all of it is recorded before the runner can close the turn. Only a model call that outlives a cancelled turn reports
+/// late, and then it goes to the session totals instead of the next turn (see <see cref="SubAgentUsage"/>).
 /// </summary>
 internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHolder holder, string instructions)
 {
@@ -87,7 +184,9 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
         var client = holder.Client;
         if (client is null) return Fail("no chat client available.");
         var tools = SelectTools(holder.Tools ?? services.GetServices<AITool>()).Select(t => (AITool)new BoundedResultFunction((AIFunction)t, MaxToolResultChars)).ToList();
-        var recorder = new RecordingChatClient(client, holder.Usage);
+        // Stamped once, before the first model call: a call that completes after the turn was closed must not be booked on a later turn.
+        var usage = holder.Usage.Begin();
+        var recorder = new RecordingChatClient(client, usage);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(Timeout);
         try
@@ -102,13 +201,13 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
                 new ChatOptions { Tools = [..tools], MaxOutputTokens = MaxOutputTokens }, timeout.Token).ConfigureAwait(false);
             var text = response.Text?.Trim();
             if (string.IsNullOrEmpty(text))
-                return await FinalAnswerAsync(client, recorder, tools, $"reached the limit of {MaxIterations} iterations", ct).ConfigureAwait(false)
+                return await FinalAnswerAsync(client, recorder, usage, tools, $"reached the limit of {MaxIterations} iterations", ct).ConfigureAwait(false)
                     ?? Fail($"the sub-agent gave no answer within {MaxIterations} iterations.");
             return Answer(text, response.Usage, null);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return await FinalAnswerAsync(client, recorder, tools, $"timed out after {(int)Timeout.TotalSeconds}s", ct).ConfigureAwait(false)
+            return await FinalAnswerAsync(client, recorder, usage, tools, $"timed out after {(int)Timeout.TotalSeconds}s", ct).ConfigureAwait(false)
                 ?? Fail($"timed out after {(int)Timeout.TotalSeconds}s.");
         }
         catch (OperationCanceledException) { throw; }
@@ -122,7 +221,7 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
     /// One closing model call on the conversation recorded so far, with tool calls switched off. Null when nothing was found yet
     /// (no tool result in the conversation) or the call fails too; the caller then reports the plain error.
     /// </summary>
-    private async Task<string?> FinalAnswerAsync(IChatClient client, RecordingChatClient recorder, List<AITool> tools, string reason, CancellationToken ct)
+    private async Task<string?> FinalAnswerAsync(IChatClient client, RecordingChatClient recorder, SubAgentUsage.Run usage, List<AITool> tools, string reason, CancellationToken ct)
     {
         var history = recorder.LastRequest;
         if (history is null || !history.Any(m => m.Contents.Any(c => c is FunctionResultContent))) return null;
@@ -134,7 +233,7 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
                 [..history, new ChatMessage(ChatRole.User, FinalAnswerRequest)],
                 // The tools stay declared (the history contains their calls) but the model may not call them.
                 new ChatOptions { Tools = [..tools], ToolMode = ChatToolMode.None, MaxOutputTokens = MaxOutputTokens }, timeout.Token).ConfigureAwait(false);
-            holder.Usage.Add(response.Usage);   // this call bypasses the recorder
+            usage.Add(response.Usage);   // this call bypasses the recorder; recorded before the tool returns, so before the turn can end
             var text = response.Text?.Trim();
             return string.IsNullOrEmpty(text) ? null : Answer(text, response.Usage, $"[explore {reason}; this answer is based only on what was found until then]");
         }
@@ -155,7 +254,7 @@ internal sealed class ExploreSubAgent(IServiceProvider services, ExploreClientHo
     /// Remembers the messages of the latest request: after a timeout they are the findings so far (a consistent prefix of the conversation).
     /// Also reports the usage of every completed call, so tokens spent before a timeout or an error are not lost with the response.
     /// </summary>
-    private sealed class RecordingChatClient(IChatClient inner, SubAgentUsage usage) : DelegatingChatClient(inner)
+    private sealed class RecordingChatClient(IChatClient inner, SubAgentUsage.Run usage) : DelegatingChatClient(inner)
     {
         public IReadOnlyList<ChatMessage>? LastRequest { get; private set; }
 

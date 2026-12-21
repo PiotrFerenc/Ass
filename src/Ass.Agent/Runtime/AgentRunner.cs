@@ -317,6 +317,8 @@ internal sealed class AgentRunner(
             }
             // Sub-agent calls (explore) are not part of the main agent's response stream: add what they spent so that totals, cost and the
             // budget see it. lastInTok is deliberately left alone: the context fill is about the main conversation only.
+            // Take() closes the turn in the accumulator: a sub-agent call that is still in flight now (the turn was cancelled under it)
+            // reports as late usage to the session totals, never as work of the next turn.
             long? subTok = null;
             if (subAgentUsage?.Take() is { Calls: > 0 } sub)
             {
