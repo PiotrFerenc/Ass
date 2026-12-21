@@ -240,6 +240,25 @@ reader understands. The Microsoft.Testing.Platform extension (`Microsoft.Testing
 driven: `coverage_run` answers with an error that says to reference `coverlet.collector`. The stored result survives turns,
 sessions and `/clear`; it is per machine, never committed and never part of a checkpoint.
 
+The `/coverage` command is the same thing for you, without a model call and without tokens: it sends the queries of the three
+tools and reads the same stored result, so what the agent measured you can look at, and the other way round.
+
+- `/coverage` shows the last measurement: when it was made and how its tests ended, totals, the per-project table and the files
+  with the most uncovered lines. With nothing stored it says so and how to measure.
+- `/coverage run [project]` measures now, as `coverage_run` does. It prints the test outcome first (a failing or timed-out run is
+  shown as such before any number, with the failed tests), then the summary. Ctrl+C cancels it; the stored result is then unchanged.
+- `/coverage file <path>` shows the uncovered line ranges and partly taken branches of one file, `/coverage gaps [path]` the
+  uncovered members, `/coverage diff [base]` the coverage of changed lines (`base` omitted: uncommitted changes against `HEAD`;
+  `checkpoint`; or a branch or commit).
+
+Percentages are coloured by two fixed thresholds: 80% and above as good, below 50% as bad, warning in between. On a terminal the
+table rows are cut to its width (paths at their start, so the file name stays); line ranges and notes wrap instead, and output that
+is not a terminal is not cut at all. Files changed since the measurement carry the same "changed since measured" marks as in the
+tools' answers and get no line numbers. In a workspace without a coverage collector the command says what to add
+(`coverlet.collector` to the test project) instead of running the tests for nothing; it asks the detector that decides whether the
+agent gets the tools, but asks it anew each time, so a collector added a minute ago counts here at once (the agent gets its tools
+with the next session).
+
 ## Git worktrees
 
 For work on another branch in parallel, without touching the current working tree, the agent has three tools
@@ -338,8 +357,9 @@ in front of it.
 | `/memory [edit\|add <text>]` | Project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md` plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`. `add` appends to `.ass/MEMORY.md`, `edit` opens it in `$VISUAL`/`$EDITOR`. |
 | `/skills` | Lists the skills the agent can load: name, origin (user or project) and description, and says when project skills exist but were not loaded. See *Skills*. |
 | `/skill <name> [request]` | Runs a skill: starts a turn that tells the agent to load that skill and apply it to the request (or, without one, to the current task). `/<name> [request]` is the short form for a skill whose name is not a command. |
+| `/coverage [run [project]\|file <path>\|gaps [path]\|diff [base]]` | Test coverage without a model call: the last measurement (totals, per project, worst files), one file's uncovered lines, the uncovered members, or the coverage of changed lines; `run` measures now. See *Test coverage*. |
 
-Tab completes a partially typed command name, and after `/skill ` a skill name; the menu below the input line lists the skills after
+Tab completes a partially typed command name, after `/skill ` a skill name and after `/coverage ` its subcommands; the menu below the input line lists the skills after
 the commands, marked `skill:`. An unknown command suggests the closest command or skill. End a line with `\` for multi-line input.
 
 ### Skills

@@ -9,6 +9,7 @@ namespace Ass.Cli.Ui.Commands;
 public sealed class SlashServices
 {
     public IGitOperations? Git { get; init; }
+    public ICoverageOperations? Coverage { get; init; }
     public ILineReader? Input { get; init; }
     public SessionUsage? Usage { get; init; }
     public IProjectMemory? Memory { get; init; }
@@ -64,7 +65,7 @@ public static class DiffStat
 internal static class ExtraCommands
 {
     public static IEnumerable<ISlashCommand> All() =>
-        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand()];
+        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand(), new CoverageCommand()];
 
     private static string N(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
 
