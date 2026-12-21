@@ -314,4 +314,93 @@ public class HistoryPruningTests
         Assert.DoesNotContain(events, e => e is TurnError);
         Assert.Contains("a newer build_project result exists", ToolResults(client.Requests[^1]));
     }
+
+    // ---- changes made by the apply tools (the call only carries a preview id; the files are in the result) ----
+
+    [Fact]
+    public void A_read_of_a_file_changed_by_an_apply_tool_is_superseded()
+    {
+        var h = new History().User("refactor")
+            .Tool("read_file", Big("A-OLD"), ("path", "src/A.cs"))
+            .Tool("read_file", Big("B-OLD"), ("path", "./src/B.cs"))
+            .Tool("read_file", Big("C-OLD"), ("path", "src/C.cs"))
+            .Tool("read_file", Big("PROJ-OLD"), ("path", "src/App.csproj"))
+            .Tool("read_file", Big("F-OLD"), ("path", "src/F.cs"))
+            .Tool("read_file", Big("UNTOUCHED"), ("path", "src/Other.cs"))
+            .Tool("apply_refactoring", "Applied. Changed files: src/A.cs, src/B.cs", ("preview_id", "prev-1"))
+            .Tool("apply_syntax_edit", "Applied. Changed files: src/C.cs", ("preview_id", "prev-2"))
+            .Tool("apply_project_edit", "Applied. Changed files: src/App.csproj", ("preview_id", "pe-1"))
+            .Tool("apply_format_code", "Formatted. Files: src/F.cs, src/G.cs\nChanged lines: +2 -2. Line numbers may have shifted.", ("preview_id", "fmt-1"))
+            .Say("done");
+        TwoRecentTurns(h);
+
+        var r = HistoryPruner.Prune(h.Messages, Small);
+
+        Assert.Equal(5, r.Results);
+        Assert.Contains("'src/A.cs' was changed after this read", h.Result(0));
+        Assert.Contains("'src/B.cs' was changed after this read", h.Result(1));
+        Assert.Contains("'src/C.cs' was changed after this read", h.Result(2));
+        Assert.Contains("'src/App.csproj' was changed after this read", h.Result(3));
+        Assert.Contains("'src/F.cs' was changed after this read", h.Result(4));
+        Assert.StartsWith("UNTOUCHED", h.Result(5));
+        Assert.StartsWith("Applied. Changed files: src/A.cs, src/B.cs", h.Result(6));   // the apply results themselves stay
+    }
+
+    [Fact]
+    public void A_failed_rejected_or_unrecognised_apply_supersedes_nothing()
+    {
+        var h = new History().User("refactor")
+            .Tool("read_file", Big("KEEP-A"), ("path", "src/A.cs"))
+            .Tool("apply_refactoring", "ERROR [refactoring.stale]: File 'src/A.cs' changed after the preview; run the preview again.", ("preview_id", "prev-1"))
+            .Tool("apply_syntax_edit", "Rejected by the user.", ("preview_id", "prev-2"))
+            .Tool("apply_format_code", "ERROR [format.stale]: 'src/A.cs' changed since the preview. Call the format preview again.", ("preview_id", "fmt-1"))
+            // Not an apply tool: a text that merely looks like an apply result must not count as a change.
+            .Tool("run_shell", "Applied. Changed files: src/A.cs", ("command", "echo"))
+            // A preview shows the files it WOULD change; nothing was written.
+            .Tool("preview_rename", "Preview id: prev-3\nRename\nFiles affected: 1\n\nsrc/A.cs (+1 -1)", ("path", "src/A.cs"))
+            .Tool("grep", Big("PAD", 30_000), ("pattern", "x"))
+            .Say("done");
+        TwoRecentTurns(h);
+
+        var r = HistoryPruner.Prune(h.Messages, Small);
+
+        Assert.Equal(HistoryPruneResult.Nothing, r);
+        Assert.StartsWith("KEEP-A", h.Result(0));
+    }
+
+    [Fact]
+    public void A_read_made_after_the_apply_is_kept()
+    {
+        var h = new History().User("refactor")
+            .Tool("read_file", Big("BEFORE"), ("path", "src/A.cs"), ("offset_line", 1))
+            .Tool("apply_refactoring", "Applied. Changed files: src/A.cs", ("preview_id", "prev-1"))
+            .Tool("read_file", Big("AFTER"), ("path", "src/A.cs"), ("offset_line", 200))
+            .Say("done");
+        TwoRecentTurns(h);
+
+        HistoryPruner.Prune(h.Messages, Small);
+
+        Assert.Contains("'src/A.cs' was changed after this read", h.Result(0));
+        Assert.StartsWith("AFTER", h.Result(2));
+    }
+
+    [Fact]
+    public void The_apply_tools_produce_the_text_the_pruner_reads()
+    {
+        // The pruner parses these results, so the shape is pinned here: prefix, then the paths on the first line.
+        var applied = Ass.Agent.Tools.ToolOutput.Applied(new Ass.Application.Models.AppliedRefactoring("prev-1", ["src/A.cs", "src/B.cs"]));
+        Assert.Equal("Applied. Changed files: src/A.cs, src/B.cs", applied);
+        var formatted = Ass.Agent.Tools.TestingToolOutput.RenderApplied(new Ass.Application.Features.Build.FormatApplied(["src/F.cs", "src/G.cs"], "", false));
+        Assert.StartsWith("Formatted. Files: src/F.cs, src/G.cs\n", formatted);
+
+        var h = new History().User("go")
+            .Tool("read_file", Big("A"), ("path", "src/A.cs"))
+            .Tool("read_file", Big("G"), ("path", "src/G.cs"))
+            .Tool("apply_refactoring", applied, ("preview_id", "prev-1"))
+            .Tool("apply_format_code", formatted, ("preview_id", "fmt-1"))
+            .Say("ok");
+        TwoRecentTurns(h);
+
+        Assert.Equal(2, HistoryPruner.Prune(h.Messages, Small).Results);
+    }
 }

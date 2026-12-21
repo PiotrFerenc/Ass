@@ -8,9 +8,9 @@ internal sealed partial class ToolCatalog
 {
     private IEnumerable<AIFunction> GeneratorTools() =>
     [
-        Fn(ToolNames.PreviewImplementInterface, "Previews adding stub members (bodies throw NotImplementedException) to a class or struct for the not yet implemented members of interface_name (generic or qualified names allowed, base interfaces included); adds the interface to the base list if missing. Target: path+line+column or qualified_name. Read-only; apply with apply_refactoring.", PreviewImplementInterface),
-        Fn(ToolNames.PreviewGenerateConstructor, "Previews a constructor assigning the instance fields and auto-properties of a class/struct (path+line+column or qualified_name): by default all members without initializer, or the names in 'members'; null_checks adds ArgumentNullException.ThrowIfNull for non-nullable reference types. Read-only; apply with apply_refactoring.", PreviewGenerateConstructor),
-        Fn(ToolNames.PreviewAddNullChecks, "Previews ArgumentNullException.ThrowIfNull guards at the start of a method or constructor for its non-nullable reference-type parameters (already guarded ones are skipped). Target by path + 1-based line inside the member, or by method_name (constructor: the type name) with optional type_name. Read-only; apply with apply_refactoring.", PreviewAddNullChecks),
+        Fn(ToolNames.PreviewImplementInterface, "Previews adding stub members (bodies throw NotImplementedException) to a class or struct for the not yet implemented members of interface_name (base interfaces included) and adds the interface to the base list if missing. Target: path+line+column or qualified_name. Read-only; apply with apply_refactoring.", PreviewImplementInterface),
+        Fn(ToolNames.PreviewGenerateConstructor, "Previews a constructor assigning the instance fields and auto-properties of a class/struct (path+line+column or qualified_name): all members without initializer, or only 'members'. Read-only; apply with apply_refactoring.", PreviewGenerateConstructor),
+        Fn(ToolNames.PreviewAddNullChecks, "Previews ArgumentNullException.ThrowIfNull guards at the start of a method or constructor for its non-nullable reference-type parameters (already guarded ones are skipped). Target: path plus either line or method_name. Read-only; apply with apply_refactoring.", PreviewAddNullChecks),
         Fn(ToolNames.PreviewConvertToPrimaryConstructor, "Previews converting a class to a C# 12 primary constructor; assigned members are kept and initialised from the parameters. Target: path+line+column or qualified_name. Read-only; apply with apply_refactoring.", PreviewConvertToPrimaryConstructor),
     ];
 
@@ -26,7 +26,7 @@ internal sealed partial class ToolCatalog
         [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Preview(new PreviewGenerateConstructorQuery(Sym(path, line, column, qualified_name), members, null_checks), ct, ToolNames.PreviewGenerateConstructor);
 
-    private Task<string> PreviewAddNullChecks([Description("C# file path.")] string path, [Description("1-based line inside the method or constructor (alternative to method_name).")] int? line = null,
+    private Task<string> PreviewAddNullChecks([Description(CsPath)] string path, [Description("1-based line inside the method or constructor (alternative to method_name).")] int? line = null,
         [Description("Method name, or the type name for a constructor (alternative to line).")] string? method_name = null,
         [Description("Containing type name, to disambiguate method_name.")] string? type_name = null, CancellationToken ct = default) =>
         Preview(new PreviewAddNullChecksQuery(path, line, Blank(method_name), Blank(type_name)), ct, ToolNames.PreviewAddNullChecks);

@@ -26,7 +26,11 @@ internal interface IPreviewStore
     int Count { get; }
 }
 
-/// <summary>In-memory, bounded store with TTL. The oldest entries are evicted first.</summary>
+/// <summary>
+/// In-memory, bounded store with TTL. The oldest entries are evicted first. Previews are kept across turn boundaries (the user
+/// usually approves a preview in the turn after the one that showed it); what protects the files is not the lifetime but
+/// <see cref="ChangeApplier"/>, which refuses a preview whose files differ from their fingerprint at preview time ("refactoring.stale").
+/// </summary>
 internal sealed class PreviewStore : IPreviewStore, IRefactoringTurnReset
 {
     private readonly ConcurrentDictionary<string, PendingChange> _items = new();
@@ -69,8 +73,11 @@ internal sealed class PreviewStore : IPreviewStore, IRefactoringTurnReset
         }
     }
 
-    /// <summary>Drops every pending preview (called at the start of a new agent turn).</summary>
-    public void Reset() { lock (_gate) _items.Clear(); }
+    /// <summary>Turn boundary: only expired previews go (see <see cref="IRefactoringTurnReset.Reset"/>).</summary>
+    public void Reset() { lock (_gate) Purge(); }
+
+    /// <summary>Drops every pending preview.</summary>
+    public void Clear() { lock (_gate) _items.Clear(); }
 
     public void Remove(string id) => _items.TryRemove(id, out _);
 

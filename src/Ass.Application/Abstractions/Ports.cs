@@ -113,7 +113,7 @@ public interface IDiagnosticsService
     Task<Result<IReadOnlyList<DiagnosticInfo>>> GetDiagnosticsAsync(string? path, CancellationToken ct);
 }
 
-/// <summary>Two-step refactorings (FR-R5): Preview* computes and stores changes (in-memory, per turn), Apply writes them.</summary>
+/// <summary>Two-step refactorings (FR-R5): Preview* computes and stores changes (in-memory, bounded, kept across turns until they expire), Apply writes them.</summary>
 public interface IRefactoringService
 {
     Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct);

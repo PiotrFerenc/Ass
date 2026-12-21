@@ -39,7 +39,8 @@ Keys (`Ass:` section): `Model` (required), `Endpoint` (base URL of the OpenAI-co
 (`hh:mm:ss`), `ShellMaxOutputBytes`, `InputPricePerMillionTokens` / `OutputPricePerMillionTokens` (optional; the session cost on the status bar and in `/usage` is shown only when both are set), `CachedInputPricePerMillionTokens` (optional; price of input tokens the endpoint reports as read from its prompt cache, which are counted as part of the input tokens; when not set they cost the input price), `KnowledgeBasePath` (optional; directory with your documents, see *Knowledge base*), `SharedLessonsPath` (optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*), `CompactionThresholdPercent` (default `75`; context fill at which Ass offers `y/n` to compact the conversation, `0` disables the offer, see `/compact`), `SessionTokenBudget` (optional token budget per session; when exceeded Ass asks `y/n` whether to continue, `n` blocks further turns until `/budget reset`, `/clear` or `/resume`).
 
 `HistoryPruning` (default `true`): once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
-are superseded (a file read of a file edited or read again later, an older `build_project` / test / `git_status` result) or older than the
+are superseded (a file read of a file that was read again or changed later by `edit_file`, `write_file` or an `apply_*` tool, i.e. an applied
+refactoring, syntax edit, project edit or format; an older `build_project` / test / `git_status` result) or older than the
 last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
 `false` keeps every result (use `/compact` instead). Tool groups that cannot work in the workspace are not offered to the model: the
 `ef_*` tools need a project that references an EntityFrameworkCore package, `knowledge_*` needs `KnowledgeBasePath`, `openspec_*` needs
@@ -222,6 +223,10 @@ seconds exits.
 - Writing tools (edit, write, git commit/branch, refactoring apply, shell commands outside the allow list) need approval for
   every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
   arguments for shell and git. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
+- Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
+  preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
+  it and answer "apply it" in your next message. It is dropped when newer previews push it out (and refactoring and format
+  previews when they are 30 minutes old), and applying is refused (`*.stale`) when a file it touches changed after the preview.
 - Git is the safety net: before a turn that writes, a checkpoint is created on a hidden ref and `/undo` restores it. If the
   directory is not a repository Ass asks whether to create one (declining is remembered in the project settings and `/undo`
   is then unavailable). Files that look like secrets are left out of the initial commit and listed; `/undo` does not cover them.
