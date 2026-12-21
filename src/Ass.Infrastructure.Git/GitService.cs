@@ -4,7 +4,7 @@ using Ass.Domain.Common;
 
 namespace Ass.Infrastructure.Git;
 
-internal sealed class GitService(GitCli git, GitGate gate) : IGitService
+internal sealed partial class GitService(GitCli git, GitGate gate, WorktreeDirectorySetting? worktreeSetting = null) : IGitService
 {
     private const string ExcludeHeader = "# Ass: likely secrets excluded from the baseline commit (user .gitignore untouched)";
 
