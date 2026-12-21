@@ -23,8 +23,11 @@ internal sealed class TestComposition : IAsyncDisposable
     public string Root { get; }
     public TestConsole Console { get; } = T.Console();
     public ServiceProvider Services { get; }
+    /// <summary>The user skills directory of this composition (not created): never the developer's own ~/.ass/skills.</summary>
+    public string UserSkills => Path.Combine(Root, "user-skills");
 
-    public TestComposition()
+    /// <param name="configure">Last word on the registrations (e.g. another chat client); runs before the container is built.</param>
+    public TestComposition(Action<IServiceCollection>? configure = null)
     {
         Root = Path.Combine(Path.GetTempPath(), "ass-cli-tests-" + Guid.NewGuid().ToString("N"));
         var prog = Path.Combine(Root, "prog");
@@ -35,6 +38,8 @@ internal sealed class TestComposition : IAsyncDisposable
         services.AddAss(new AppPaths(Root, Path.Combine(Root, "data"), prog), Console);
         services.Replace(ServiceDescriptor.Singleton<IChatClientFactory, FakeClientFactory>());
         services.Replace(ServiceDescriptor.Singleton<ILineReader>(new SilentReader()));
+        services.Replace(ServiceDescriptor.Singleton(new AgentPaths(UserSkills)));
+        configure?.Invoke(services);
         Services = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
