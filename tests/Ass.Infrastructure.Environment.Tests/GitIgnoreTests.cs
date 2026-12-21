@@ -79,6 +79,30 @@ public class GitIgnoreTests
         Assert.Null(GitIgnore.Parse(["foo", "*.LOG", "Bar*"]).Match("barx", false));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_last_matching_rule_decides_whatever_came_before_it(bool useFastPaths)
+    {
+        // The rules are searched from the end: the answer must be the one of the last rule that matches, not of the first, and a later
+        // rule that does not apply (directory-only against a file, another name) must not hide an earlier one.
+        var gi = GitIgnore.Parse(["*.log", "!keep.log", "keep.log", "!keep.log", "other", "keep.log/", "!nothing*"], useFastPaths);
+        Assert.False(gi.Match("keep.log", false));              // ignore, keep, ignore, keep: the fourth rule wins for a file
+        Assert.True(gi.Match("keep.log", true));                // ... and the directory-only sixth rule for a directory
+        Assert.True(gi.Match("x.log", false));                  // only the first rule matches
+        Assert.Null(gi.Match("x.txt", false));
+
+        var flipped = GitIgnore.Parse(["!keep.log", "*.log", "!keep.log", "dir/**", "*.log"], useFastPaths);
+        Assert.True(flipped.Match("keep.log", false));          // re-included twice, ignored again by the last rule
+        Assert.True(flipped.Match("dir/keep.log", false));
+
+        // A negation in the middle is overridden by a later regex rule and restored by a still later negation.
+        var mixed = GitIgnore.Parse(["build*", "!build.props", "b[u]ild.*", "!*.props"], useFastPaths);
+        Assert.False(mixed.Match("build.props", false));
+        Assert.True(mixed.Match("build.targets", false));
+        Assert.True(mixed.Match("buildx", false));
+    }
+
     [Fact]
     public void Comments_blank_lines_escapes_and_trailing_spaces()
     {
