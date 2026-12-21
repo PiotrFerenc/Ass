@@ -169,6 +169,34 @@ public class AdapterTests
         Assert.Equal(1, ws.Prefetches);
     }
 
+    [Theory]
+    [InlineData(ToolNames.BuildProject)]
+    [InlineData(ToolNames.RunTests)]
+    [InlineData(ToolNames.RunAffectedTests)]
+    [InlineData(ToolNames.ListTests)]
+    [InlineData(ToolNames.EfDatabaseUpdate)]
+    public void Dedicated_build_and_test_tools_revalidate_like_dotnet_build(string tool)
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero };
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["project"] = "src/App" });
+        Assert.False(sut.OnToolCompleted("1", tool)); // sources untouched: nothing to tell the user
+        Assert.Equal(1, ws.Invalidations);            // but the implicit restore may have changed references
+        Assert.Equal(1, ws.Prefetches);
+    }
+
+    [Fact]
+    public void An_edit_that_cannot_be_handed_over_is_checked_in_the_background()
+    {
+        var ws = new FakeWorkspace();
+        var sut = new WorkspaceInvalidator(ws) { PrefetchDelay = TimeSpan.Zero }; // no root: the path cannot be resolved
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["path"] = "A.cs" });
+        Assert.False(sut.OnToolCompleted("1", ToolNames.WriteFile));
+        Assert.Equal(1, ws.Invalidations);
+        Assert.Equal(1, ws.Prefetches);
+        Assert.Empty(ws.Written);
+    }
+
     [Fact]
     public void Invalidation_starts_a_background_refresh_at_once_when_there_is_no_delay()
     {

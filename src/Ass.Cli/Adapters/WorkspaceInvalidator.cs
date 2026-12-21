@@ -68,6 +68,9 @@ public sealed class WorkspaceInvalidator : IDisposable
             // project files, packages, formatting and generated migrations change what the solution compiles
             ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode
                 or ToolNames.EfAddMigration or ToolNames.EfRemoveMigration => ShellEffect.Sources,
+            // these run dotnet build/test themselves, with the same implicit restore as the shell commands
+            ToolNames.BuildProject or ToolNames.RunTests or ToolNames.RunAffectedTests or ToolNames.ListTests
+                or ToolNames.EfDatabaseUpdate => ShellEffect.BuildOutputs,
             _ => ShellEffect.None,
         };
         if (effect == ShellEffect.None) return false;
@@ -101,16 +104,24 @@ public sealed class WorkspaceInvalidator : IDisposable
 
     private void NotifyFileChanged(string? path)
     {
-        if (root is null || string.IsNullOrWhiteSpace(path)) { workspace.Invalidate(); return; }
+        if (root is null || string.IsNullOrWhiteSpace(path)) { InvalidateAndRefresh(); return; }
         try
         {
             var resolved = root.Resolve(path);
             if (resolved.IsFailure || !File.Exists(resolved.Value)) return; // the tool failed: nothing changed on disk
+            // A build input (.csproj, Directory.Build.props...) makes the workspace service schedule its own refresh.
             workspace.NotifyFileWritten(resolved.Value, File.ReadAllText(resolved.Value));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            workspace.Invalidate();
+            InvalidateAndRefresh();
         }
+    }
+
+    /// <summary>The new text could not be handed over: let the workspace find out from the disk, in the background.</summary>
+    private void InvalidateAndRefresh()
+    {
+        workspace.Invalidate();
+        SchedulePrefetch();
     }
 }
