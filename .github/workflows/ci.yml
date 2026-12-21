@@ -1,0 +1,101 @@
+name: CI
+
+# Builds the solution and runs the unit/integration tests on Linux, Windows and macOS (NFR-1).
+# No secrets are used: the tests never call a model API. The eval harness (evals/Ass.Evals) is only compiled here,
+# it is never run - it needs an API key and costs money.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer commit on the same pull request supersedes the run in progress. Runs on main are never cancelled,
+# so every commit that lands there gets a complete result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  # The load benchmark in tests/Ass.Infrastructure.Roslyn.Tests/LoadBenchmark.cs is a no-op unless these are set.
+  # They are pinned to empty here so that it stays off even if someone defines them at repository level.
+  ASS_BENCH_SLN: ""
+  ASS_BENCH_FILE: ""
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Linux is the hard gate. Windows and macOS are informational for now: the tests have only ever been run on
+    # Linux, and a read-through found tests that are expected to fail elsewhere (Windows: assertions that hard-code
+    # "\n" against output built with AppendLine, and fake workspace roots such as "/ws"; macOS: WorkspaceRootTests
+    # and GitCliTests compare an unresolved temp path with a resolved one, and the macOS temp directory sits behind
+    # the /var -> /private/var symlink). The steps still fail and show red in the run, only the workflow result
+    # ignores them.
+    # To make a leg a hard gate: fix or guard its failing tests, then set its "experimental" to false below.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            experimental: false
+          - os: windows-latest
+            experimental: true
+          - os: macos-latest
+            experimental: true
+    steps:
+      # The repository has no .gitattributes and the tests compare text byte for byte (raw string literals in the
+      # test sources, sample files): check the sources out with the line endings they were committed with.
+      - name: Keep LF line endings on checkout
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      # Every project targets net10.0 (Directory.Build.props); there is no global.json, so the major version is
+      # pinned here. The Roslyn tests load real projects through MSBuildWorkspace and run "dotnet restore" on small
+      # generated solutions that also target net10.0, so this SDK must be the one on PATH.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore Ass.slnx
+
+      # Warnings are errors, as configured in Directory.Build.props (TreatWarningsAsErrors).
+      - name: Build
+        run: dotnet build Ass.slnx --no-restore -c Release
+
+      # -m:1 runs the test projects one after another instead of all nine at once: several tests are sensitive to
+      # CPU starvation (short regex and process timeouts) and the runners have few cores.
+      # A test host that makes no progress for 10 minutes is killed and reported instead of eating the job timeout.
+      # Nothing else is needed: the git tests create their own repositories with a local identity, and no test
+      # runs dotnet-ef or dotnet format for real (those go through fake shell runners).
+      - name: Test
+        run: >-
+          dotnet test Ass.slnx --no-build -c Release -m:1
+          --logger "trx"
+          --logger "console;verbosity=normal"
+          --results-directory TestResults
+          --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type none
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults
+          if-no-files-found: ignore
+          retention-days: 14
