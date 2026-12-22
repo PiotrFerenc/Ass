@@ -101,6 +101,19 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     var r = await mediator.Send(new PreviewEditFileQuery(path, oldText, newText, ToolArgs.Bool(arguments, "replace_all")), ct).ConfigureAwait(false);
                     return r.IsSuccess ? ToolOutput.Bound(r.Value.UnifiedDiff) : ToolOutput.Error(r.Error!);
                 }
+                case ToolNames.CopyPath:
+                case ToolNames.MovePath:
+                case ToolNames.DeletePath:
+                case ToolNames.CreateDirectory:
+                {
+                    var source = ToolArgs.Str(arguments, toolName is ToolNames.DeletePath or ToolNames.CreateDirectory ? "path" : "source");
+                    if (source is null) return null;
+                    var kind = toolName switch { ToolNames.CopyPath => PathOperationKind.Copy, ToolNames.MovePath => PathOperationKind.Move,
+                        ToolNames.CreateDirectory => PathOperationKind.CreateDirectory, _ => PathOperationKind.Delete };
+                    var operation = new PathOperation(kind, source, ToolArgs.Str(arguments, "destination"), ToolArgs.Bool(arguments, "overwrite"), ToolArgs.Bool(arguments, "recursive"));
+                    var r = await mediator.Send(new PreviewPathOperationQuery(operation), ct).ConfigureAwait(false);
+                    return r.IsSuccess ? ToolOutput.PathPreview(r.Value) : ToolOutput.Error(r.Error!);
+                }
                 case ToolNames.ApplyRefactoring:
                 case ToolNames.ApplySyntaxEdit:
                 case ToolNames.ApplyProjectEdit:
@@ -185,13 +198,13 @@ public static class OneTimeApproval
 
     /// <summary>
     /// "Always allow" becomes a single approval for such a call, and a rule for the whole tool becomes one for the exact arguments
-    /// (so a remembered plain removal never covers a later one that discards changes). Every other decision is returned unchanged.
+    /// (so a remembered plain removal never covers a later one that discards changes, and one approved deletion never covers another path). Every other decision is returned unchanged.
     /// </summary>
     public static ApprovalDecision Narrow(ApprovalDecision decision, string toolName, IReadOnlyDictionary<string, object?>? arguments)
     {
         if (decision is not (ApprovalDecision.AlwaysApproveTool or ApprovalDecision.AlwaysApproveToolWithArguments)) return decision;
         if (IsRequired(toolName, arguments)) return ApprovalDecision.Approve;
-        return toolName == ToolNames.GitWorktreeRemove ? ApprovalDecision.AlwaysApproveToolWithArguments : decision;
+        return toolName is ToolNames.GitWorktreeRemove or ToolNames.DeletePath ? ApprovalDecision.AlwaysApproveToolWithArguments : decision;
     }
 }
 

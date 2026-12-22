@@ -222,6 +222,7 @@ public class TestingHandlerTests
         s.AddSingleton<ICommandPolicy>(new Policy(decide ?? (_ => CommandDecision.Allow)));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(fs);
+        s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<IGitService>(git);
         s.AddSingleton<ICheckpointService>(new FakeCheckpoints());
         s.AddSingleton<ICodeNavigation>(new FakeNav());

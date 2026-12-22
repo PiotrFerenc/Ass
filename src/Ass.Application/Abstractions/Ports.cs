@@ -151,6 +151,8 @@ public interface IRefactoringService
     Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct);
+    /// <summary>Moves a C# file inside its project; the namespace follows the folders (or is <paramref name="newNamespace"/>) and all references are updated.</summary>
+    Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct);
     /// <summary>Rejects with "refactoring.stale" when files changed after the preview.</summary>
     Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);

@@ -35,6 +35,8 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         var cov = Measure(host.Tools.Where(t => Ass.Agent.Tools.ToolNames.CoverageAll.Contains(t.Name)));
         output.WriteLine($"SIZE coverage: tools={cov.Count} descriptions={cov.Descriptions} parameterDescriptions={cov.ParameterDescriptions} schemas={cov.Schemas}");
         output.WriteLine($"SIZE worktree: tools={wt.Count} descriptions={wt.Descriptions} parameterDescriptions={wt.ParameterDescriptions} schemas={wt.Schemas}");
+        var paths = Measure(host.Tools.Where(t => Ass.Agent.Tools.ToolNames.PathsAll.Contains(t.Name)));
+        output.WriteLine($"SIZE paths: tools={paths.Count} descriptions={paths.Descriptions} parameterDescriptions={paths.ParameterDescriptions} schemas={paths.Schemas}");
         output.WriteLine($"SIZE core: tools={core.Count} descriptions={core.Descriptions} parameterDescriptions={core.ParameterDescriptions} schemas={core.Schemas}");
     }
 
@@ -48,17 +50,19 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         // The three coverage_* tools added exactly 644 description, 387 parameter description and 818 schema characters
         // (only offered when the workspace references a coverage collector, so the core budgets below did not move).
         // delegate replaced explore: four parameters instead of two; the schema budgets were raised by 78 (all) and 94 (core) characters for it.
+        // copy_path, move_path and delete_path added exactly 415 description, 342 parameter description and 950 schema characters;
+        // create_directory, list_directory and preview_move_file another 440, 157 and 581.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
-        Assert.True(all.Descriptions <= 15_112, $"descriptions: {all.Descriptions}");
-        Assert.True(all.ParameterDescriptions <= 9_392, $"parameter descriptions: {all.ParameterDescriptions}");
-        Assert.True(all.Schemas <= 25_826, $"schemas: {all.Schemas}");
+        Assert.True(all.Descriptions <= 15_967, $"descriptions: {all.Descriptions}");
+        Assert.True(all.ParameterDescriptions <= 9_891, $"parameter descriptions: {all.ParameterDescriptions}");
+        Assert.True(all.Schemas <= 27_357, $"schemas: {all.Schemas}");
 
         // A workspace without EF Core, knowledge base, openspec/ and a coverage collector gets 15 tools fewer.
         var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false, false).Select(host.Tools));
         Assert.Equal(all.Count - 15, core.Count);
-        Assert.True(core.Descriptions <= 11_468, $"descriptions: {core.Descriptions}");
-        Assert.True(core.Schemas <= 20_224, $"schemas: {core.Schemas}");
+        Assert.True(core.Descriptions <= 12_323, $"descriptions: {core.Descriptions}");
+        Assert.True(core.Schemas <= 21_755, $"schemas: {core.Schemas}");
     }
 
     [Fact]

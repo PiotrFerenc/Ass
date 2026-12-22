@@ -29,9 +29,9 @@ public sealed class ApprovalHandlerAdapter(IApprovalPresenter presenter, Console
     };
 
     /// <summary>
-    /// Standing rules are matched by tool name (FR-A3 caveat). Tools whose power is in their arguments (shell, git) get an
+    /// Standing rules are matched by tool name (FR-A3 caveat). Tools whose power is in their arguments (shell, git, deletion) get an
     /// exact-arguments rule so one approval never blanket-allows arbitrary commands.
     /// </summary>
     public static bool IsNarrowRuleTool(string toolName) =>
-        toolName.Contains("shell", StringComparison.OrdinalIgnoreCase) || toolName.StartsWith("git", StringComparison.OrdinalIgnoreCase);
+        toolName == Ass.Agent.Tools.ToolNames.DeletePath || toolName.Contains("shell", StringComparison.OrdinalIgnoreCase) || toolName.StartsWith("git", StringComparison.OrdinalIgnoreCase);
 }

@@ -65,7 +65,8 @@ internal sealed class AgentRunner(
     // Tools that change the workspace (files, project files, packages, migrations) and the tools that verify the result.
     private static readonly HashSet<string> MutatingTools = new(StringComparer.Ordinal)
     {
-        Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
+        Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.CopyPath, Tools.ToolNames.MovePath, Tools.ToolNames.DeletePath,
+        Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
         Tools.ToolNames.ApplyProjectEdit, Tools.ToolNames.ApplyFormatCode, Tools.ToolNames.NuGetAdd,
         Tools.ToolNames.EfAddMigration, Tools.ToolNames.EfRemoveMigration,
     };

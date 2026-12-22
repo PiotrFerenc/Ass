@@ -14,7 +14,7 @@ internal sealed record SubAgentProfile(string Name, string Instructions, IReadOn
     // "lessons_search" belongs to the lessons feature and is simply absent when that feature is not registered.
     private static readonly string[] ReadOnly =
     [
-        ToolNames.ReadFile, ToolNames.Glob, ToolNames.Grep, ToolNames.FindSymbols, ToolNames.GoToDefinition, ToolNames.FindReferences,
+        ToolNames.ReadFile, ToolNames.ListDirectory, ToolNames.Glob, ToolNames.Grep, ToolNames.FindSymbols, ToolNames.GoToDefinition, ToolNames.FindReferences,
         ToolNames.GetOutline, ToolNames.GetTypeHierarchy, ToolNames.KnowledgeSearch, ToolNames.KnowledgeRead, ToolNames.KnowledgeList,
         "lessons_search", ToolNames.GitStatus, ToolNames.GitDiff,
     ];

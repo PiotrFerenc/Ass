@@ -225,6 +225,7 @@ public class BuildHandlerTests
         s.AddSingleton<ICommandPolicy>(new Policy(d));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(new FakeFileSystem());
+        s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<IGitService>(new FakeGit());
         s.AddSingleton<ICheckpointService>(new FakeCheckpoints());
         s.AddSingleton<ICodeNavigation>(new FakeNav());

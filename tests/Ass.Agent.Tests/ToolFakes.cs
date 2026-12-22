@@ -144,6 +144,7 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p5")));
     public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p6")));
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.multiple_types", "several types"));
+    public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P($"move:{path}:{destination}:{newNamespace}")));
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p7")));
     public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
 }
@@ -162,6 +163,7 @@ internal sealed class ToolHost : IDisposable
     public TempDir Dir { get; } = new();
     public FakePolicy Policy { get; } = new();
     public FakeShell Shell { get; } = new();
+    public FakePathOperations Paths { get; } = new();
     public FakeKnowledgeBase Knowledge { get; } = new();
     public FakeOpenSpec OpenSpec { get; } = new();
     public FakeLessonStore Lessons { get; } = new();
@@ -176,6 +178,7 @@ internal sealed class ToolHost : IDisposable
         var s = new ServiceCollection();
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IFileSystem>(new FakeFileSystem(Dir.Path));
+        s.AddSingleton<IPathOperations>(Paths);
         s.AddSingleton<ICommandPolicy>(Policy);
         s.AddSingleton<IShellRunner>(Shell);
         s.AddSingleton<IKnowledgeBase>(Knowledge);

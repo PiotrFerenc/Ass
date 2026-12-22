@@ -59,6 +59,28 @@ internal static class WorkspaceWalker
         }
     }
 
+    /// <summary>
+    /// Tells for the direct entries (name, is directory) of one directory whether <see cref="EnumerateFiles"/> would leave them out, without walking
+    /// anything. Links are judged by the ignore rules alone.
+    /// </summary>
+    public static Func<string, bool, bool> IgnoreCheck(string root, string relDirectory)
+    {
+        var ignores = new List<(string Base, GitIgnore Ignore)>();
+        if (GitIgnoreCache.Get(Path.Combine(root, ".git", "info", "exclude")) is { } exclude) ignores.Add(("", exclude));
+        bool Ignored(string rel, string name, bool isDir) => (isDir && AlwaysIgnoredDirs.Contains(name)) || IsIgnored(ignores, rel, isDir);
+        void Load(string rel) { if (GitIgnoreCache.Get(Path.Combine(root, rel, ".gitignore")) is { } local) ignores.Add((rel, local)); }
+
+        Load("");
+        var current = "";
+        foreach (var name in relDirectory.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = current.Length == 0 ? name : current + "/" + name;
+            if (Ignored(current, name, true)) return (_, _) => true;
+            Load(current);
+        }
+        return (name, isDir) => Ignored(current.Length == 0 ? name : current + "/" + name, name, isDir);
+    }
+
     private static bool IsIgnored(List<(string Base, GitIgnore Ignore)> ignores, string rel, bool isDir)
     {
         bool? result = null;

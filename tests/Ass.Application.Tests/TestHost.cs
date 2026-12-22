@@ -31,6 +31,7 @@ internal sealed class TestHost
         s.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IFileSystem>(Fs);
+        s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<ICommandPolicy>(new FakePolicy(decision));
         s.AddSingleton<IShellRunner>(Shell);
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());

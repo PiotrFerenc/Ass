@@ -408,10 +408,17 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 ## Security model
 
 - All file and shell access is confined to the solution directory (paths canonicalised, symlinks and `..` resolved).
-- Writing tools (edit, write, git commit/branch/worktree, refactoring apply, shell commands outside the allow list) need approval for
+- Writing tools (edit, write, copy/move/delete, git commit/branch/worktree, refactoring apply, shell commands outside the allow list) need approval for
   every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
-  arguments for shell and git. Removing a worktree together with its uncommitted changes (`discard_changes`) is never covered by
+  arguments for shell, git and `delete_path`. Removing a worktree together with its uncommitted changes (`discard_changes`) is never covered by
   a rule. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
+- `copy_path`, `move_path` (also renames) and `delete_path` work on files and whole directories. The approval prompt lists what is
+  affected and warns about files ignored by git, which `/undo` cannot restore. An existing file is replaced only with `overwrite`,
+  existing directories are never merged or replaced, a non-empty directory is deleted only with `recursive`. Moving or deleting a
+  symbolic link affects the link, not its target. The workspace root, `.git`, `.ass` and directories containing them are refused.
+- `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
+- `preview_move_file` moves a C# file inside its project and updates its namespace, usings and qualified names in the whole solution. It
+  refuses when the result would not compile or when a name would silently refer to something else.
 - Git worktrees are created only in one directory outside the repository, chosen by Ass (see *Git worktrees*); the confinement
   of file and shell access to the solution directory is unchanged, so the agent cannot reach into them.
 - Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
@@ -448,7 +455,7 @@ Clean Architecture; dependencies point inwards and every agent tool is a thin ad
 
 Roslyn workspace freshness (AR-3a, AR-3f, AR-3g): one loaded workspace is kept for the whole session; loading starts in the
 background at start-up. At the start of a turn and
-after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, git branch
+after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, `copy_path`/`move_path`/`delete_path`, git branch
 switches, package and project edits, `dotnet build/test` and the dedicated build/test tools because of their implicit restore)
 it is checked against the disk in the background: changed `.cs` files are re-read in place, new and deleted `.cs` files are
 added to or removed from their project when that project uses the SDK's default globs (files under no loaded project are

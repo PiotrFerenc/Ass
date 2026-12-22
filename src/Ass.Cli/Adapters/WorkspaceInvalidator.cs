@@ -65,6 +65,7 @@ public sealed class WorkspaceInvalidator : IDisposable
         {
             ToolNames.RunShell => ShellMutationClassifier.Classify(args.Command),
             ToolNames.GitCreateBranch => ShellEffect.Sources, // switches the working tree
+            ToolNames.CopyPath or ToolNames.MovePath or ToolNames.DeletePath => ShellEffect.Sources, // files appear and disappear
             // project files, packages, formatting and generated migrations change what the solution compiles
             ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode
                 or ToolNames.EfAddMigration or ToolNames.EfRemoveMigration => ShellEffect.Sources,

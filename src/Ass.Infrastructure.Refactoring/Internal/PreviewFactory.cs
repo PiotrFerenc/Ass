@@ -23,11 +23,15 @@ internal sealed record OperationContext(IWorkspaceLease Lease, IWorkspaceRoot Ro
 
 internal sealed record PlannedEdit(string AbsolutePath, string NewText);
 internal sealed record PlannedCreate(string AbsolutePath, string Text, string LineEnding);
-internal sealed record PlannedRename(string FromAbsolutePath, string ToAbsolutePath);
+/// <param name="NewText">New content of the renamed file; null when only the path changes.</param>
+internal sealed record PlannedRename(string FromAbsolutePath, string ToAbsolutePath, string? NewText = null);
 
 /// <summary>Result of a file-level refactoring: edits of existing files, new files, renames.</summary>
 internal sealed record ChangePlan(IReadOnlyList<PlannedEdit> Edits, IReadOnlyList<PlannedCreate> Creates, IReadOnlyList<PlannedRename> Renames)
 {
+    /// <summary>Added to the description of the preview: something only the finished plan knows.</summary>
+    public string? Note { get; init; }
+
     public static ChangePlan Of(IEnumerable<PlannedEdit>? edits = null, IEnumerable<PlannedCreate>? creates = null, IEnumerable<PlannedRename>? renames = null) =>
         new([.. edits ?? []], [.. creates ?? []], [.. renames ?? []]);
 }
@@ -146,6 +150,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
 
     private async Task<Result<RefactoringPreview>> BuildPlanAsync(string description, IWorkspaceLease lease, ChangePlan plan, CancellationToken ct)
     {
+        if (plan.Note is not null) description += ". " + plan.Note;
         var files = new List<FileChange>();
         var diffs = new List<FileDiff>();
         var touched = new HashSet<string>(StringComparer.Ordinal);
@@ -208,8 +213,20 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
             if (!touched.Add(from.Value) || !touched.Add(to.Value))
                 return Result<RefactoringPreview>.Fail("refactoring.failed", $"File '{fromRel}' is touched twice by the refactoring.");
             var bytes = await File.ReadAllBytesAsync(from.Value, ct);
-            diffs.Add(new FileDiff(toRel, $"rename from {fromRel}\nrename to {toRel}\n", 0, 0));
-            files.Add(new FileChange(to.Value, toRel, TextFormat.Decode(bytes).Text, Fingerprint(from.Value, bytes), FileChangeKind.Rename, from.Value, fromRel));
+            var disk = TextFormat.Decode(bytes);
+            var newText = disk.Text;
+            var header = $"rename from {fromRel}\nrename to {toRel}\n";
+            if (rename.NewText is null) diffs.Add(new FileDiff(toRel, header, 0, 0));
+            else
+            {
+                if (lease.FindDocument(from.Value) is { } original
+                    && TextFormat.NormalizeLineEndings((await original.GetTextAsync(ct)).ToString(), "\n") != TextFormat.NormalizeLineEndings(disk.Text, "\n"))
+                    return Result<RefactoringPreview>.Fail("refactoring.stale", $"File '{fromRel}' on disk differs from the loaded workspace; retry after the workspace reloads.");
+                newText = TextFormat.NormalizeLineEndings(rename.NewText, disk.LineEnding);
+                var (diff, added, removed) = UnifiedDiff.Create(toRel, disk.Text, newText);
+                diffs.Add(new FileDiff(toRel, header + diff, added, removed));
+            }
+            files.Add(new FileChange(to.Value, toRel, newText, Fingerprint(from.Value, bytes), FileChangeKind.Rename, from.Value, fromRel));
         }
 
         if (files.Count == 0)

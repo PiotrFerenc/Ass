@@ -30,7 +30,7 @@ public sealed record HistoryPruneResult(int Results, int Characters)
 /// <summary>
 /// Cheap context relief that is independent of summarising (/compact): every model call re-sends all earlier tool results, and many of
 /// them are dead weight. A result is replaced by a one-line marker when it is SUPERSEDED (a file read of a file that was changed
-/// (edit_file, write_file or an apply_* tool) or read again later; an older result of a state query such as build_project that was repeated later with the same arguments) or OLD
+/// (edit_file, write_file, a *_path tool or an apply_* tool) or read again later; an older result of a state query such as build_project that was repeated later with the same arguments) or OLD
 /// (many tool results ago). Rules that keep this safe:
 /// only the text of a tool result changes, so every call keeps its result (pairs stay intact, nothing is removed or reordered);
 /// the most recent turns are never touched; and the history is rewritten in batches (see <see cref="HistoryPruningOptions.MinBatchChars"/>),
@@ -147,7 +147,7 @@ public static class HistoryPruner
         m.Role == ChatRole.User && m.Contents.Any(c => c is TextContent { Text.Length: > 0 }) && !string.Equals(m.Text, AgentRunner.VerificationReminder, StringComparison.Ordinal);
 
     /// <summary>
-    /// The files a successful writing call changed (empty for every other call). edit_file and write_file name the file in the call. The
+    /// The files a successful writing call changed (empty for every other call). edit_file, write_file and the *_path tools name the file in the call. The
     /// apply tools only carry a preview id, so their files are read from the result, which lists them after a fixed prefix
     /// (<see cref="ToolOutput.AppliedPrefix"/>, <see cref="TestingToolOutput.FormattedPrefix"/>). A failed or rejected call has another
     /// text and yields nothing. Writing tools whose result does not list the files (run_shell, nuget_add, ef_*, openspec_archive) are not
@@ -160,7 +160,13 @@ public static class HistoryPruner
         {
             case ToolNames.EditFile when r.Text.StartsWith("Edited ", StringComparison.Ordinal):
             case ToolNames.WriteFile when r.Text.StartsWith("Wrote ", StringComparison.Ordinal):
+            case ToolNames.DeletePath when r.Text.StartsWith("Deleted ", StringComparison.Ordinal):
                 return Path(call) is { } path ? [path] : [];
+            // Reads of files inside a moved or deleted directory are not matched; they are only pruned by age.
+            case ToolNames.MovePath when r.Text.StartsWith("Moved ", StringComparison.Ordinal):
+                return new[] { Path(call, "source"), Path(call, "destination") }.OfType<string>();
+            case ToolNames.CopyPath when r.Text.StartsWith("Copied ", StringComparison.Ordinal):
+                return Path(call, "destination") is { } copy ? [copy] : [];
             case ToolNames.ApplyRefactoring or ToolNames.ApplySyntaxEdit or ToolNames.ApplyProjectEdit:
                 return ListedPaths(r.Text, ToolOutput.AppliedPrefix);
             // apply_format_code lists the files dotnet format ran on. One of them may have needed no change; treating it as changed
@@ -182,9 +188,9 @@ public static class HistoryPruner
             if (Normalize(item) is { } path) yield return path;
     }
 
-    private static string? Path(FunctionCallContent call) =>
-        call.Arguments is not null && call.Arguments.TryGetValue("path", out var value)
-            ? Normalize(ToolArgs.Str(new Dictionary<string, object?> { ["path"] = value }, "path"))
+    private static string? Path(FunctionCallContent call, string argument = "path") =>
+        call.Arguments is not null && call.Arguments.TryGetValue(argument, out var value)
+            ? Normalize(ToolArgs.Str(new Dictionary<string, object?> { [argument] = value }, argument))
             : null;
 
     /// <summary>One spelling per file, so the path of a read and the path of a later change compare equal ('\\' and a leading "./" are dropped).</summary>

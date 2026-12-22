@@ -147,7 +147,7 @@ public class ToolAdapterTests
     public async Task File_level_preview_tools_are_read_only_and_document_limits()
     {
         using var host = new ToolHost();
-        foreach (var n in new[] { "preview_extract_interface", "preview_move_type_to_file", "preview_rename_file_to_type", "preview_generate_test_skeleton" })
+        foreach (var n in new[] { "preview_extract_interface", "preview_move_type_to_file", "preview_rename_file_to_type", "preview_move_file", "preview_generate_test_skeleton" })
         {
             var t = host.Tools.Single(x => x.Name == n);
             Assert.False(t is ApprovalRequiredAIFunction, n);
@@ -159,6 +159,7 @@ public class ToolAdapterTests
         Assert.Contains("members", schema);
         Assert.Contains("Preview id: p5", await host.Call("preview_extract_interface", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("interface_name", "IFoo")));
         Assert.Contains("Preview id: p6", await host.Call("preview_move_type_to_file", ("path", "Foo.cs"), ("type_name", "Bar")));
+        Assert.Contains("Preview id: move:Foo.cs:X/Foo.cs:", await host.Call("preview_move_file", ("path", "Foo.cs"), ("destination", "X/Foo.cs"), ("new_namespace", " ")));
         var renameError = await host.Call("preview_rename_file_to_type", ("path", "Foo.cs"));
         Assert.StartsWith("ERROR [refactoring.multiple_types]", renameError);
         Assert.Contains("Limits of preview_rename_file_to_type: fails if the file declares zero or several top-level types", renameError);

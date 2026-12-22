@@ -122,6 +122,7 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef t, string n, IReadOnlyList<string>? m, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string p, string t, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string p, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string p, string d, string? n, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef t, CancellationToken ct) => P();
     public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
         Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
@@ -201,4 +202,12 @@ internal sealed class FakeCoverageStore(string root = "/ws") : ICoverageStore
     public SourceStamp? Stamp(string relativePath) => Sources.TryGetValue(relativePath, out var text) ? new SourceStamp(text.Length, 1, text) : null;
     public SourceState Check(string relativePath, SourceStamp stamp, DateTimeOffset measuredAt) =>
         !Sources.TryGetValue(relativePath, out var text) ? SourceState.Missing : text == stamp.Hash ? SourceState.Unchanged : SourceState.Changed;
+}
+
+/// <summary>Only completes the container (it is validated on build); the real service is tested in Ass.Infrastructure.Environment.Tests.</summary>
+internal sealed class NoPathOperations : IPathOperations
+{
+    public Task<Result<PathChange>> PreviewAsync(PathOperation operation, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<PathChange>> ApplyAsync(PathOperation operation, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<DirectoryListing>> ListAsync(string? path, CancellationToken ct) => throw new NotSupportedException();
 }

@@ -116,6 +116,7 @@ public class HandlerTests
         Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "IA", ["M"]))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewMoveTypeToFileQuery("a.cs", "B"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewRenameFileToTypeQuery("a.cs"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewMoveFileQuery("a.cs", "b/a.cs"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewGenerateTestSkeletonQuery(Sym))).IsSuccess);
         Assert.Equal("validation.invalid", (await h.Mediator.Send(new PreviewMoveTypeToFileQuery("a.cs", " "))).Error!.Code);
         Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "", null))).IsFailure);

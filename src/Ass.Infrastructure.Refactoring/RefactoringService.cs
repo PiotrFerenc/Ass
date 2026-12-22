@@ -54,6 +54,9 @@ internal sealed class RefactoringService(PreviewFactory previews, ChangeApplier 
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) =>
         previews.PlanAsync($"Rename file {path} to match its type", ScopeFor(path), ctx => FileRefactorings.RenameFileToTypeAsync(ctx, path, ct), ct);
 
+    public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct) =>
+        previews.PlanAsync($"Move file {path} to {destination}", WorkspaceScope.WholeSolution, ctx => MoveFile.RunAsync(ctx, path, destination, newNamespace, ct), ct);
+
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) =>
         previews.PlanAsync("Generate test skeleton", WorkspaceScope.WholeSolution, ctx => FileRefactorings.GenerateTestSkeletonAsync(ctx, target, ct), ct);
 

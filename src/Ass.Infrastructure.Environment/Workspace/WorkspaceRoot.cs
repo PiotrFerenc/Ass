@@ -47,7 +47,39 @@ internal sealed class WorkspaceRoot : IWorkspaceRoot
     public Result<string> ResolveForWrite(string path)
     {
         var resolved = Resolve(path);
+        return resolved.IsFailure ? resolved : RejectProtected(resolved);
+    }
+
+    /// <summary>
+    /// Like <see cref="ResolveForWrite"/>, but for changing the directory entry itself (move, delete): only the parent directories are
+    /// followed through symlinks, so a link is addressed as the link and not as its target. The workspace root itself is rejected.
+    /// </summary>
+    public Result<string> ResolveEntryForWrite(string path)
+    {
+        var trimmed = path.TrimEnd('/', Path.DirectorySeparatorChar);
+        var name = Path.GetFileName(trimmed);
+        Result<string> resolved;
+        if (name.Length == 0 || name is "." or "..") resolved = Resolve(path);
+        else
+        {
+            var parent = Resolve(Path.GetDirectoryName(trimmed) is { Length: > 0 } directory ? directory : ".");
+            if (parent.IsFailure) return parent.Error!.Code == "path.outside_root" ? Result<string>.Fail("path.outside_root", $"Path '{path}' is outside the workspace root (or is the root itself).") : parent;
+            resolved = Path.Combine(parent.Value, name);
+        }
         if (resolved.IsFailure) return resolved;
+        return IsSame(resolved.Value, RootPath) ? Result<string>.Fail("path.protected", "The workspace root itself cannot be changed.") : RejectProtected(resolved);
+    }
+
+    /// <summary>True for names the agent must never modify at any depth (.git, .ass).</summary>
+    public static bool IsProtectedName(string name) => ProtectedWriteSegments.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+    public bool IsSame(string realPath, string otherRealPath) => string.Equals(realPath, otherRealPath, _comparison);
+
+    /// <summary>True when the path lies below the directory (not when it is the directory).</summary>
+    public bool IsUnder(string realPath, string realDirectory) => realPath.StartsWith(realDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, _comparison);
+
+    private Result<string> RejectProtected(Result<string> resolved)
+    {
         var rel = ToRelative(resolved.Value);
         if (rel.StartsWith(PlansDirectory + "/", _comparison) && !rel.Split('/').Skip(2).Any(seg => seg is ".git" or ".ass")) return resolved;
         foreach (var segment in rel.Split('/', StringSplitOptions.RemoveEmptyEntries))
