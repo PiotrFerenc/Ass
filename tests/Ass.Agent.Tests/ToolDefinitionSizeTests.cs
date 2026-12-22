@@ -47,17 +47,18 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         // The three git_worktree_* tools added exactly 468 description, 305 parameter description and 730 schema characters.
         // The three coverage_* tools added exactly 644 description, 387 parameter description and 818 schema characters
         // (only offered when the workspace references a coverage collector, so the core budgets below did not move).
+        // delegate replaced explore: four parameters instead of two; the schema budgets were raised by 78 (all) and 94 (core) characters for it.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
         Assert.True(all.Descriptions <= 15_112, $"descriptions: {all.Descriptions}");
         Assert.True(all.ParameterDescriptions <= 9_392, $"parameter descriptions: {all.ParameterDescriptions}");
-        Assert.True(all.Schemas <= 25_748, $"schemas: {all.Schemas}");
+        Assert.True(all.Schemas <= 25_826, $"schemas: {all.Schemas}");
 
         // A workspace without EF Core, knowledge base, openspec/ and a coverage collector gets 15 tools fewer.
         var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false, false).Select(host.Tools));
         Assert.Equal(all.Count - 15, core.Count);
         Assert.True(core.Descriptions <= 11_468, $"descriptions: {core.Descriptions}");
-        Assert.True(core.Schemas <= 20_130, $"schemas: {core.Schemas}");
+        Assert.True(core.Schemas <= 20_224, $"schemas: {core.Schemas}");
     }
 
     [Fact]

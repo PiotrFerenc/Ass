@@ -23,7 +23,8 @@
     <EmbeddedResource Include="Prompt\SystemPrompt.md" />
     <EmbeddedResource Include="Prompt\PlanMode.md" />
     <EmbeddedResource Include="Prompt\ExecuteMode.md" />
-    <EmbeddedResource Include="Prompt\ExploreMode.md" />
+    <EmbeddedResource Include="Prompt\ResearchAgent.md" />
+    <EmbeddedResource Include="Prompt\ReviewAgent.md" />
     <InternalsVisibleTo Include="Ass.Agent.Tests" />
   </ItemGroup>
 

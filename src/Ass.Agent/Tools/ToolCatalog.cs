@@ -45,7 +45,7 @@ public static partial class ToolNames
     /// <summary>All tool names. Tool groups live in their own partial files (ToolNames.*.cs) to keep additions merge-friendly.</summary>
     public static IReadOnlyList<string> All => _all ??=
     [
-        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..ExploreAll, ..RepoMapAll, ..WorktreeAll, ..CoverageAll,
+        ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..EfAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..DelegateAll, ..RepoMapAll, ..WorktreeAll, ..CoverageAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
@@ -59,7 +59,7 @@ public static partial class ToolNames
 /// Thin adapters (AR-1): every tool sends one Mediator request and turns the <c>Result&lt;T&gt;</c> into bounded plain text.
 /// Failures are returned as "ERROR [code]: message" text (never thrown) so the model can react to them.
 /// </summary>
-internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews, ExploreSubAgent? explore = null, FormatPreviewStore? formatPreviews = null)
+internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews, SubAgent? subAgent = null, FormatPreviewStore? formatPreviews = null)
 {
     // One wording for the symbol address shared by every symbol-based tool (the schema repeats it per tool, so it is kept short).
     private const string SymPath = "File of the symbol (with line and column).";
@@ -153,7 +153,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(LessonsTools());
         tools.AddRange(OpenSpecTools());
         tools.AddRange(PlanVerifyTools());
-        tools.AddRange(ExploreTools());
+        tools.AddRange(DelegateTools());
         tools.AddRange(RepoMapTools());
         tools.AddRange(WorktreeTools());
         tools.AddRange(CoverageTools());

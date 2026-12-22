@@ -8,6 +8,8 @@ public abstract record AgentEvent;
 public sealed record TextDelta(string Text) : AgentEvent;
 public sealed record ToolCallStarted(string CallId, string ToolName, IReadOnlyDictionary<string, object?>? Arguments) : AgentEvent;
 public sealed record ToolCallCompleted(string CallId, string ToolName, string? Result, bool IsError) : AgentEvent;
+/// <summary>A sub-agent started by the running call <paramref name="ParentCallId"/> is calling one of its own tools (progress only: its result is not reported).</summary>
+public sealed record SubAgentActivity(string ParentCallId, string ToolName, IReadOnlyDictionary<string, object?>? Arguments) : AgentEvent;
 public sealed record TodoItemInfo(int Id, string Title, bool IsComplete);
 public sealed record TodoUpdated(IReadOnlyList<TodoItemInfo> Items) : AgentEvent;
 public sealed record ModeChanged(string Mode) : AgentEvent;

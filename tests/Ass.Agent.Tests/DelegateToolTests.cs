@@ -1,41 +1,119 @@
+using Ass.Agent.Runtime;
 using Ass.Agent.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Ass.Agent.Tests;
 
-public class ExploreToolTests
+public class DelegateToolTests
 {
     private static string Run(ToolHost host, FakeChatClient client, params (string, object?)[] args)
     {
-        host.Services.GetRequiredService<ExploreClientHolder>().Client = client;
-        return host.Call("explore", args).GetAwaiter().GetResult();
+        host.Services.GetRequiredService<SubAgentHost>().Client = client;
+        return host.Call("delegate", args).GetAwaiter().GetResult();
     }
 
     [Fact]
     public void Tool_is_listed_read_only_and_needs_no_approval()
     {
         using var host = new ToolHost();
-        Assert.Contains("explore", ToolNames.All);
-        Assert.DoesNotContain("explore", ToolNames.AlwaysApproval);
-        Assert.IsNotType<ApprovalRequiredAIFunction>(host.Tools.Single(t => t.Name == "explore"));
+        Assert.Contains("delegate", ToolNames.All);
+        Assert.DoesNotContain("delegate", ToolNames.AlwaysApproval);
+        Assert.IsNotType<ApprovalRequiredAIFunction>(host.Tools.Single(t => t.Name == "delegate"));
     }
 
     [Fact]
-    public void Allow_list_excludes_every_write_tool_and_explore_itself()
+    public void Every_profile_is_read_only_and_cannot_delegate_further()
     {
-        foreach (var name in ToolNames.AlwaysApproval) Assert.DoesNotContain(name, ToolNames.ExploreAllowed);
-        Assert.DoesNotContain(ToolNames.RunShell, ToolNames.ExploreAllowed);
-        Assert.DoesNotContain(ToolNames.Explore, ToolNames.ExploreAllowed);
-        Assert.DoesNotContain(ToolNames.BuildProject, ToolNames.ExploreAllowed);
-        Assert.DoesNotContain(ToolNames.RunTests, ToolNames.ExploreAllowed);
         using var host = new ToolHost();
-        var selected = ExploreSubAgent.SelectTools(host.Tools).Select(t => t.Name).ToList();
-        Assert.Contains("read_file", selected);
-        Assert.Contains("grep", selected);
-        Assert.All(selected, n => Assert.Contains(n, ToolNames.ExploreAllowed));
-        Assert.DoesNotContain("write_file", selected);
-        Assert.DoesNotContain("run_shell", selected);
+        string[] forbidden = [..ToolNames.AlwaysApproval, ToolNames.RunShell, ToolNames.Delegate, ToolNames.BuildProject, ToolNames.RunTests];
+        Assert.All(SubAgentProfile.All, p =>
+        {
+            Assert.Empty(p.AllowedTools.Intersect(forbidden));
+            var selected = SubAgent.SelectTools(host.Tools, p.AllowedTools).Select(t => t.Name).ToList();
+            Assert.Contains("read_file", selected);
+            Assert.Contains("git_diff", selected);
+        });
+    }
+
+    [Fact]
+    public void An_approval_gated_tool_is_dropped_even_when_it_is_on_the_allow_list()
+    {
+        using var host = new ToolHost();
+        var selected = SubAgent.SelectTools(host.Tools, new HashSet<string> { "read_file", "write_file", "run_shell" });
+        Assert.Equal(["read_file"], selected.Select(t => t.Name));
+    }
+
+    [Fact]
+    public void A_sub_agent_that_calls_a_tool_it_was_not_given_changes_nothing()
+    {
+        using var host = new ToolHost();
+        var client = new FakeChatClient().Call("write_file", new Dictionary<string, object?> { ["path"] = "a.txt", ["content"] = "x" }).Say("could not write");
+        Assert.StartsWith("could not write", Run(host, client, ("task", "write a file")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(host.Dir.Path));
+    }
+
+    [Fact]
+    public void The_profile_decides_instructions_tools_and_limits()
+    {
+        using var host = new ToolHost();
+        var client = new FakeChatClient().Say(new string('a', 2500));
+        var text = Run(host, client, ("task", "review the change"), ("profile", "Review"), ("context", "adds a cache"), ("expected_output", "a list of defects"));
+        Assert.DoesNotContain("[answer truncated]", text);   // more room than research has
+        Assert.Equal(SubAgentProfile.Review.MaxOutputTokens, client.Options[0]!.MaxOutputTokens);
+        Assert.Contains("get_diagnostics", client.Options[0]!.Tools!.Select(t => t.Name));
+        Assert.Equal(SubAgentProfile.Review.Instructions, client.Requests[0][0].Text);
+        Assert.Equal("review the change\n\nContext from the calling agent:\nadds a cache\n\nExpected output:\na list of defects", client.Requests[0][1].Text);
+
+        var research = new FakeChatClient().Say("ok");
+        Run(host, research, ("task", "q"));
+        Assert.Equal(SubAgentProfile.Research.Instructions, research.Requests[0][0].Text);
+        Assert.Equal("q", research.Requests[0][1].Text);
+    }
+
+    [Fact]
+    public void An_unknown_profile_is_an_error_that_names_the_known_ones_and_starts_nothing()
+    {
+        using var host = new ToolHost();
+        var client = new FakeChatClient().Say("never");
+        Assert.Equal("ERROR [delegate.failed]: unknown profile 'edit'; use one of: research, review.", Run(host, client, ("task", "q"), ("profile", "edit")));
+        Assert.Empty(client.Requests);
+    }
+
+    [Fact]
+    public void Delegations_per_turn_are_limited_and_the_next_turn_starts_from_zero()
+    {
+        using var host = new ToolHost();
+        var client = new FakeChatClient();
+        for (var i = 0; i <= SubAgent.MaxRunsPerTurn; i++) client.Say("ok");
+        for (var i = 0; i < SubAgent.MaxRunsPerTurn; i++) Assert.StartsWith("ok", Run(host, client, ("task", "q")));
+        Assert.Contains($"limit of {SubAgent.MaxRunsPerTurn} delegations", Run(host, client, ("task", "q")));
+        Assert.Equal(SubAgent.MaxRunsPerTurn, client.Requests.Count);
+
+        host.Services.GetRequiredService<SubAgentHost>().Usage.Take();   // the runner closes the turn
+        Assert.StartsWith("ok", Run(host, client, ("task", "q")));
+    }
+
+    [Fact]
+    public async Task In_a_plan_mode_turn_the_runner_reports_each_step_under_the_delegate_call()
+    {
+        using var host = new ToolHost();
+        var subAgents = host.Services.GetRequiredService<SubAgentHost>();
+        subAgents.Client = new FakeChatClient().Call("grep", new Dictionary<string, object?> { ["pattern"] = "x" }).Say("Found in src/A.cs:12");
+        var main = new FakeChatClient().Call("delegate", new Dictionary<string, object?> { ["task"] = "where is x?" }, "d1").Say("done");
+        var runner = new AgentRunner(Harness.BuildAgent(main, host.Dir.Path, [host.Tools.Single(t => t.Name == "delegate")]), "fake", "m", "cfg", new MemorySessionStore(),
+            new ScriptedApprovals(), new RecordingHooks(), subAgentUsage: subAgents.Usage, subAgentProgress: subAgents.Progress);
+
+        var events = new List<AgentEvent>();
+        await foreach (var e in runner.RunTurnAsync(await runner.NewSessionAsync(default), "go", default)) events.Add(e);
+
+        Assert.DoesNotContain(events, e => e is ApprovalRequested or TurnError);
+        var step = Assert.Single(events.OfType<SubAgentActivity>());
+        Assert.Equal(("d1", "grep", "x"), (step.ParentCallId, step.ToolName, step.Arguments!["pattern"]?.ToString()));
+        var order = events.Where(e => e is ToolCallStarted or SubAgentActivity or ToolCallCompleted).Select(e => e.GetType().Name);
+        Assert.Equal([nameof(ToolCallStarted), nameof(SubAgentActivity), nameof(ToolCallCompleted)], order);
+        Assert.StartsWith("Found in src/A.cs:12", events.OfType<ToolCallCompleted>().Single().Result);
+        Assert.True(events.OfType<TurnCompleted>().Single().SubAgentTokens > 0);
     }
 
     [Fact]
@@ -43,28 +121,28 @@ public class ExploreToolTests
     {
         using var host = new ToolHost();
         var client = new FakeChatClient().Call("grep", new Dictionary<string, object?> { ["pattern"] = "x" }).Say("Found in src/A.cs:12");
-        var text = Run(host, client, ("question", "where is x?"), ("paths", "src/**"));
+        var text = Run(host, client, ("task", "where is x?"), ("context", "Start in src/**"));
         Assert.StartsWith("Found in src/A.cs:12", text);
         Assert.Equal(2, client.Requests.Count);
         var offered = client.Options[0]!.Tools!.Select(t => t.Name).ToList();
         Assert.DoesNotContain("write_file", offered);
         Assert.DoesNotContain("run_shell", offered);
-        Assert.DoesNotContain("explore", offered);
-        Assert.Contains("Start with these paths: src/**", client.Snapshots[0]);
-        Assert.Equal(ExploreSubAgent.MaxOutputTokens, client.Options[0]!.MaxOutputTokens);
+        Assert.DoesNotContain("delegate", offered);
+        Assert.Contains("Context from the calling agent: Start in src/**", client.Snapshots[0]);
+        Assert.Equal(SubAgentProfile.Research.MaxOutputTokens, client.Options[0]!.MaxOutputTokens);
     }
 
     [Fact]
     public void Usage_of_every_sub_agent_call_is_reported_to_the_holder()
     {
         using var host = new ToolHost();
-        var holder = host.Services.GetRequiredService<ExploreClientHolder>();
+        var holder = host.Services.GetRequiredService<SubAgentHost>();
         holder.Usage.Take();
         var client = new FakeChatClient()
             .Enqueue(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("g1", "grep", new Dictionary<string, object?> { ["pattern"] = "x" })]))
                 { Usage = new UsageDetails { InputTokenCount = 100, OutputTokenCount = 7, CachedInputTokenCount = 60 } })
             .Say("Found in src/A.cs:12");   // 10 in / 5 out
-        Run(host, client, ("question", "where is x?"));
+        Run(host, client, ("task", "where is x?"));
         Assert.Equal((110L, 12L, 60L, 2), holder.Usage.Take());
         Assert.Equal((0L, 0L, 0L, 0), holder.Usage.Take());   // taking resets
     }
@@ -73,13 +151,13 @@ public class ExploreToolTests
     public async Task Usage_spent_before_a_timeout_and_by_the_closing_call_is_still_reported()
     {
         using var host = new ToolHost();
-        var holder = new ExploreClientHolder { Client = new SlowAfterFirstFinding(hang: true, firstUsage: new UsageDetails { InputTokenCount = 300, OutputTokenCount = 20 },
+        var holder = new SubAgentHost { Client = new SlowAfterFirstFinding(hang: true, firstUsage: new UsageDetails { InputTokenCount = 300, OutputTokenCount = 20 },
             finalUsage: new UsageDetails { InputTokenCount = 400, OutputTokenCount = 30, TotalTokenCount = 430 }) };
-        var agent = new ExploreSubAgent(host.Services, holder, "p") { Timeout = TimeSpan.FromMilliseconds(150) };
+        var agent = new SubAgent(host.Services, holder) { Timeout = TimeSpan.FromMilliseconds(150) };
 
-        var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
+        var text = await agent.RunAsync(new("where is x?"), CancellationToken.None);
 
-        Assert.Contains("[explore used 430 tokens]", text);
+        Assert.Contains("[delegate used 430 tokens]", text);
         Assert.Equal((700L, 50L, 0L, 2), holder.Usage.Take());
     }
 
@@ -111,17 +189,17 @@ public class ExploreToolTests
         using var host = new ToolHost();
         var closingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closing = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holder = new ExploreClientHolder { Client = new GatedClosingCall(closingStarted, closing) };
-        var agent = new ExploreSubAgent(host.Services, holder, "p") { Timeout = TimeSpan.FromMilliseconds(100) };
+        var holder = new SubAgentHost { Client = new GatedClosingCall(closingStarted, closing) };
+        var agent = new SubAgent(host.Services, holder) { Timeout = TimeSpan.FromMilliseconds(100) };
 
-        var run = agent.RunAsync("where is x?", null, CancellationToken.None);
+        var run = agent.RunAsync(new("where is x?"), CancellationToken.None);
         await closingStarted.Task;
 
         // While the closing call is in flight the tool call has not returned: the main agent is still waiting for it, so the runner
         // cannot reach the end of the turn. That is what closes the window in the normal path.
         Assert.False(run.IsCompleted);
         closing.SetResult(ClosingAnswer);
-        Assert.Contains("[explore used 430 tokens]", await run);
+        Assert.Contains("[delegate used 430 tokens]", await run);
 
         Assert.Equal((700L, 50L, 0L, 2), holder.Usage.Take());   // already recorded when the tool result exists
         Assert.Equal((0L, 0L, 0L, 0), holder.Usage.TakeLate());
@@ -133,10 +211,10 @@ public class ExploreToolTests
         using var host = new ToolHost();
         var closingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closing = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holder = new ExploreClientHolder { Client = new GatedClosingCall(closingStarted, closing) };
-        var agent = new ExploreSubAgent(host.Services, holder, "p") { Timeout = TimeSpan.FromMilliseconds(100) };
+        var holder = new SubAgentHost { Client = new GatedClosingCall(closingStarted, closing) };
+        var agent = new SubAgent(host.Services, holder) { Timeout = TimeSpan.FromMilliseconds(100) };
 
-        var run = agent.RunAsync("where is x?", null, CancellationToken.None);
+        var run = agent.RunAsync(new("where is x?"), CancellationToken.None);
         await closingStarted.Task;
         Assert.Equal((300L, 20L, 0L, 1), holder.Usage.Take());   // the turn is closed under the call (what the runner does when a turn is abandoned)
         closing.SetResult(ClosingAnswer);
@@ -166,13 +244,13 @@ public class ExploreToolTests
         using var host = new ToolHost();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var response = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holder = new ExploreClientHolder { Client = new DeafClient(started, response) };
+        var holder = new SubAgentHost { Client = new DeafClient(started, response) };
         var late = new List<(long In, long Out, long Cached, int Calls)>();
         holder.Usage.LateSink = (i, o, c, n) => late.Add((i, o, c, n));
-        var agent = new ExploreSubAgent(host.Services, holder, "p");
+        var agent = new SubAgent(host.Services, holder);
         using var cts = new CancellationTokenSource();
 
-        var run = agent.RunAsync("where is x?", null, cts.Token);
+        var run = agent.RunAsync(new("where is x?"), cts.Token);
         await started.Task;
         cts.Cancel();                                            // Ctrl+C
         Assert.Equal((0L, 0L, 0L, 0), holder.Usage.Take());      // the runner closes the cancelled turn: nothing known yet
@@ -258,7 +336,7 @@ public class ExploreToolTests
     public void Long_answers_are_truncated()
     {
         using var host = new ToolHost();
-        var text = Run(host, new FakeChatClient().Say(new string('a', 5000)), ("question", "q"));
+        var text = Run(host, new FakeChatClient().Say(new string('a', 5000)), ("task", "q"));
         Assert.Contains("[answer truncated]", text);
         Assert.True(text.Length < 1700);
     }
@@ -267,26 +345,26 @@ public class ExploreToolTests
     public void Failures_become_error_text()
     {
         using var host = new ToolHost();
-        Assert.StartsWith("ERROR [explore.failed]", Run(host, new FakeChatClient(), ("question", "q"))); // script exhausted -> throws inside
-        Assert.StartsWith("ERROR [explore.failed]", Run(host, new FakeChatClient(), ("question", " ")));
+        Assert.StartsWith("ERROR [delegate.failed]", Run(host, new FakeChatClient(), ("task", "q"))); // script exhausted -> throws inside
+        Assert.StartsWith("ERROR [delegate.failed]", Run(host, new FakeChatClient(), ("task", " ")));
     }
 
     [Fact]
     public async Task Without_client_the_tool_reports_an_error()
     {
         using var host = new ToolHost();
-        Assert.StartsWith("ERROR [explore.failed]", await host.Call("explore", ("question", "q")));
+        Assert.StartsWith("ERROR [delegate.failed]", await host.Call("delegate", ("task", "q")));
     }
 
     [Fact]
     public async Task Timeout_returns_error_and_caller_cancellation_propagates()
     {
         using var host = new ToolHost();
-        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = new HangingClient() }, "p") { Timeout = TimeSpan.FromMilliseconds(100) };
-        Assert.Contains("timed out", await agent.RunAsync("q", null, CancellationToken.None));
+        var agent = new SubAgent(host.Services, new SubAgentHost { Client = new HangingClient() }) { Timeout = TimeSpan.FromMilliseconds(100) };
+        Assert.Contains("timed out", await agent.RunAsync(new("q"), CancellationToken.None));
         using var cts = new CancellationTokenSource();
-        var agent2 = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = new HangingClient() }, "p");
-        var task = agent2.RunAsync("q", null, cts.Token);
+        var agent2 = new SubAgent(host.Services, new SubAgentHost { Client = new HangingClient() });
+        var task = agent2.RunAsync(new("q"), cts.Token);
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
     }
@@ -316,19 +394,19 @@ public class ExploreToolTests
     {
         using var host = new ToolHost();
         var client = new SlowAfterFirstFinding(hang: true);
-        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = client }, "p") { Timeout = TimeSpan.FromMilliseconds(150) };
+        var agent = new SubAgent(host.Services, new SubAgentHost { Client = client }) { Timeout = TimeSpan.FromMilliseconds(150) };
 
-        var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
+        var text = await agent.RunAsync(new("where is x?"), CancellationToken.None);
 
         Assert.StartsWith("Found so far: src/A.cs:3", text);
         Assert.Contains("timed out after 0s; this answer is based only on what was found until then", text);
-        Assert.Contains("[explore used 42 tokens]", text);
+        Assert.Contains("[delegate used 42 tokens]", text);
         Assert.DoesNotContain("ERROR", text);
         var (messages, options) = client.Requests[^1];
         Assert.IsType<NoneChatToolMode>(options!.ToolMode);                       // no further tool calls possible
-        Assert.Equal(ExploreSubAgent.MaxOutputTokens, options.MaxOutputTokens);
+        Assert.Equal(SubAgentProfile.Research.MaxOutputTokens, options.MaxOutputTokens);
         Assert.Contains(messages, m => m.Contents.Any(c => c is FunctionResultContent));   // the grep result found before the timeout
-        Assert.Equal(ExploreSubAgent.FinalAnswerRequest, messages[^1].Text);
+        Assert.Equal(SubAgent.FinalAnswerRequest, messages[^1].Text);
         Assert.Equal(ChatRole.System, messages[0].Role);
         Assert.False(client.Disposed);                                             // the shared client of the main agent stays usable
     }
@@ -338,21 +416,21 @@ public class ExploreToolTests
     {
         using var host = new ToolHost();
         var client = new SlowAfterFirstFinding(hang: false);
-        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = client }, "p");
+        var agent = new SubAgent(host.Services, new SubAgentHost { Client = client });
 
-        var text = await agent.RunAsync("where is x?", null, CancellationToken.None);
+        var text = await agent.RunAsync(new("where is x?"), CancellationToken.None);
 
         Assert.StartsWith("Found so far: src/A.cs:3", text);
-        Assert.Contains($"reached the limit of {ExploreSubAgent.MaxIterations} iterations", text);
+        Assert.Contains($"reached the limit of {SubAgentProfile.Research.MaxIterations} iterations", text);
     }
 
     [Fact]
     public async Task When_the_closing_call_fails_too_the_timeout_error_is_reported()
     {
         using var host = new ToolHost();
-        var agent = new ExploreSubAgent(host.Services, new ExploreClientHolder { Client = new SlowAfterFirstFinding(hang: true, final: null) }, "p") { Timeout = TimeSpan.FromMilliseconds(150) };
-        var text = await agent.RunAsync("q", null, CancellationToken.None);
-        Assert.StartsWith("ERROR [explore.failed]", text);
+        var agent = new SubAgent(host.Services, new SubAgentHost { Client = new SlowAfterFirstFinding(hang: true, final: null) }) { Timeout = TimeSpan.FromMilliseconds(150) };
+        var text = await agent.RunAsync(new("q"), CancellationToken.None);
+        Assert.StartsWith("ERROR [delegate.failed]", text);
         Assert.Contains("timed out", text);
     }
 
@@ -362,14 +440,14 @@ public class ExploreToolTests
         using var host = new ToolHost();
         File.WriteAllText(Path.Combine(host.Dir.Path, "big.cs"), string.Join('\n', Enumerable.Range(1, 3000).Select(i => $"// line {i} {new string('y', 30)}")));
         var main = await host.Call("read_file", ("path", "big.cs"));
-        Assert.True(main.Length > ExploreSubAgent.MaxToolResultChars);
+        Assert.True(main.Length > SubAgentProfile.Research.MaxToolResultChars);
 
         var client = new FakeChatClient().Call("read_file", new Dictionary<string, object?> { ["path"] = "big.cs" }, "r1").Say("done");
-        host.Services.GetRequiredService<ExploreClientHolder>().Client = client;
-        await host.Call("explore", ("question", "q"));
+        host.Services.GetRequiredService<SubAgentHost>().Client = client;
+        await host.Call("delegate", ("task", "q"));
 
         var seen = client.Requests[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single().Result!.ToString()!;
-        Assert.True(seen.Length < ExploreSubAgent.MaxToolResultChars + 200, seen.Length.ToString());
+        Assert.True(seen.Length < SubAgentProfile.Research.MaxToolResultChars + 200, seen.Length.ToString());
         Assert.Contains("output truncated for the sub-agent", seen);
         Assert.StartsWith("big.cs (3000 lines total", seen);
         Assert.Matches(@"\n\d+\t// line \d+ y{30}\n\[output truncated", seen);   // cut after a complete line
@@ -379,17 +457,17 @@ public class ExploreToolTests
     public void The_sub_agent_uses_the_tool_set_selected_for_the_workspace()
     {
         using var host = new ToolHost();
-        var holder = host.Services.GetRequiredService<ExploreClientHolder>();
+        var holder = host.Services.GetRequiredService<SubAgentHost>();
         holder.Tools = new ToolFeatures(false, false, false).Select(host.Tools);
         var client = new FakeChatClient().Say("ok");
-        Run(host, client, ("question", "q"));
+        Run(host, client, ("task", "q"));
         var offered = client.Options[0]!.Tools!.Select(t => t.Name).ToList();
         Assert.DoesNotContain("knowledge_search", offered);
         Assert.Contains("read_file", offered);
 
         holder.Tools = null;   // no selection made (tests, other hosts): every registered read-only tool
         var all = new FakeChatClient().Say("ok");
-        Run(host, all, ("question", "q"));
+        Run(host, all, ("task", "q"));
         Assert.Contains("knowledge_search", all.Options[0]!.Tools!.Select(t => t.Name));
     }
 

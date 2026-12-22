@@ -236,10 +236,10 @@ public class LoopAndCompositionTests
             await using var sp = BuildProvider(root, Path.Combine(root, "cfg"));
             var host = sp.GetRequiredService<SessionHost>();
             await host.InitializeAsync(default);
-            var sub = sp.GetRequiredService<Ass.Agent.Tools.ExploreClientHolder>().Usage;
+            var sub = sp.GetRequiredService<Ass.Agent.Tools.SubAgentHost>().Usage;
             var totals = sp.GetRequiredService<SessionUsage>();
 
-            var run = sub.Begin();   // an explore call starts in a turn ...
+            var run = sub.Begin();   // a delegate call starts in a turn ...
             sub.Take();              // ... the turn is cancelled and closed under it ...
             run.Add(LateCall);       // ... and the call completes afterwards: no further turn, no command, nothing else happens
 
@@ -265,7 +265,7 @@ public class LoopAndCompositionTests
             await using var sp = BuildProvider(root, Path.Combine(root, "cfg"), summarizer: new FixedSummarizer(Result<string>.Ok("SUMMARY")));
             var host = sp.GetRequiredService<SessionHost>();
             await host.InitializeAsync(default);
-            var sub = sp.GetRequiredService<Ass.Agent.Tools.ExploreClientHolder>().Usage;
+            var sub = sp.GetRequiredService<Ass.Agent.Tools.SubAgentHost>().Usage;
             var totals = sp.GetRequiredService<SessionUsage>();
             if (reset != "model") await foreach (var _ in host.RunTurnAsync("hi", default)) { }   // a model change after a turn needs a confirmation
             var saved = host.CurrentSessionId!;

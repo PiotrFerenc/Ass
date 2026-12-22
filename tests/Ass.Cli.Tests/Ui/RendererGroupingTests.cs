@@ -181,6 +181,27 @@ public class RendererGroupingTests
         Assert.EndsWith(" grep(path=b.cs) ...", rows[1]);
     }
 
+    private static AgentEvent Step(string parent, string tool = "grep") => new SubAgentActivity(parent, tool, new Dictionary<string, object?> { ["pattern"] = "x" });
+
+    [Fact]
+    public void Sub_agent_steps_are_shown_in_the_running_line_and_leave_nothing_behind()
+    {
+        Assert.EndsWith(" delegate > grep(pattern=x) ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Step("a", "glob"), Step("a"))));
+        Assert.EndsWith(" delegate x2 > grep(pattern=x) ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"))));
+        Assert.EndsWith(" delegate(path=a.cs) ...", ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"), Done("b", "delegate"))[^1]);
+        Assert.Equal(["v delegate(path=a.cs)"], ScreenAfter(Started("a", "delegate"), Step("a"), Done("a", "delegate"), Step("a")));
+    }
+
+    [Fact]
+    public void Sub_agent_steps_are_not_logged_without_animation()
+    {
+        var (r, c) = Make(animate: false);
+        r.Render(Started("a", "delegate"));
+        var before = c.Output;
+        r.Render(Step("a"));
+        Assert.Equal(before, c.Output);
+    }
+
     [Fact]
     public void Failure_among_parallel_calls_keeps_its_own_line() =>
         Assert.Equal(["v read_file(path=a.cs)", "x read_file(path=b.cs) failed: ERROR boom", "v read_file(path=c.cs)"],

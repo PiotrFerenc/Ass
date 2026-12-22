@@ -280,14 +280,14 @@ public class ExtraCommandTests
     }
 
     [Fact]
-    public async Task Usage_command_says_how_much_the_explore_sub_agent_spent()
+    public async Task Usage_command_says_how_much_sub_agents_spent()
     {
         var u = new SessionUsage();
         u.Add(5000, 500, lastCallInput: 900, subAgent: 4200);
         var (ctx, c, r) = Make(new SlashServices { Usage = u });
         await r.TryExecuteAsync("/usage", ctx);
         Assert.Contains("5,000 in", c.Output);
-        Assert.Contains("of which the explore sub-agent: 4,200 tokens", c.Output);
+        Assert.Contains("of which sub-agents: 4,200 tokens", c.Output);
     }
 
     [Fact]
