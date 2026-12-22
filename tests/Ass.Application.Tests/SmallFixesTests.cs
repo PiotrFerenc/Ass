@@ -1,4 +1,5 @@
 using Ass.Application.Abstractions;
+using Ass.Application.Common;
 using Ass.Application.Features.Build;
 using Ass.Application.Features.Ef;
 using Ass.Application.Features.Lessons;
@@ -18,7 +19,7 @@ public class EfRunnerTests
     }
 
     private static async Task<EfRun> Run(Shell shell) =>
-        (await EfRunner.Run("dotnet ef migrations list", null, null, true, shell, new FakePolicy(), new FakeSettings(new AssSettings()), null, default)).Value;
+        (await new CommandExecutor(shell, new FakePolicy(), new FakeSettings(new AssSettings())).RunEfAsync("dotnet ef migrations list", null, null, approved: false, default)).Value;
 
     [Fact]
     public async Task Missing_tool_is_reported_only_for_a_failed_run()

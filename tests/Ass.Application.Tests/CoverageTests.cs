@@ -587,7 +587,7 @@ public class CoverageHandlerTests
         + CoberturaMergerTests.Class("/usr/lib/Sdk.cs", CoberturaMergerTests.Line(1, 1)));
 
     private static CoverageRunHandler RunHandler(Shell shell, FakeCoverageStore store, Policy? policy = null, Dictionary<string, string>? repo = null, AssSettings? settings = null) =>
-        new(shell, policy ?? new Policy(), new FakeSettings(settings ?? new AssSettings()), new Fs(repo ?? Repo()), store, null, new Clock(Now));
+        new(new CommandExecutor(shell, policy ?? new Policy(), new FakeSettings(settings ?? new AssSettings())), new Fs(repo ?? Repo()), store, new Clock(Now));
 
     // ---- coverage_run ----
 

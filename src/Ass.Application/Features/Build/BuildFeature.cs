@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Ass.Application.Abstractions;
 using Ass.Application.Common;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -72,76 +71,43 @@ public static class BuildCommands
     private static string Target(string? project) => string.IsNullOrWhiteSpace(project) ? "" : " " + project.Trim();
 }
 
-internal static class BuildRunner
+internal static class TestReports
 {
-    private const int MaxOutputBytes = 1024 * 1024;
-    private const int RawTailChars = 2000;
-    internal static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(30);
-
-    /// <summary>
-    /// <paramref name="policyCommand"/> is the command the policy judges when it differs from the one that runs: coverage_run appends
-    /// switches the caller cannot influence (collector, results directory under .ass/coverage) to a command that is otherwise the one
-    /// run_tests would run, and it is that run_tests command the policy is asked about.
-    /// </summary>
-    public static async Task<Result<(ShellResult Shell, string? Root)>> Run(string command, string? project, IShellRunner runner, ICommandPolicy policy,
-        ISettingsProvider settingsProvider, IWorkspaceRoot? workspace, CancellationToken ct, string? policyCommand = null)
-    {
-        if (!string.IsNullOrWhiteSpace(project) && workspace is not null)
-        {
-            var resolved = workspace.Resolve(project.Trim());
-            if (resolved.IsFailure) return Result<(ShellResult, string?)>.Fail(resolved.Error!);
-        }
-        var evaluation = policy.Evaluate(policyCommand ?? command);
-        if (evaluation.Decision != CommandDecision.Allow)
-            return Result<(ShellResult, string?)>.Fail("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
-
-        var settings = await settingsProvider.LoadAsync(ct);
-        var timeout = settings.ShellTimeout > MaxTimeout ? MaxTimeout : settings.ShellTimeout;
-        var r = await runner.RunAsync(new ShellRequest(command, null, timeout, MaxOutputBytes), ct);
-        return r.IsFailure ? Result<(ShellResult, string?)>.Fail(r.Error!) : Result<(ShellResult, string?)>.Ok((r.Value, workspace?.RootPath));
-    }
-
     /// <summary>What a finished <c>dotnet test</c> says: shared by run_tests and coverage_run, so both judge a run the same way.</summary>
-    public static TestReport ReportTests(ShellResult shell, string? root)
+    public static TestReport From(CommandRun run)
     {
+        var (shell, root) = run;
         var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
         var build = MSBuildOutputParser.ParseLines(lines, root);
         var tests = DotnetTestOutputParser.ParseLines(lines, root);
-        var ok = shell.ExitCode == 0 && !shell.TimedOut && tests.Failed == 0;
+        var ok = run.Succeeded && tests.Failed == 0;
         var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
         return new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,
-            !ok && !buildFailed && tests.Failures.Count == 0 ? Tail(shell.Output) : null);
-    }
-
-    public static string? Tail(string output)
-    {
-        var t = output.Trim();
-        return t.Length == 0 ? null : t.Length <= RawTailChars ? t : "..." + t[^RawTailChars..];
+            !ok && !buildFailed && tests.Failures.Count == 0 ? run.Tail() : null);
     }
 }
 
-internal sealed class BuildProjectHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IWorkspaceRoot? workspace = null)
+internal sealed class BuildProjectHandler(CommandExecutor commands)
     : IRequestHandler<BuildProjectQuery, Result<BuildReport>>
 {
     public async ValueTask<Result<BuildReport>> Handle(BuildProjectQuery r, CancellationToken ct)
     {
-        var run = await BuildRunner.Run(BuildCommands.Build(r.Project, r.Configuration), r.Project, runner, policy, settings, workspace, ct);
+        var run = await commands.RunAsync(new CommandSpec(BuildCommands.Build(r.Project, r.Configuration)) { Paths = [r.Project] }, ct);
         if (run.IsFailure) return Result<BuildReport>.Fail(run.Error!);
         var (shell, root) = run.Value;
         var diags = MSBuildOutputParser.Parse(shell.Output, root);
-        var ok = shell.ExitCode == 0 && !shell.TimedOut;
+        var ok = run.Value.Succeeded;
         return Result<BuildReport>.Ok(new BuildReport(ok, shell.ExitCode, shell.TimedOut, diags,
-            !ok && diags.ErrorCount == 0 ? BuildRunner.Tail(shell.Output) : null));
+            !ok && diags.ErrorCount == 0 ? run.Value.Tail() : null));
     }
 }
 
-internal sealed class RunTestsHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IWorkspaceRoot? workspace = null)
+internal sealed class RunTestsHandler(CommandExecutor commands)
     : IRequestHandler<RunTestsQuery, Result<TestReport>>
 {
     public async ValueTask<Result<TestReport>> Handle(RunTestsQuery r, CancellationToken ct)
     {
-        var run = await BuildRunner.Run(BuildCommands.Test(r.Project, r.Filter), r.Project, runner, policy, settings, workspace, ct);
-        if (run.IsFailure) return Result<TestReport>.Fail(run.Error!);
-        return Result<TestReport>.Ok(BuildRunner.ReportTests(run.Value.Shell, run.Value.Root));
+        var run = await commands.RunAsync(new CommandSpec(BuildCommands.Test(r.Project, r.Filter)) { Paths = [r.Project] }, ct);
+        return run.IsFailure ? Result<TestReport>.Fail(run.Error!) : TestReports.From(run.Value);
     }
 }

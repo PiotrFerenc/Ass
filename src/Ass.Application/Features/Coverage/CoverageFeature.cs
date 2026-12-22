@@ -175,8 +175,7 @@ internal static class CoverageScope
     }
 }
 
-internal sealed class CoverageRunHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IFileSystem files, ICoverageStore store,
-    IWorkspaceRoot? workspace = null, TimeProvider? clock = null) : IRequestHandler<CoverageRunQuery, Result<CoverageRunReport>>
+internal sealed class CoverageRunHandler(CommandExecutor commands, IFileSystem files, ICoverageStore store, TimeProvider? clock = null) : IRequestHandler<CoverageRunQuery, Result<CoverageRunReport>>
 {
     private const int MaxProjects = 300;
     private const int MaxConcurrentReads = 8;
@@ -198,13 +197,12 @@ internal sealed class CoverageRunHandler(IShellRunner runner, ICommandPolicy pol
         try
         {
             var command = $"{testCommand} --collect:\"{collect}\" --results-directory \"{run.RelativePath}\"";
-            var ran = await BuildRunner.Run(command, r.Project, runner, policy, settings, workspace, ct, policyCommand: testCommand).ConfigureAwait(false);
+            var ran = await commands.RunAsync(new CommandSpec(command) { Paths = [r.Project], PolicyCommand = testCommand }, ct).ConfigureAwait(false);
             if (ran.IsFailure) return Result<CoverageRunReport>.Fail(ran.Error!);
-            var (shell, root) = ran.Value;
-            var tests = BuildRunner.ReportTests(shell, root);
+            var tests = TestReports.From(ran.Value);
 
             var raw = store.RawReports(run);
-            if (raw.Count == 0) return new CoverageRunReport(tests, null, WhyNoReport(tests, shell.Output), 0);
+            if (raw.Count == 0) return new CoverageRunReport(tests, null, WhyNoReport(tests, ran.Value.Shell.Output), 0);
 
             var stamps = new Dictionary<string, SourceStamp?>(StringComparer.Ordinal);
             SourceStamp? StampOf(string relative) => stamps.TryGetValue(relative, out var s) ? s : stamps[relative] = store.Stamp(relative);

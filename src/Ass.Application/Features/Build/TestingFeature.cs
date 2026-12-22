@@ -194,13 +194,13 @@ public static class ListTestsOutputParser
     }
 }
 
-internal sealed class ListTestsHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IWorkspaceRoot? workspace = null)
+internal sealed class ListTestsHandler(CommandExecutor commands)
     : IRequestHandler<ListTestsQuery, Result<ListTestsReport>>
 {
     public async ValueTask<Result<ListTestsReport>> Handle(ListTestsQuery r, CancellationToken ct)
     {
         var command = "dotnet test" + (string.IsNullOrWhiteSpace(r.Project) ? "" : " " + r.Project.Trim()) + " --list-tests --nologo";
-        var run = await BuildRunner.Run(command, r.Project, runner, policy, settings, workspace, ct);
+        var run = await commands.RunAsync(new CommandSpec(command) { Paths = [r.Project] }, ct);
         if (run.IsFailure) return Result<ListTestsReport>.Fail(run.Error!);
         var (shell, root) = run.Value;
         var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
@@ -208,14 +208,14 @@ internal sealed class ListTestsHandler(IShellRunner runner, ICommandPolicy polic
         var build = MSBuildOutputParser.ParseLines(lines, root);
         var filter = r.Filter?.Trim();
         var tests = string.IsNullOrEmpty(filter) ? all : all.Where(t => t.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
-        var ok = shell.ExitCode == 0 && !shell.TimedOut;
+        var ok = run.Value.Succeeded;
         return Result<ListTestsReport>.Ok(new ListTestsReport(ok, shell.ExitCode, shell.TimedOut, tests, all.Count, build,
-            !ok && build.ErrorCount == 0 ? BuildRunner.Tail(shell.Output) : null));
+            !ok && build.ErrorCount == 0 ? run.Value.Tail() : null));
     }
 }
 
-internal sealed class RunAffectedTestsHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IFileSystem files, IGitService git,
-    IWorkspaceRoot? workspace = null) : IRequestHandler<RunAffectedTestsQuery, Result<AffectedTestsReport>>
+internal sealed class RunAffectedTestsHandler(CommandExecutor commands, IFileSystem files, IGitService git)
+    : IRequestHandler<RunAffectedTestsQuery, Result<AffectedTestsReport>>
 {
     private const int MaxProjects = 300;
     private const int MaxConcurrentReads = 8;
@@ -244,16 +244,9 @@ internal sealed class RunAffectedTestsHandler(IShellRunner runner, ICommandPolic
         foreach (var t in plan.Targets)
         {
             if (BuildCommands.ValidateProject(t.Project) is not null) { notes.Add($"Skipped project with unsupported characters in its path: {t.Project}"); continue; }
-            var run = await BuildRunner.Run(TestMapping.Command(t.Project, t.Filter), t.Project, runner, policy, settings, workspace, ct);
+            var run = await commands.RunAsync(new CommandSpec(TestMapping.Command(t.Project, t.Filter)) { Paths = [t.Project] }, ct);
             if (run.IsFailure) return Result<AffectedTestsReport>.Fail(run.Error!);
-            var (shell, root) = run.Value;
-            var lines = MSBuildOutputParser.SplitLines(shell.Output);   // split once for both parsers
-            var build = MSBuildOutputParser.ParseLines(lines, root);
-            var tests = DotnetTestOutputParser.ParseLines(lines, root);
-            var ok = shell.ExitCode == 0 && !shell.TimedOut && tests.Failed == 0;
-            var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
-            runs.Add(new AffectedRun(t.Project, t.Filter, new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,
-                !ok && !buildFailed && tests.Failures.Count == 0 ? BuildRunner.Tail(shell.Output) : null)));
+            runs.Add(new AffectedRun(t.Project, t.Filter, TestReports.From(run.Value)));
         }
         return Result<AffectedTestsReport>.Ok(new AffectedTestsReport(changed, runs, notes, plan.OmittedTargets));
     }

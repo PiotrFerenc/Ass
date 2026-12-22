@@ -1,4 +1,5 @@
 using Ass.Application.Abstractions;
+using Ass.Application.Common;
 using Ass.Application.Features.Ef;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -49,13 +50,13 @@ public class EfHandlerTests
     public async Task A_project_outside_the_workspace_is_refused_before_anything_runs()
     {
         var shell = new Shell(_ => new Reply(0, ""));
-        var project = await new ListMigrationsHandler(shell, Allow, Settings, new Root()).Handle(new ListMigrationsQuery("../other/Data.csproj"), default);
+        var project = await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings, new Root())).Handle(new ListMigrationsQuery("../other/Data.csproj"), default);
         Assert.Equal("path.outside_root", project.Error!.Code);
-        var startup = await new ListMigrationsHandler(shell, Allow, Settings, new Root()).Handle(new ListMigrationsQuery("src/Data", "../Web"), default);
+        var startup = await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings, new Root())).Handle(new ListMigrationsQuery("src/Data", "../Web"), default);
         Assert.Equal("path.outside_root", startup.Error!.Code);
         Assert.Empty(shell.Requests);
 
-        Assert.True((await new ListMigrationsHandler(shell, Allow, Settings, new Root()).Handle(new ListMigrationsQuery("src/Data", "src/Web"), default)).IsSuccess);
+        Assert.True((await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings, new Root())).Handle(new ListMigrationsQuery("src/Data", "src/Web"), default)).IsSuccess);
         Assert.Equal("dotnet ef migrations list --project src/Data --startup-project src/Web --no-color", shell.Ran.Single());
     }
 
@@ -64,9 +65,9 @@ public class EfHandlerTests
     {
         var shell = new Shell(_ => new Reply(0, ""));
         var approval = new Policy(_ => CommandDecision.RequireApproval);
-        Assert.Equal("command.denied", (await new ListMigrationsHandler(shell, approval, Settings).Handle(new ListMigrationsQuery(), default)).Error!.Code);
-        Assert.Equal("command.denied", (await new ScriptMigrationsHandler(shell, approval, Settings).Handle(new ScriptMigrationsQuery(), default)).Error!.Code);
-        var info = await new GetDbContextInfoHandler(shell, approval, Settings).Handle(new GetDbContextInfoQuery(), default);
+        Assert.Equal("command.denied", (await new ListMigrationsHandler(new CommandExecutor(shell, approval, Settings)).Handle(new ListMigrationsQuery(), default)).Error!.Code);
+        Assert.Equal("command.denied", (await new ScriptMigrationsHandler(new CommandExecutor(shell, approval, Settings)).Handle(new ScriptMigrationsQuery(), default)).Error!.Code);
+        var info = await new GetDbContextInfoHandler(new CommandExecutor(shell, approval, Settings)).Handle(new GetDbContextInfoQuery(), default);
         Assert.Equal("command.denied", info.Error!.Code);
         Assert.Equal("by policy", info.Error.Message);
         Assert.Empty(shell.Requests);
@@ -76,16 +77,16 @@ public class EfHandlerTests
     public async Task An_approved_command_runs_under_require_approval_but_never_when_denied()
     {
         var shell = new Shell(_ => new Reply(0, "Done."));
-        Assert.True((await new AddMigrationHandler(shell, ReadOnlyAllowed, Settings).Handle(new AddMigrationCommand("AddX"), default)).IsSuccess);
-        Assert.True((await new RemoveMigrationHandler(shell, ReadOnlyAllowed, Settings).Handle(new RemoveMigrationCommand(), default)).IsSuccess);
+        Assert.True((await new AddMigrationHandler(new CommandExecutor(shell, ReadOnlyAllowed, Settings)).Handle(new AddMigrationCommand("AddX"), default)).IsSuccess);
+        Assert.True((await new RemoveMigrationHandler(new CommandExecutor(shell, ReadOnlyAllowed, Settings)).Handle(new RemoveMigrationCommand(), default)).IsSuccess);
         Assert.Equal(2, shell.Requests.Count);
 
         var deny = new Policy(_ => CommandDecision.Deny, reason: null);
-        var add = await new AddMigrationHandler(shell, deny, Settings).Handle(new AddMigrationCommand("AddX"), default);
+        var add = await new AddMigrationHandler(new CommandExecutor(shell, deny, Settings)).Handle(new AddMigrationCommand("AddX"), default);
         Assert.Equal("command.denied", add.Error!.Code);
         Assert.Equal("The command is not allowed by policy.", add.Error.Message);
-        Assert.Equal("command.denied", (await new RemoveMigrationHandler(shell, deny, Settings).Handle(new RemoveMigrationCommand(), default)).Error!.Code);
-        Assert.Equal("command.denied", (await new UpdateDatabaseHandler(shell, deny, Settings).Handle(new UpdateDatabaseCommand(), default)).Error!.Code);
+        Assert.Equal("command.denied", (await new RemoveMigrationHandler(new CommandExecutor(shell, deny, Settings)).Handle(new RemoveMigrationCommand(), default)).Error!.Code);
+        Assert.Equal("command.denied", (await new UpdateDatabaseHandler(new CommandExecutor(shell, deny, Settings)).Handle(new UpdateDatabaseCommand(), default)).Error!.Code);
         Assert.Equal(2, shell.Requests.Count);
     }
 
@@ -93,8 +94,8 @@ public class EfHandlerTests
     public async Task The_configured_shell_timeout_is_used_but_never_more_than_half_an_hour()
     {
         var shell = new Shell(_ => new Reply(0, ""));
-        await new GetDbContextInfoHandler(shell, Allow, new FakeSettings(new AssSettings { ShellTimeout = TimeSpan.FromMinutes(7) })).Handle(new GetDbContextInfoQuery(), default);
-        await new GetDbContextInfoHandler(shell, Allow, new FakeSettings(new AssSettings { ShellTimeout = TimeSpan.FromHours(5) })).Handle(new GetDbContextInfoQuery(), default);
+        await new GetDbContextInfoHandler(new CommandExecutor(shell, Allow, new FakeSettings(new AssSettings { ShellTimeout = TimeSpan.FromMinutes(7) }))).Handle(new GetDbContextInfoQuery(), default);
+        await new GetDbContextInfoHandler(new CommandExecutor(shell, Allow, new FakeSettings(new AssSettings { ShellTimeout = TimeSpan.FromHours(5) }))).Handle(new GetDbContextInfoQuery(), default);
         Assert.Equal(TimeSpan.FromMinutes(7), shell.Requests[0].Timeout);
         Assert.Equal(TimeSpan.FromMinutes(30), shell.Requests[1].Timeout);
         Assert.Null(shell.Requests[0].WorkingDirectory);
@@ -104,12 +105,12 @@ public class EfHandlerTests
     public async Task A_shell_that_cannot_run_fails_every_handler_with_its_error()
     {
         var shell = new Shell(_ => new Reply(0, "", Fail: ShellDown));
-        Assert.Same(ShellDown, (await new ListMigrationsHandler(shell, Allow, Settings).Handle(new ListMigrationsQuery(), default)).Error);
-        Assert.Same(ShellDown, (await new ScriptMigrationsHandler(shell, Allow, Settings).Handle(new ScriptMigrationsQuery(), default)).Error);
-        Assert.Same(ShellDown, (await new GetDbContextInfoHandler(shell, Allow, Settings).Handle(new GetDbContextInfoQuery(), default)).Error);
-        Assert.Same(ShellDown, (await new AddMigrationHandler(shell, Allow, Settings).Handle(new AddMigrationCommand("AddX"), default)).Error);
-        Assert.Same(ShellDown, (await new RemoveMigrationHandler(shell, Allow, Settings).Handle(new RemoveMigrationCommand(), default)).Error);
-        Assert.Same(ShellDown, (await new UpdateDatabaseHandler(shell, Allow, Settings).Handle(new UpdateDatabaseCommand(), default)).Error);
+        Assert.Same(ShellDown, (await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ListMigrationsQuery(), default)).Error);
+        Assert.Same(ShellDown, (await new ScriptMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ScriptMigrationsQuery(), default)).Error);
+        Assert.Same(ShellDown, (await new GetDbContextInfoHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new GetDbContextInfoQuery(), default)).Error);
+        Assert.Same(ShellDown, (await new AddMigrationHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new AddMigrationCommand("AddX"), default)).Error);
+        Assert.Same(ShellDown, (await new RemoveMigrationHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new RemoveMigrationCommand(), default)).Error);
+        Assert.Same(ShellDown, (await new UpdateDatabaseHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new UpdateDatabaseCommand(), default)).Error);
     }
 
     // ---- list ----
@@ -118,7 +119,7 @@ public class EfHandlerTests
     public async Task List_reports_the_first_failure_when_the_offline_listing_fails_too()
     {
         var shell = new Shell(c => c.Contains("--no-connect") ? new Reply(1, "Build failed.") : new Reply(1, "Unable to connect to server"));
-        var r = (await new ListMigrationsHandler(shell, Allow, Settings).Handle(new ListMigrationsQuery(), default)).Value;
+        var r = (await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ListMigrationsQuery(), default)).Value;
         Assert.Equal(2, shell.Requests.Count);
         Assert.False(r.Run.Succeeded);
         Assert.Equal("Unable to connect to server", r.Run.Output);
@@ -131,7 +132,7 @@ public class EfHandlerTests
     public async Task List_keeps_the_first_failure_when_the_offline_listing_cannot_run()
     {
         var shell = new Shell(c => c.Contains("--no-connect") ? new Reply(0, "", Fail: ShellDown) : new Reply(1, "Unable to connect"));
-        var r = await new ListMigrationsHandler(shell, Allow, Settings).Handle(new ListMigrationsQuery(), default);
+        var r = await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ListMigrationsQuery(), default);
         Assert.True(r.IsSuccess);
         Assert.False(r.Value.Run.Succeeded);
         Assert.False(r.Value.FellBackToNoConnect);
@@ -141,7 +142,7 @@ public class EfHandlerTests
     public async Task List_does_not_retry_offline_after_a_timeout()
     {
         var shell = new Shell(_ => new Reply(0, "20240101000000_Init\n", TimedOut: true));
-        var r = (await new ListMigrationsHandler(shell, Allow, Settings).Handle(new ListMigrationsQuery(), default)).Value;
+        var r = (await new ListMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ListMigrationsQuery(), default)).Value;
         Assert.Single(shell.Requests);
         Assert.True(r.Run.TimedOut);
         Assert.False(r.Run.Succeeded);
@@ -154,7 +155,7 @@ public class EfHandlerTests
     public async Task Script_has_no_sql_when_the_run_failed()
     {
         var shell = new Shell(_ => new Reply(1, "CREATE TABLE [Half] (\nerror: Password=hunter2"));
-        var r = (await new ScriptMigrationsHandler(shell, Allow, Settings).Handle(new ScriptMigrationsQuery("Init", "AddOrders", null, null, "ShopContext"), default)).Value;
+        var r = (await new ScriptMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ScriptMigrationsQuery("Init", "AddOrders", null, null, "ShopContext"), default)).Value;
         Assert.Equal("dotnet ef migrations script Init AddOrders --idempotent --context ShopContext --no-color", shell.Ran.Single());
         Assert.False(r.Run.Succeeded);
         Assert.Equal(1, r.Run.ExitCode);
@@ -166,7 +167,7 @@ public class EfHandlerTests
     public async Task Script_from_a_migration_to_the_latest_keeps_the_start_and_adds_no_end()
     {
         var shell = new Shell(_ => new Reply(0, "Build started...\nALTER TABLE [T] ADD [X] int;\n"));
-        var r = (await new ScriptMigrationsHandler(shell, Allow, Settings).Handle(new ScriptMigrationsQuery(" Init "), default)).Value;
+        var r = (await new ScriptMigrationsHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new ScriptMigrationsQuery(" Init "), default)).Value;
         Assert.Equal("dotnet ef migrations script Init --idempotent --no-color", shell.Ran.Single());
         Assert.Equal("ALTER TABLE [T] ADD [X] int;", r.Sql);
     }
@@ -177,7 +178,7 @@ public class EfHandlerTests
     public async Task Db_info_returns_the_redacted_key_value_lines()
     {
         var shell = new Shell(_ => new Reply(0, "Build succeeded.\nProvider name: Npgsql.EntityFrameworkCore.PostgreSQL\nDatabase name: shop\nData source: tcp://db.local:5432;Password=hunter2\nOptions: None\n"));
-        var r = (await new GetDbContextInfoHandler(shell, Allow, Settings).Handle(new GetDbContextInfoQuery("src/Data", "src/Web", "ShopContext"), default)).Value;
+        var r = (await new GetDbContextInfoHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new GetDbContextInfoQuery("src/Data", "src/Web", "ShopContext"), default)).Value;
         Assert.Equal("dotnet ef dbcontext info --project src/Data --startup-project src/Web --context ShopContext --no-color", shell.Ran.Single());
         Assert.True(r.Run.Succeeded);
         Assert.Equal(["Provider name", "Database name", "Data source", "Options"], r.Info.Select(i => i.Key));
@@ -188,11 +189,11 @@ public class EfHandlerTests
     [Fact]
     public async Task Db_info_is_empty_when_the_run_failed_or_the_tool_is_missing()
     {
-        var failed = (await new GetDbContextInfoHandler(new Shell(_ => new Reply(1, "Provider name: Stale\nNo DbContext was found")), Allow, Settings).Handle(new GetDbContextInfoQuery(), default)).Value;
+        var failed = (await new GetDbContextInfoHandler(new CommandExecutor(new Shell(_ => new Reply(1, "Provider name: Stale\nNo DbContext was found")), Allow, Settings)).Handle(new GetDbContextInfoQuery(), default)).Value;
         Assert.Empty(failed.Info);
         Assert.False(failed.Run.ToolMissing);
 
-        var missing = (await new GetDbContextInfoHandler(new Shell(_ => new Reply(1, "Could not execute because the specified command or file was not found.")), Allow, Settings).Handle(new GetDbContextInfoQuery(), default)).Value;
+        var missing = (await new GetDbContextInfoHandler(new CommandExecutor(new Shell(_ => new Reply(1, "Could not execute because the specified command or file was not found.")), Allow, Settings)).Handle(new GetDbContextInfoQuery(), default)).Value;
         Assert.True(missing.Run.ToolMissing);
         Assert.Empty(missing.Info);
     }
@@ -204,7 +205,7 @@ public class EfHandlerTests
     {
         const string output = "Writing migration to '/ws/src/Data/Migrations/20240401_AddX.cs'.\nWriting model snapshot to 'src/Data/Migrations/Snap.cs'.\nWriting migration metadata to '/elsewhere/AddX.Designer.cs'.\nDone.";
         var shell = new Shell(_ => new Reply(0, output));
-        var r = (await new AddMigrationHandler(shell, Allow, Settings, new Root()).Handle(new AddMigrationCommand(" AddX ", "src/Data"), default)).Value;
+        var r = (await new AddMigrationHandler(new CommandExecutor(shell, Allow, Settings, new Root()), new Root()).Handle(new AddMigrationCommand(" AddX ", "src/Data"), default)).Value;
         Assert.Equal("dotnet ef migrations add AddX --project src/Data --verbose --no-color", shell.Ran.Single());
         Assert.Equal("AddX", r.Name);
         // absolute path under the workspace -> relative; already relative -> kept; one the workspace cannot place -> kept as printed
@@ -215,7 +216,7 @@ public class EfHandlerTests
     public async Task Add_without_a_workspace_keeps_the_paths_as_printed()
     {
         var shell = new Shell(_ => new Reply(0, "Writing migration to '/ws/src/M/1_A.cs'.\nDone."));
-        var r = (await new AddMigrationHandler(shell, Allow, Settings).Handle(new AddMigrationCommand("A"), default)).Value;
+        var r = (await new AddMigrationHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new AddMigrationCommand("A"), default)).Value;
         Assert.Equal(["/ws/src/M/1_A.cs"], r.Files);
     }
 
@@ -223,7 +224,7 @@ public class EfHandlerTests
     public async Task Add_lists_no_files_when_the_run_failed()
     {
         var shell = new Shell(_ => new Reply(1, "Writing migration to '/ws/src/M/1_A.cs'.\nBuild failed."));
-        var r = (await new AddMigrationHandler(shell, Allow, Settings, new Root()).Handle(new AddMigrationCommand("A"), default)).Value;
+        var r = (await new AddMigrationHandler(new CommandExecutor(shell, Allow, Settings, new Root()), new Root()).Handle(new AddMigrationCommand("A"), default)).Value;
         Assert.False(r.Run.Succeeded);
         Assert.Empty(r.Files);
         Assert.Equal("A", r.Name);
@@ -235,7 +236,7 @@ public class EfHandlerTests
     public async Task Remove_names_the_removed_migration_and_never_forces()
     {
         var shell = new Shell(_ => new Reply(0, "Removing migration '20240401_AddX'.\nReverting the model snapshot.\nDone."));
-        var r = (await new RemoveMigrationHandler(shell, Allow, Settings).Handle(new RemoveMigrationCommand("src/Data", null, "ShopContext"), default)).Value;
+        var r = (await new RemoveMigrationHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new RemoveMigrationCommand("src/Data", null, "ShopContext"), default)).Value;
         Assert.Equal("dotnet ef migrations remove --project src/Data --context ShopContext --no-color", shell.Ran.Single());
         Assert.DoesNotContain("--force", shell.Ran.Single());
         Assert.True(r.Run.Succeeded);
@@ -246,7 +247,7 @@ public class EfHandlerTests
     public async Task Remove_of_an_applied_migration_is_a_failed_run_without_a_removed_name()
     {
         var shell = new Shell(_ => new Reply(1, "The migration '20240401_AddX' has already been applied to the database. Revert it and try again."));
-        var r = (await new RemoveMigrationHandler(shell, Allow, Settings).Handle(new RemoveMigrationCommand(), default)).Value;
+        var r = (await new RemoveMigrationHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new RemoveMigrationCommand(), default)).Value;
         Assert.False(r.Run.Succeeded);
         Assert.Null(r.RemovedMigration);
         Assert.Contains("already been applied", r.Run.Output);
@@ -260,7 +261,7 @@ public class EfHandlerTests
         var shell = new Shell(c => c.Contains("dbcontext info")
             ? new Reply(0, "Provider name: Npgsql\nDatabase name: shop\n")
             : new Reply(0, "Applying migration '1_Init'.\nApplying migration '2_Two'.\nDone."));
-        var r = (await new UpdateDatabaseHandler(shell, ReadOnlyAllowed, Settings).Handle(new UpdateDatabaseCommand(" 2_Two ", "src/Data"), default)).Value;
+        var r = (await new UpdateDatabaseHandler(new CommandExecutor(shell, ReadOnlyAllowed, Settings)).Handle(new UpdateDatabaseCommand(" 2_Two ", "src/Data"), default)).Value;
         Assert.Equal(["dotnet ef dbcontext info --project src/Data --no-color", "dotnet ef database update 2_Two --project src/Data --no-color"], shell.Ran);
         Assert.Equal("2_Two", r.Target);
         Assert.Equal(["Provider name", "Database name"], r.Database.Select(d => d.Key));
@@ -279,7 +280,7 @@ public class EfHandlerTests
         })
         {
             var shell = new Shell(c => c.Contains("dbcontext info") ? info : new Reply(0, "Done."));
-            var r = (await new UpdateDatabaseHandler(shell, policy, Settings).Handle(new UpdateDatabaseCommand(), default)).Value;
+            var r = (await new UpdateDatabaseHandler(new CommandExecutor(shell, policy, Settings)).Handle(new UpdateDatabaseCommand(), default)).Value;
             Assert.Equal("dotnet ef database update --no-color", shell.Ran[^1]);
             Assert.Empty(r.Database);
             Assert.Equal("(latest migration)", r.Target);
@@ -293,7 +294,7 @@ public class EfHandlerTests
     {
         var shell = new Shell(c => c.Contains("dbcontext info") ? new Reply(0, "Database name: shop")
             : new Reply(1, "Applying migration '1_Init'.\nApplying migration '2_Two'.\nFailed executing DbCommand; Password=hunter2"));
-        var r = (await new UpdateDatabaseHandler(shell, Allow, Settings).Handle(new UpdateDatabaseCommand("0"), default)).Value;
+        var r = (await new UpdateDatabaseHandler(new CommandExecutor(shell, Allow, Settings)).Handle(new UpdateDatabaseCommand("0"), default)).Value;
         Assert.False(r.Run.Succeeded);
         Assert.Equal("0", r.Target);
         Assert.Equal(["1_Init", "2_Two"], r.Applied);
