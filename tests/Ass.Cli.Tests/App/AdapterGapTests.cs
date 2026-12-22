@@ -257,7 +257,7 @@ public class AdapterGapTests
     }
 
     [Fact]
-    public void Output_during_a_running_tool_call_freezes_its_line_and_the_result_follows_below()
+    public void Output_during_a_running_tool_call_replaces_its_line_and_the_result_follows_below()
     {
         var (r, c, _) = Renderer(animate: true);
         r.Render(new ToolCallStarted("c1", "run_tests", new Dictionary<string, object?> { ["project"] = "A.Tests" }));
@@ -266,12 +266,13 @@ public class AdapterGapTests
         r.Render(new TurnCompleted(false, null, null));
 
         var o = c.Output;
-        var running = o.LastIndexOf("- run_tests(project=A.Tests) ...", StringComparison.Ordinal);   // the frozen line: bullet instead of a spinner frame
+        var running = o.LastIndexOf(" run_tests(project=A.Tests) ...", StringComparison.Ordinal);
         var text = o.IndexOf("meanwhile", StringComparison.Ordinal);
         var done = o.IndexOf("v run_tests(project=A.Tests)", StringComparison.Ordinal);
         Assert.True(running >= 0, o);
         Assert.True(running < text && text < done, o);
-        Assert.Contains('\n', o[running..text]);   // the frozen line is ended before the text starts
+        Assert.EndsWith("\r\u001b[2K", o[..text]);   // the running line is erased, not left behind above the text
+        Assert.DoesNotContain("- run_tests", o);
     }
 
     // ---- journal ----
