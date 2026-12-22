@@ -112,4 +112,129 @@ public class RendererGroupingTests
         r2.Render(new TurnCompleted(false, 7, 3));
         Assert.DoesNotContain("tokens", c2.Output);
     }
+
+    private static AgentEvent Started(string id, string tool = "read_file") =>
+        new ToolCallStarted(id, tool, new Dictionary<string, object?> { ["path"] = id + ".cs" });
+    private static AgentEvent Done(string id, string tool = "read_file", string result = "ok") => new ToolCallCompleted(id, tool, result, false);
+
+    /// <summary>What the terminal shows after the output: applies CR, LF and the erase / cursor-up sequences the renderer uses.</summary>
+    private static string[] Screen(string output)
+    {
+        var rows = new List<string> { "" };
+        int r = 0, col = 0;
+        for (var i = 0; i < output.Length; i++)
+        {
+            switch (output[i])
+            {
+                case '\u001b':
+                    var m = System.Text.RegularExpressions.Regex.Match(output[i..], @"^\u001b\[(\d*)[\d;]*([A-Za-z])");
+                    Assert.True(m.Success);
+                    i += m.Length - 1;
+                    if (m.Groups[2].Value == "K") rows[r] = "";
+                    else if (m.Groups[2].Value == "F") { r -= int.Parse(m.Groups[1].Value); col = 0; }
+                    else if (m.Groups[2].Value == "J") { rows[r] = rows[r][..Math.Min(col, rows[r].Length)]; rows.RemoveRange(r + 1, rows.Count - r - 1); }
+                    break;
+                case '\r': col = 0; break;
+                case '\n':
+                    col = 0;
+                    if (++r == rows.Count) rows.Add("");
+                    break;
+                default:
+                    rows[r] = rows[r].PadRight(col)[..col] + output[i] + (col + 1 < rows[r].Length ? rows[r][(col + 1)..] : "");
+                    col++;
+                    break;
+            }
+        }
+        if (rows[^1].Length == 0) rows.RemoveAt(rows.Count - 1); // the cursor's own empty line
+        return rows.Select(x => System.Text.RegularExpressions.Regex.Replace(x.TrimEnd(), @" \d+ms$", "")).ToArray();
+    }
+
+    private static string[] ScreenAfter(params AgentEvent[] events)
+    {
+        var (r, c) = Make(animate: true);
+        foreach (var e in events) r.Render(e);
+        return Screen(c.Output);
+    }
+
+    [Fact]
+    public void Parallel_calls_share_one_running_line()
+    {
+        var rows = ScreenAfter(Started("a"), Started("b"), Started("c", "grep"));
+        Assert.EndsWith(" read_file x2, grep ...", Assert.Single(rows));
+    }
+
+    [Fact]
+    public void Parallel_calls_of_one_tool_collapse_and_leave_no_running_lines() =>
+        Assert.Equal(["v read_file x3"], ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b"), Done("c")));
+
+    [Fact]
+    public void Parallel_calls_completed_out_of_order_print_one_line_each() =>
+        Assert.Equal(["v grep(path=b.cs)", "v read_file(path=a.cs)"],
+            ScreenAfter(Started("a"), Started("b", "grep"), Done("b", "grep"), Done("a")));
+
+    [Fact]
+    public void Remaining_call_stays_visible_after_another_one_completes()
+    {
+        var rows = ScreenAfter(Started("a"), Started("b", "grep"), Done("a"));
+        Assert.Equal(2, rows.Length);
+        Assert.Equal("v read_file(path=a.cs)", rows[0]);
+        Assert.EndsWith(" grep(path=b.cs) ...", rows[1]);
+    }
+
+    [Fact]
+    public void Failure_among_parallel_calls_keeps_its_own_line() =>
+        Assert.Equal(["v read_file(path=a.cs)", "x read_file(path=b.cs) failed: ERROR boom", "v read_file(path=c.cs)"],
+            ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b", result: "ERROR boom"), Done("c")));
+
+    [Fact]
+    public void State_event_between_parallel_results_does_not_freeze_the_running_line() =>
+        Assert.Equal(["v todos_add(path=a.cs)", "Todos 0/1", "  [ ] alpha", "v read_file(path=b.cs)"],
+            ScreenAfter(Started("a", "todos_add"), Started("b"), Done("a", "todos_add"), new TodoUpdated([new TodoItemInfo(1, "alpha", false)]), Done("b")));
+
+    [Fact]
+    public void Text_while_calls_run_is_not_mixed_with_the_running_line() =>
+        Assert.Equal(["Hello", "v read_file(path=a.cs)"], ScreenAfter(Started("a"), new TextDelta("Hel"), new TextDelta("lo"), Done("a")));
+
+    [Fact]
+    public void Running_line_never_overwrites_an_open_line_of_text()
+    {
+        var rows = ScreenAfter(Started("a"), new TextDelta("Hello"), new ApprovalResolved("r", "grep", Ass.Agent.Runtime.ApprovalDecision.Approve));
+        Assert.Equal(2, rows.Length);
+        Assert.Equal("Hello", rows[0]);
+        Assert.EndsWith(" read_file(path=a.cs) ...", rows[1]);
+    }
+
+    [Fact]
+    public void Cancelled_turn_leaves_a_static_line_per_unfinished_call() =>
+        Assert.Equal(["- read_file(path=a.cs) ...", "- grep(path=b.cs) ...", "Turn cancelled."],
+            ScreenAfter(Started("a"), Started("b", "grep"), new TurnCompleted(true, null, null)));
+
+    [Fact]
+    public void Blank_text_between_calls_adds_no_lines_and_keeps_the_group() =>
+        Assert.Equal(["v read_file x3"], ScreenAfter(
+            new TextDelta("\n\n"), Started("a"), new TextDelta("\n"), Done("a"),
+            new TextDelta("\n\n"), Started("b"), Done("b"), new TextDelta(" \n"), Started("c"), Done("c")));
+
+    [Fact]
+    public async Task Blank_text_does_not_stop_the_animation()
+    {
+        var (r, c) = Make(animate: true);
+        r.Render(Started("a"));
+        r.Render(new TextDelta("\n"));
+        var before = c.Output.Length;
+        for (var i = 0; i < 100 && c.Output.Length == before; i++) await Task.Delay(50);
+        Assert.True(c.Output.Length > before);
+        r.Render(Done("a"));
+        Assert.Equal(["v read_file(path=a.cs)"], Screen(c.Output));
+    }
+
+    [Fact]
+    public void Blank_lines_are_kept_inside_a_message_but_not_around_it() =>
+        Assert.Equal(["one", "", "two", "```", "", "x", "```", "v read_file(path=a.cs)", "end"], ScreenAfter(
+            new TextDelta("\n\none\n"), new TextDelta("\n"), new TextDelta("two\n```\n\nx\n```\n\n"), Started("a"), Done("a"),
+            new TextDelta("\n\nend\n\n"), new TurnCompleted(false, 0, 0)));
+
+    [Fact]
+    public void Blank_lines_around_a_table_are_kept() =>
+        Assert.Equal(["one", "", "a | b", "", "two"], ScreenAfter(new TextDelta("one\n\n|a|b|\n\ntwo\n")));
 }

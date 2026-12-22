@@ -32,8 +32,7 @@ public sealed class AgentEventRenderer(
     private bool _spinCurrent;
     private long _spinVersion;
     private int _spinFrame;
-    private string? _spinCallId;
-    private ToolCallStatus? _spinStatus;
+    private readonly List<(string CallId, ToolCallStatus Status)> _running = [];   // started, not completed (animated mode only)
 
     /// <summary>Last error seen in the stream (null when the turn ended cleanly).</summary>
     public string? LastError { get; private set; }
@@ -42,41 +41,76 @@ public sealed class AgentEventRenderer(
     {
         _stream = new StreamingRenderer(console, theme);
         _calls.Clear();
+        _running.Clear();
         _group = null;
         LastError = null;
     }
 
-    private void StopSpinner(bool clear)
+    /// <summary>True while the cursor is still on the spinner line, i.e. nobody else wrote since its last frame (+1 = this Enter).</summary>
+    private bool OwnsSpinnerLine => _spinCurrent && gate.Version == _spinVersion + 1;
+
+    /// <summary>Stops the animation and erases its line. False when there was no line of ours to erase.</summary>
+    private bool ClearSpinner()
     {
+        var owned = OwnsSpinnerLine;
         _spinner?.Dispose();
         _spinner = null;
-        // the spinner line is only ours to touch if nobody else wrote since its last frame (+1 = this Enter)
-        if (_spinCurrent && gate.Version == _spinVersion + 1 && _spinStatus is { } st)
-        {
-            if (clear) _stream.ClearLine();
-            else { _stream.RenderToolRunning(st, null); console.WriteLine(); }
-        }
+        if (owned) _stream.ClearLine();
         _spinCurrent = false;
-        _spinCallId = null;
+        return owned;
+    }
+
+    /// <summary>Draws the one animated line that stands for every call still running.</summary>
+    private void ShowSpinner()
+    {
+        if (!_animate || _running.Count == 0) return;
+        _stream.Complete();   // never draw over a line of text that is still open
+        _stream.RenderToolRunning(RunningStatus(), _spinFrame);
+        _spinVersion = gate.Version;
+        _spinCurrent = true;
+        _spinner ??= new Timer(_ => Tick(), null, 100, 100);
+    }
+
+    /// <summary>One call: the call itself. Several: names with counts, e.g. "read_file ×3, grep".</summary>
+    private ToolCallStatus RunningStatus()
+    {
+        if (_running.Count == 1) return _running[0].Status;
+        var names = _running.GroupBy(r => r.Status.ToolName)
+            .Select(g => g.Count() == 1 ? g.Key : $"{g.Key} {(theme.Unicode ? "×" : "x")}{g.Count()}");
+        return new ToolCallStatus(string.Join(", ", names), null, ToolCallState.Started);
+    }
+
+    /// <summary>The turn ended under these calls (cancelled or failed): leave one static line for each.</summary>
+    private void LeaveUnfinished()
+    {
+        foreach (var (_, status) in _running) _stream.RenderToolCall(status);
+        _running.Clear();
     }
 
     private void Tick()
     {
         using var entered = gate.TryEnter();
-        if (entered is null || !_spinCurrent || _spinStatus is not { } st) return;
-        if (gate.Version != _spinVersion + 1) { _spinCurrent = false; return; } // someone else wrote: leave the line alone
-        _stream.RenderToolRunning(st, ++_spinFrame);
+        if (entered is null || !_spinCurrent) return;
+        if (!OwnsSpinnerLine) { _spinCurrent = false; return; } // someone else wrote: leave the line alone
+        _spinFrame++;
+        _stream.RenderToolRunning(RunningStatus(), _spinFrame);
         _spinVersion = gate.Version;
     }
 
     public void Render(AgentEvent ev)
     {
         using var _ = gate.Enter();
-        if (_spinCurrent && !(ev is ToolCallCompleted done0 && done0.CallId == _spinCallId))
+        if (ev is TextDelta blank && string.IsNullOrWhiteSpace(blank.Text))
         {
-            StopSpinner(clear: false);
-            _group = null; // the stopped spinner left an extra line behind: rows can no longer be rewound reliably
+            // Models send bare newlines around tool calls: nothing visible, so neither the spinner nor the group is interrupted.
+            var owned = OwnsSpinnerLine;
+            _stream.Append(blank.Text);
+            if (owned) _spinVersion = gate.Version;
+            return;
         }
+        var cleanSlot = ClearSpinner();
+        if (_running.Count > 0 && !cleanSlot) _group = null; // something else was written since: rows can no longer be rewound reliably
+        if (ev is TurnError or TurnCompleted) { _stream.Complete(); LeaveUnfinished(); }
         if (ev is not (ToolCallStarted or ToolCallCompleted)) _group = null;
         switch (ev)
         {
@@ -91,20 +125,14 @@ public sealed class AgentEventRenderer(
                 invalidator.OnToolStarted(s.CallId, s.Arguments);
                 var status = new ToolCallStatus(s.ToolName, summary, ToolCallState.Started);
                 if (!_animate) { _stream.RenderToolCall(status); break; }
-                _spinStatus = status;
-                _spinCallId = s.CallId;
-                _spinFrame = 0;
-                _stream.RenderToolRunning(status, 0);
-                _spinVersion = gate.Version;
-                _spinCurrent = true;
-                _spinner = new Timer(_ => Tick(), null, 100, 100);
+                if (_running.Count == 0) _spinFrame = 0;
+                _running.Add((s.CallId, status));
                 break;
             }
             case ToolCallCompleted c:
             {
-                var cleanSlot = _animate && _spinCurrent && c.CallId == _spinCallId;
-                if (cleanSlot) StopSpinner(clear: true);
                 _stream.Complete();
+                _running.RemoveAll(r => r.CallId == c.CallId);
                 _calls.Remove(c.CallId, out var call);
                 TimeSpan? dur = call.Start == default ? null : _time.GetUtcNow() - call.Start;
                 var failed = c.IsError || (c.Result?.StartsWith("ERROR", StringComparison.Ordinal) ?? false);
@@ -167,6 +195,8 @@ public sealed class AgentEventRenderer(
                     Dim($"{done.InputTokens ?? 0} in{(done.CachedInputTokens is > 0 ? $" ({done.CachedInputTokens} cached)" : "")} · {done.OutputTokens ?? 0} out tokens", rightAlign: true);
                 break;
         }
+        // Text leaves the cursor in the middle of a line, and an approval prompt is about to write: no spinner under those.
+        if (ev is not (TextDelta or ApprovalRequested)) ShowSpinner();
     }
 
     private void RenderCompleted(ToolCallStatus status, bool cleanSlot)

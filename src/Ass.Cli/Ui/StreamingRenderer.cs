@@ -125,6 +125,8 @@ public sealed partial class StreamingRenderer
     private readonly List<string> _table = [];
     private Lang _lang = Lang.Unknown;
     private bool _langEmpty;
+    private bool _wrote;        // the current message has visible content
+    private int _blankLines;    // blank prose lines held back until more content follows
 
     public StreamingRenderer(IAnsiConsole console, Theme theme)
     {
@@ -151,6 +153,7 @@ public sealed partial class StreamingRenderer
             Decide();
             if (!_decided) continue;
             if (!_tableLine) FlushTable();      // a table ends with the first line that is not a row, before any of that line is written
+            BeginContent();
             if (IsProse) BeginProse();
         }
         if (touched && _decided && IsProse) Flush(final: false);
@@ -158,12 +161,21 @@ public sealed partial class StreamingRenderer
 
     private bool IsProse => !_fenceLine && !_inFence && !_tableLine;
 
-    /// <summary>Flushes any partial line and ends the message.</summary>
+    /// <summary>Called before visible content: writes the blank lines held back since the previous content.</summary>
+    private void BeginContent()
+    {
+        _wrote = true;
+        for (; _blankLines > 0; _blankLines--) _console.WriteLine();
+    }
+
+    /// <summary>Flushes any partial line and ends the message. Blank lines at the start and the end of a message are never written.</summary>
     public void Complete()
     {
         if (_line.Length > 0 || _emitted > 0) EndLine();
         FlushTable();
         _inFence = false;
+        _wrote = false;
+        _blankLines = 0;
     }
 
     private void Decide()
@@ -281,6 +293,13 @@ public sealed partial class StreamingRenderer
             return;
         }
         FlushTable();
+        if (!_inFence && string.IsNullOrWhiteSpace(_line.ToString()))
+        {
+            if (_wrote) _blankLines++;
+            ResetLine();
+            return;
+        }
+        BeginContent();
         if (_fenceLine)
         {
             var text = _line.ToString();
