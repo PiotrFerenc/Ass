@@ -113,7 +113,8 @@ public class ToolArgumentValidationTests
         { "plan_verify", "{}" },
         { "plan_verify", """{"files":[" "]}""" },
         { "repo_map", """{"max_chars":10}""" },
-        { "explore", """{"question":" "}""" },
+        { "delegate", """{"task":" "}""" },
+        { "delegate", """{"task":"q","profile":"edit"}""" },
         // coverage
         { "coverage_run", """{"project":"../outside"}""" },
         { "coverage_run", """{"filter":"Name=A|B"}""" },

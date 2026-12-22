@@ -105,7 +105,7 @@ public class CoverageToolTests
         {
             Assert.Contains(name, ToolNames.All);
             Assert.DoesNotContain(name, ToolNames.AlwaysApproval);   // same footing as run_tests
-            Assert.DoesNotContain(name, ToolNames.ExploreAllowed);
+            Assert.All(SubAgentProfile.All, p => Assert.DoesNotContain(name, p.AllowedTools));
             Assert.IsNotType<ApprovalRequiredAIFunction>(host.Tools.Single(t => t.Name == name));
         }
         Assert.Contains("slower", host.Tools.Single(t => t.Name == ToolNames.CoverageRun).Description);

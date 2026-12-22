@@ -31,7 +31,7 @@ public sealed class SessionUsage
     public long OutputTokens { get { lock (_lock) return _out; } }
     public long TotalTokens { get { lock (_lock) return _in + _out; } }
     public int Turns { get { lock (_lock) return _turns; } }
-    /// <summary>Tokens (input + output) spent by sub-agents (explore); already included in the totals.</summary>
+    /// <summary>Tokens (input + output) spent by sub-agents (delegate); already included in the totals.</summary>
     public long SubAgentTokens { get { lock (_lock) return _subAgent; } }
     public long? Budget { get { lock (_lock) return _budget; } }
 

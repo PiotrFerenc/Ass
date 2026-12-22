@@ -55,7 +55,8 @@ internal sealed class AgentRunner(
     Tools.IPlanModeGuard? planGuard = null,
     ILessonStore? lessons = null,
     HistoryPruningOptions? pruning = null,
-    Tools.SubAgentUsage? subAgentUsage = null) : IAgentRunner
+    Tools.SubAgentUsage? subAgentUsage = null,
+    Tools.SubAgentProgress? subAgentProgress = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -99,7 +100,7 @@ internal sealed class AgentRunner(
 
     /// <summary>Catalog tools that only read state and need no approval; build/test runs are excluded (an identical failing build IS the loop to stop).</summary>
     private static readonly HashSet<string> ReadOnlyQueryTools = Tools.ToolNames.All
-        .Where(n => !Tools.ToolNames.AlwaysApproval.Contains(n) && n != Tools.ToolNames.RunShell && !VerifyingTools.Contains(n) && n != Tools.ToolNames.Explore)
+        .Where(n => !Tools.ToolNames.AlwaysApproval.Contains(n) && n != Tools.ToolNames.RunShell && !VerifyingTools.Contains(n) && n != Tools.ToolNames.Delegate)
         .ToHashSet(StringComparer.Ordinal);
 
     internal static int LoopLimit(string toolName, bool failed) => !failed && ReadOnlyQueryTools.Contains(toolName) ? ReadOnlyLoopThreshold : LoopThreshold;
@@ -148,7 +149,7 @@ internal sealed class AgentRunner(
 
     public IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct)
     {
-        var channel = Channel.CreateUnbounded<AgentEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var channel = Channel.CreateUnbounded<AgentEvent>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });   // sub-agents report progress from their tool call
         _ = PumpAsync(session, input, channel.Writer, ct);
         return channel.Reader.ReadAllAsync(CancellationToken.None);
     }
@@ -159,6 +160,7 @@ internal sealed class AgentRunner(
         long? inTok = null, outTok = null, lastInTok = null, cachedTok = null;
         var modelCalls = 0;
         IReadOnlyList<string>? usedLessons = null;
+        using var progress = subAgentProgress?.Subscribe(a => writer.TryWrite(a));   // refused once the turn is complete
         try
         {
             await hooks.BeginTurnAsync(ct).ConfigureAwait(false);
@@ -318,7 +320,7 @@ internal sealed class AgentRunner(
             {
                 try { await lessons.MarkUsedAsync(usedLessons, CancellationToken.None).ConfigureAwait(false); } catch { /* usage stats are best effort */ }
             }
-            // Sub-agent calls (explore) are not part of the main agent's response stream: add what they spent so that totals, cost and the
+            // Sub-agent calls (delegate) are not part of the main agent's response stream: add what they spent so that totals, cost and the
             // budget see it. lastInTok is deliberately left alone: the context fill is about the main conversation only.
             // Take() closes the turn in the accumulator: a sub-agent call that is still in flight now (the turn was cancelled under it)
             // reports as late usage to the session totals, never as work of the next turn.

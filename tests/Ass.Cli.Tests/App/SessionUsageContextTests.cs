@@ -24,7 +24,7 @@ public class SessionUsageContextTests
     {
         var u = new SessionUsage();
         u.Configure(new AssSettings { MaxContextWindowTokens = 1000, SessionTokenBudget = 5000 });
-        u.Add(input: 6000, output: 100, lastCallInput: 300, subAgent: 5500);   // the explore sub-agent read a lot; the main conversation is small
+        u.Add(input: 6000, output: 100, lastCallInput: 300, subAgent: 5500);   // a sub-agent read a lot; the main conversation is small
         Assert.Equal((6000L, 100L, 5500L), (u.InputTokens, u.OutputTokens, u.SubAgentTokens));
         Assert.True(u.OverBudget);
         Assert.Null(u.TakeContextWarning());

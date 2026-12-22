@@ -294,6 +294,21 @@ endpoint with prompt caching can reuse it. Whether it does depends on the endpoi
 - **EXECUTE** carries out the plan one todo item at a time: smallest change, build and tests after each step, no scope creep. If the code contradicts
   the plan it stops and goes back to plan mode. It ends with an honest report of build and test results. Nothing is blocked beyond the usual approvals.
 
+## Sub-agents (`delegate`)
+
+The agent can hand one self-contained task to a sub-agent with the `delegate` tool. The sub-agent is created for that task, works in a fresh conversation
+on the same model, returns a short answer and is gone; the details it read never enter the main conversation. The agent writes the task, the context and
+the expected output; what the sub-agent may do is fixed in code by its profile (`src/Ass.Agent/Tools/SubAgentProfile.cs`):
+
+| Profile | For | Limits |
+|---|---|---|
+| `research` (default) | Finding something out across many files. | 60 s, 12 iterations, answer of 1500 characters |
+| `review` | An independent look at changes; also has `get_diagnostics`. | 120 s, 16 iterations, answer of 3000 characters |
+
+- Both profiles are read-only, so they need no approval and work the same in plan and execute mode. A sub-agent has no shell, build or test tools and cannot delegate further.
+- At most 8 delegations per turn. When time or iterations run out, the sub-agent answers from what it has found so far.
+- The running line shows the current step (`delegate › grep(pattern=…)`). The tokens count towards the session totals, cost and budget; `/usage` also shows them separately.
+
 ## Lessons (teaching the agent)
 
 Ass can learn from its own work in a repository. After a piece of work run `/learn`: it reflects on the session and proposes **lessons**; you approve,
@@ -349,7 +364,7 @@ in front of it.
 | `/model [name]` | Shows or changes the model and saves the choice to `appsettings.json`. After the first turn it asks before starting a new session (the old one stays saved). Refused when the model is pinned by `ASS_Ass__Model`. |
 | `/compact` | Summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes. |
 | `/undo` | Restores the latest checkpoint after a confirmation (see *Security model*). |
-| `/usage` | Session tokens (input, output, total, turns) including those of the read-only `explore` sub-agent, which are also shown separately; cached input tokens as a count and a share of the input; cost; budget. After three model calls without any cached token reported it says that prompt caching is probably not active on the endpoint. |
+| `/usage` | Session tokens (input, output, total, turns) including those of sub-agents (`delegate`), which are also shown separately; cached input tokens as a count and a share of the input; cost; budget. After three model calls without any cached token reported it says that prompt caching is probably not active on the endpoint. |
 | `/budget [reset]` | Shows the session token budget, or starts counting from now. |
 | `/diff [staged\|full]` | Shows the working tree diff (`staged`: the index; `full`: without the 200-line limit). |
 | `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |

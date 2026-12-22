@@ -33,6 +33,7 @@ public sealed class AgentEventRenderer(
     private long _spinVersion;
     private int _spinFrame;
     private readonly List<(string CallId, ToolCallStatus Status)> _running = [];   // started, not completed (animated mode only)
+    private SubAgentActivity? _activity;   // newest step of a sub-agent behind one of the running calls
 
     /// <summary>Last error seen in the stream (null when the turn ended cleanly).</summary>
     public string? LastError { get; private set; }
@@ -42,6 +43,7 @@ public sealed class AgentEventRenderer(
         _stream = new StreamingRenderer(console, theme);
         _calls.Clear();
         _running.Clear();
+        _activity = null;
         _group = null;
         LastError = null;
     }
@@ -71,13 +73,19 @@ public sealed class AgentEventRenderer(
         _spinner ??= new Timer(_ => Tick(), null, 100, 100);
     }
 
-    /// <summary>One call: the call itself. Several: names with counts, e.g. "read_file ×3, grep".</summary>
+    /// <summary>
+    /// One call: the call itself. Several: names with counts, e.g. "read_file ×3, grep". While a sub-agent works, its current step
+    /// follows the names: "delegate › grep(pattern=x)".
+    /// </summary>
     private ToolCallStatus RunningStatus()
     {
-        if (_running.Count == 1) return _running[0].Status;
+        if (_running.Count == 1 && _activity is null) return _running[0].Status;
         var names = _running.GroupBy(r => r.Status.ToolName)
             .Select(g => g.Count() == 1 ? g.Key : $"{g.Key} {(theme.Unicode ? "×" : "x")}{g.Count()}");
-        return new ToolCallStatus(string.Join(", ", names), null, ToolCallState.Started);
+        var label = string.Join(", ", names);
+        return _activity is { } step
+            ? new ToolCallStatus($"{label} {(theme.Unicode ? "›" : ">")} {step.ToolName}", ToolArguments.Summarize(step.Arguments), ToolCallState.Started)
+            : new ToolCallStatus(label, null, ToolCallState.Started);
     }
 
     /// <summary>The turn ended under these calls (cancelled or failed): leave one static line for each.</summary>
@@ -85,6 +93,7 @@ public sealed class AgentEventRenderer(
     {
         foreach (var (_, status) in _running) _stream.RenderToolCall(status);
         _running.Clear();
+        _activity = null;
     }
 
     private void Tick()
@@ -111,7 +120,7 @@ public sealed class AgentEventRenderer(
         var cleanSlot = ClearSpinner();
         if (_running.Count > 0 && !cleanSlot) _group = null; // something else was written since: rows can no longer be rewound reliably
         if (ev is TurnError or TurnCompleted) { _stream.Complete(); LeaveUnfinished(); }
-        if (ev is not (ToolCallStarted or ToolCallCompleted)) _group = null;
+        if (ev is not (ToolCallStarted or ToolCallCompleted or SubAgentActivity)) _group = null;
         switch (ev)
         {
             case TextDelta t:
@@ -133,6 +142,7 @@ public sealed class AgentEventRenderer(
             {
                 _stream.Complete();
                 _running.RemoveAll(r => r.CallId == c.CallId);
+                if (_activity?.ParentCallId == c.CallId) _activity = null;
                 _calls.Remove(c.CallId, out var call);
                 TimeSpan? dur = call.Start == default ? null : _time.GetUtcNow() - call.Start;
                 var failed = c.IsError || (c.Result?.StartsWith("ERROR", StringComparison.Ordinal) ?? false);
@@ -146,6 +156,9 @@ public sealed class AgentEventRenderer(
                 }
                 break;
             }
+            case SubAgentActivity a:
+                if (_running.Any(r => r.CallId == a.ParentCallId)) _activity = a;   // shown by the running line only; nothing is logged
+                break;
             case TodoUpdated td:
             {
                 _stream.Complete();

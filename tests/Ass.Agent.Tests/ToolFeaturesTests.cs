@@ -256,7 +256,7 @@ public class ToolFeaturesTests
         }
     }
 
-    private static async Task<(List<string> Agent, List<string> Explore, string Hash)> Compose(string root, AssSettings settings)
+    private static async Task<(List<string> Agent, List<string> Research, string Hash)> Compose(string root, AssSettings settings)
     {
         using var host = new ToolHost(s =>
         {
@@ -269,8 +269,8 @@ public class ToolFeaturesTests
         var runtime = await host.Services.GetRequiredService<IAgentRunnerFactory>().CreateAsync(default);
         Assert.True(runtime.IsSuccess, runtime.Error?.ToString());
         var harness = (CapturingHarness)host.Services.GetRequiredService<IHarnessAgentFactory>();
-        var explore = ExploreSubAgent.SelectTools(host.Services.GetRequiredService<ExploreClientHolder>().Tools!).Select(t => t.Name).ToList();
-        return (harness.ToolNames, explore, runtime.Value.Runner.ConfigHash);
+        var research = SubAgent.SelectTools(host.Services.GetRequiredService<SubAgentHost>().Tools!, SubAgentProfile.Research.AllowedTools).Select(t => t.Name).ToList();
+        return (harness.ToolNames, research, runtime.Value.Runner.ConfigHash);
     }
 
     private sealed class FixedSettings(AssSettings s) : ISettingsProvider
@@ -287,16 +287,16 @@ public class ToolFeaturesTests
     }
 
     [Fact]
-    public async Task The_runner_factory_gives_the_agent_and_the_explore_sub_agent_only_the_usable_groups()
+    public async Task The_runner_factory_gives_the_agent_and_its_sub_agents_only_the_usable_groups()
     {
         using var dir = new TempDir();
         Write(dir.Path, "src/App/App.csproj", PlainProject);
 
-        var (bare, bareExplore, bareHash) = await Compose(dir.Path, new AssSettings { Model = "m" });
+        var (bare, bareResearch, bareHash) = await Compose(dir.Path, new AssSettings { Model = "m" });
         Assert.DoesNotContain(bare, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_") || n.StartsWith("coverage_"));
         Assert.Contains("read_file", bare);
-        Assert.DoesNotContain("knowledge_search", bareExplore);
-        Assert.Contains("grep", bareExplore);
+        Assert.DoesNotContain("knowledge_search", bareResearch);
+        Assert.Contains("grep", bareResearch);
 
         var (again, _, againHash) = await Compose(dir.Path, new AssSettings { Model = "m" });
         Assert.Equal(bare, again);
@@ -305,10 +305,10 @@ public class ToolFeaturesTests
         Write(dir.Path, "src/Data/Data.csproj", EfProject);
         Write(dir.Path, "tests/App.Tests/App.Tests.csproj", CoverletProject);
         Directory.CreateDirectory(Path.Combine(dir.Path, "openspec"));
-        var (full, fullExplore, fullHash) = await Compose(dir.Path, new AssSettings { Model = "m", KnowledgeBasePath = "/docs" });
+        var (full, fullResearch, fullHash) = await Compose(dir.Path, new AssSettings { Model = "m", KnowledgeBasePath = "/docs" });
         Assert.Equal(ToolNames.All.Order(), full.Order());
-        Assert.Contains("knowledge_search", fullExplore);
-        Assert.DoesNotContain(fullExplore, n => n.StartsWith("coverage_"));   // measuring is the main agent's job
+        Assert.Contains("knowledge_search", fullResearch);
+        Assert.DoesNotContain(fullResearch, n => n.StartsWith("coverage_"));   // measuring is the main agent's job
         Assert.NotEqual(bareHash, fullHash);
     }
 }

@@ -15,10 +15,12 @@ internal static partial class SystemPromptBuilder
 
     public static string PlanModeFor(ToolFeatures features) => ApplyFeatures(Plan.Value, features);
 
-    private static readonly Lazy<string> Explore = new(() => Load("ExploreMode.md"));
+    private static readonly Lazy<string> Research = new(() => Load("ResearchAgent.md"));
+    private static readonly Lazy<string> Review = new(() => Load("ReviewAgent.md"));
 
-    /// <summary>Instructions of the read-only explore sub-agent.</summary>
-    public static string ExploreMode => Explore.Value;
+    /// <summary>Instructions of the read-only sub-agents behind <c>delegate</c>, one per profile.</summary>
+    public static string ResearchAgent => Research.Value;
+    public static string ReviewAgent => Review.Value;
 
     /// <summary>Instructions of the EXECUTE mode, see <see cref="PlanMode"/>.</summary>
     public static string ExecuteMode => ExecuteModeFor(ToolFeatures.All);
