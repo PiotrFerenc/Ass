@@ -66,7 +66,7 @@ public class ThemeAndDiffTests
     }
 
     [Fact]
-    public void Context_gutter_is_dim_and_shares_width_with_banner()
+    public void Context_gutter_is_dim()
     {
         var sw = new StringWriter();
         var c = AnsiConsole.Create(new AnsiConsoleSettings
@@ -77,19 +77,73 @@ public class ThemeAndDiffTests
         c.Profile.Width = 80;
         new DiffRenderer(c, new Theme(true, true)).Render("@@ -1,2 +1,2 @@\n ctx\n-a\n+b");
         // dim gutter colour (A3A3AB) directly precedes the context line numbers
-        Assert.Matches(@"38;2;163;163;171m\s+1\s+1 ", sw.ToString());
-        Assert.Equal(79, DiffRenderer.ContentWidth(c));
-        Assert.Equal(110, DiffRenderer.ContentWidth(T.Console(width: 300)));
+        Assert.Matches(@"38;2;163;163;171;48;2;30;30;33m\s+1\s+1 ", sw.ToString());
     }
 
-    [Fact]
-    public void Changed_lines_fill_to_content_width()
+    [Theory]
+    [InlineData(80)]
+    [InlineData(200)]
+    public void Changed_lines_fill_the_terminal_width(int width)
     {
-        var c = T.Console(width: 80);
+        var c = T.Console(width: width);
         var theme = new Theme(true, false);
         c.Profile.Capabilities.ColorSystem = ColorSystem.NoColors;
         new DiffRenderer(c, theme).Render("@@ -1 +1 @@\n+b");
         var line = c.Output.Split('\n').First(l => l.Contains("+b")).TrimEnd('\r');
-        Assert.Equal(DiffRenderer.ContentWidth(c), line.Length);
+        Assert.Equal(width, line.Length);
+    }
+
+    [Fact]
+    public void Long_changed_line_continues_in_padded_rows_under_its_text()
+    {
+        var rows = ChangedRows(40, "+" + new string('x', 40));
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, r => Assert.Equal(40, r.Length));
+        Assert.EndsWith(" +" + new string('x', 27), rows[0]);
+        Assert.Equal(new string(' ', 12) + new string('x', 13), rows[1].TrimEnd());
+    }
+
+    [Fact]
+    public void Changed_line_with_tabs_and_wide_characters_fills_exactly_the_width()
+    {
+        var row = Assert.Single(ChangedRows(40, "+\t漢字"));
+        Assert.Contains("+    漢字", row);
+        Assert.Equal(40, row.Length + 2);   // each of the two characters takes two cells
+    }
+
+    private static string[] ChangedRows(int width, string line)
+    {
+        var c = T.Console(width: width);
+        c.Profile.Capabilities.ColorSystem = ColorSystem.NoColors;
+        new DiffRenderer(c, new Theme(true, false)).Render("@@ -1 +1 @@\n" + line);
+        return c.Output.TrimEnd('\n').Split('\n')[1..];
+    }
+
+    [Fact]
+    public void Every_row_of_a_diff_fills_the_terminal_width()
+    {
+        var c = T.Console(width: 90);
+        c.Profile.Capabilities.ColorSystem = ColorSystem.NoColors;
+        new DiffRenderer(c, new Theme(true, false)).Render("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n ctx\n-a\n+b\n\\ No newline at end of file\n ctx", maxLines: 7);
+        var rows = c.Output.TrimEnd('\n').Split('\n');
+        Assert.Equal(8, rows.Length);
+        Assert.All(rows, r => Assert.Equal(90, r.Length));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Every_block_has_its_own_background_and_readable_text(bool light)
+    {
+        var t = new Theme(true, true, light);
+        var backgrounds = new[]
+        {
+            light ? StatusBar.LightBarBg : StatusBar.DarkBarBg, t.Alert.Background, t.AddedLine.Background, t.RemovedLine.Background,
+            t.DiffBlock.Background, t.CodeBlock.Background,
+        };
+        Assert.Equal(backgrounds.Length, backgrounds.Distinct().Count());
+        Style[] inCode = [t.Plain, t.Dim, t.Keyword, t.StringLiteral, t.Comment, t.Number, t.Added, t.Removed, t.Hunk];
+        Assert.All(inCode, s => Assert.True(Contrast(Theme.On(s, t.CodeBlock).Foreground, t.CodeBlock.Background) >= 4.5));
+        Assert.All(new[] { t.Plain, t.Dim }, s => Assert.True(Contrast(Theme.On(s, t.DiffBlock).Foreground, t.DiffBlock.Background) >= 4.5));
     }
 }

@@ -25,20 +25,14 @@ public sealed class ApprovalPrompt : IApprovalPresenter
     {
         // Approval lives in the stream: a highlighted band "tool  args  +3 -1", the diff, one line of keys.
         var (added, removed) = CountChanges(request.Diff);
-        var width = DiffRenderer.ContentWidth(_console);
+        var width = Band.Width(_console);
         var counts = "";
         if (added > 0) counts += $"  +{added}";
         if (removed > 0) counts += $" -{removed}";
         var title = $" {_theme.Bullet} approval  {request.ToolName}";
         if (!string.IsNullOrWhiteSpace(request.ArgumentsSummary)) title += $"  {StreamingRenderer.Truncate(request.ArgumentsSummary, 120)}";
-        var room = width - counts.Length;
-        if (title.Length > room)
-        {
-            var ell = _theme.Ellipsis;
-            title = room > ell.Length ? title[..(room - ell.Length)] + ell : title[..Math.Max(0, room)];
-        }
-        title += counts;
-        _console.Write(new Text(title.Length < width ? title.PadRight(width) : title, _theme.Alert));
+        title = Band.Fit(Band.ExpandTabs(title), width - counts.Length, _theme.Ellipsis) + counts;
+        _console.Write(new Text(Band.Pad(title, width), _theme.Alert));
         _console.WriteLine();
 
         var hidden = 0;

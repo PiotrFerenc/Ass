@@ -82,8 +82,18 @@ public class ApprovalTests
         var req = new ApprovalRequest("run_command", new string('x', 300), "@@ -1 +1 @@\n-a\n+b");
         await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(req);
         var first = c.Output.Split('\n')[0].TrimEnd('\r');
-        Assert.True(first.Length <= 59, first.Length.ToString());
+        Assert.True(first.Length == 60, first.Length.ToString());
         Assert.EndsWith("+1 -1", first.TrimEnd());
         Assert.Contains("...", first);
+    }
+
+    [Theory]
+    [InlineData(80)]
+    [InlineData(200)]
+    public async Task Title_band_fills_the_terminal_width(int width)
+    {
+        var c = T.Console(width: width);
+        await new ApprovalPrompt(c, T.Theme(c)).RequestApprovalAsync(new ApprovalRequest("edit_file", "a.cs", "@@ -1 +1 @@\n-a\n+b"));
+        Assert.Equal(width, c.Output.Split('\n')[0].TrimEnd('\r').Length);
     }
 }

@@ -9,9 +9,6 @@ public sealed partial class DiffRenderer
 {
     public const int DefaultMaxLines = 60;
 
-    /// <summary>Shared width of the approval banner and the tinted diff lines, so their edges line up.</summary>
-    public static int ContentWidth(IAnsiConsole console) => Math.Clamp(console.Profile.Width - 1, 20, 110);
-
     /// <summary>The characters string.ReplaceLineEndings and span.EnumerateLines treat as line ends.</summary>
     internal const string LineEndings = "\r\n\f\u0085\u2028\u2029";
 
@@ -40,8 +37,7 @@ public sealed partial class DiffRenderer
             {
                 var hidden = 1;
                 while (lines.MoveNext()) hidden++;
-                _console.Write(new Text($"{_theme.Ellipsis} {hidden} more lines (expand to see the full diff)", _theme.Dim));
-                _console.WriteLine();
+                Write($"{_theme.Ellipsis} {hidden} more lines (expand to see the full diff)", _theme.Dim);
                 return hidden;
             }
             shown++;
@@ -65,12 +61,12 @@ public sealed partial class DiffRenderer
             }
             else if (line.StartsWith('+'))
             {
-                WriteTinted($"{"",5} {newNo,5} ", line, _theme.AddedLine);
+                WriteRow($"{"",5} {newNo,5} ", line, _theme.AddedLine);
                 newNo++;
             }
             else if (line.StartsWith('-'))
             {
-                WriteTinted($"{oldNo,5} {"",5} ", line, _theme.RemovedLine);
+                WriteRow($"{oldNo,5} {"",5} ", line, _theme.RemovedLine);
                 oldNo++;
             }
             else if (line.StartsWith('\\'))
@@ -79,9 +75,7 @@ public sealed partial class DiffRenderer
             }
             else
             {
-                _console.Write(new Text($"{oldNo,5} {newNo,5} ", _theme.Dim));
-                _console.Write(new Text(line, _theme.Plain));
-                _console.WriteLine();
+                WriteRow($"{oldNo,5} {newNo,5} ", line, _theme.Plain);
                 oldNo++;
                 newNo++;
             }
@@ -89,20 +83,31 @@ public sealed partial class DiffRenderer
         return 0;
     }
 
-    /// <summary>Gutter in the dim style, then the changed line padded to a fixed width so its background reads as a band.</summary>
-    private void WriteTinted(string gutter, string line, Style style)
+    /// <summary>
+    /// Gutter in the dim style, then the line. With colours every row is padded to the terminal width, so the diff reads as one block,
+    /// and a line that does not fit continues on further rows below its own text.
+    /// </summary>
+    private void WriteRow(string gutter, string line, Style style)
     {
-        var width = Math.Max(1, ContentWidth(_console) - gutter.Length);
-        _console.Write(new Text(gutter, _theme.Dim));
-        _console.Write(new Text(_theme.UseColor && line.Length < width ? line.PadRight(width) : line, style));
-        _console.WriteLine();
+        if (!_theme.UseColor)
+        {
+            if (gutter.Length > 0) _console.Write(new Text(gutter, _theme.Dim));
+            _console.Write(new Text(line, style));
+            _console.WriteLine();
+            return;
+        }
+        if (style.Background == Color.Default) style = Theme.On(style, _theme.DiffBlock);
+        var width = Band.Width(_console) - gutter.Length;
+        foreach (var row in Band.Split(Band.ExpandTabs(line), width))
+        {
+            if (gutter.Length > 0) _console.Write(new Text(gutter, Theme.On(_theme.Dim, _theme.DiffBlock)));
+            _console.Write(new Text(Band.Pad(row, width), style));
+            _console.WriteLine();
+            gutter = new string(' ', gutter.Length);
+        }
     }
 
-    private void Write(string text, Style style)
-    {
-        _console.Write(new Text(text, style));
-        _console.WriteLine();
-    }
+    private void Write(string text, Style style) => WriteRow("", text, style);
 
     [GeneratedRegex(@"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")]
     private static partial Regex HunkRegex();

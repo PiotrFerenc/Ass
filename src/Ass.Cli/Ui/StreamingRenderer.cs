@@ -96,12 +96,40 @@ public sealed partial class StreamingRenderer
 
         public void NewLine() => _newLine = true;
 
+        /// <summary>Turns the line into rows on the background of <paramref name="block"/>, each padded to <paramref name="width"/> cells.</summary>
+        public void ToBlockRows(Style block, int width)
+        {
+            var source = _parts.ToList();
+            _parts.Clear();
+            var used = 0;
+            foreach (var (text, style, _) in source)
+            {
+                var on = Theme.On(style, block);
+                foreach (var rune in Band.ExpandTabs(text).EnumerateRunes())
+                {
+                    var s = rune.ToString();
+                    var cells = Band.Cells(s);
+                    if (used + cells > width)
+                    {
+                        Add(new string(' ', width - used), block);
+                        Add("\n", Style.Plain);
+                        used = 0;
+                    }
+                    if (_parts.Count > 0 && _parts[^1] is var last && last.Style.Equals(on) && last.Text != "\n") _parts[^1] = (last.Text + s, on, false);
+                    else Add(s, on);
+                    used += cells;
+                }
+            }
+            Add(new string(' ', width - used), block);
+        }
+
         public Measurement Measure(RenderOptions options, int maxWidth) => new(0, maxWidth);
 
         public IEnumerable<Segment> Render(RenderOptions options, int maxWidth)
         {
             foreach (var (text, style, wrap) in _parts)
             {
+                if (text == "\n") { yield return Segment.LineBreak; continue; }
                 if (!wrap) { yield return new Segment(text, style); continue; }
                 foreach (var seg in ((IRenderable)new Text(text, style)).Render(options, maxWidth)) yield return seg;
             }
@@ -305,8 +333,7 @@ public sealed partial class StreamingRenderer
             var text = _line.ToString();
             var batch = new Batch();
             batch.Add(text, _theme.Dim, wrap: true);
-            batch.NewLine();
-            _console.Write(batch);
+            WriteCodeLine(batch);
             if (!_inFence)
             {
                 var tag = text.Trim().TrimStart('`').Trim();
@@ -415,6 +442,12 @@ public sealed partial class StreamingRenderer
     {
         var batch = new Batch();
         Highlight(code, batch);
+        WriteCodeLine(batch);
+    }
+
+    private void WriteCodeLine(Batch batch)
+    {
+        if (_theme.UseColor) batch.ToBlockRows(_theme.CodeBlock, Band.Width(_console));
         batch.NewLine();
         _console.Write(batch);
     }

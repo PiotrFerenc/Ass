@@ -25,6 +25,10 @@ public sealed class Theme
     public Style Code { get; }
     public Style AddedLine { get; }
     public Style RemovedLine { get; }
+    /// <summary>Text and background of a diff outside its changed lines (gutter, context, headers).</summary>
+    public Style DiffBlock { get; }
+    /// <summary>Text and background of a fenced code block in the model's answer.</summary>
+    public Style CodeBlock { get; }
     /// <summary>Banner for an approval request: inverted, bold band (text on the accent colour), distinct from PLAN mode text.</summary>
     public Style Alert { get; }
     public bool Light { get; }
@@ -61,6 +65,11 @@ public sealed class Theme
             Removed = new Style(err);
             AddedLine = new Style(ok, addBg);
             RemovedLine = new Style(err, delBg);
+            // Every block has its own background: diff neutral grey, code blue; the status bar and the approval band have theirs.
+            // The text colour is explicit, because the terminal's default may be unreadable on a background chosen here.
+            var text = light ? new Color(0x24, 0x24, 0x2A) : new Color(0xDC, 0xDC, 0xE2);
+            DiffBlock = new Style(text, light ? new Color(0xF2, 0xF2, 0xEF) : new Color(0x1E, 0x1E, 0x21));
+            CodeBlock = new Style(text, light ? new Color(0xE8, 0xEF, 0xF9) : new Color(0x1A, 0x23, 0x33));
             // Inverted band: light text on the accent (light theme) / dark text on the accent (dark theme).
             Alert = new Style(light ? new Color(0xFF, 0xFF, 0xFF) : new Color(0x1A, 0x1A, 0x1A), acc, Decoration.Bold);
             Hunk = new Style(dim);
@@ -89,9 +98,15 @@ public sealed class Theme
             Code = Plain;
             AddedLine = Plain;
             RemovedLine = Plain;
+            DiffBlock = Plain;
+            CodeBlock = Plain;
             Alert = new Style(decoration: Decoration.Invert | Decoration.Bold);
         }
     }
+
+    /// <summary>The style on the background of a block; the terminal's default text colour becomes the block's own.</summary>
+    public static Style On(Style style, Style block) =>
+        new(style.Foreground == Color.Default ? block.Foreground : style.Foreground, block.Background, style.Decoration);
 
     public static Theme For(IAnsiConsole console, Func<string, string?>? getEnv = null)
     {

@@ -59,9 +59,7 @@ public static class KeyPrompt
     /// <summary>A highlighted one-line band (theme.Alert), like the approval title.</summary>
     public static void Band(IAnsiConsole console, Theme theme, string text)
     {
-        var width = Math.Clamp(console.Profile.Width - 1, 20, 110);
-        var line = " " + text;
-        console.Write(new Text(line.Length < width ? line.PadRight(width) : line, theme.Alert));
+        console.Write(new Text(Ui.Band.Pad(" " + text, Ui.Band.Width(console)), theme.Alert));
         console.WriteLine();
     }
 }

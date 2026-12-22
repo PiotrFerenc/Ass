@@ -271,6 +271,22 @@ public class RendererTests
     }
 
     [Fact]
+    public void Code_block_rows_fill_the_terminal_width_and_prose_does_not()
+    {
+        var c = T.Console(width: 40);
+        c.Profile.Capabilities.ColorSystem = ColorSystem.NoColors;
+        var r = new StreamingRenderer(c, new Theme(true, false));
+        r.Append("before\n```csharp\n\n\tvar s = \"漢字\";\nCall(" + new string('x', 40) + ");\n" + new string('y', 40) + "\n```\nafter\n");
+        r.Complete();
+        var rows = c.Output.TrimEnd('\n').Split('\n');
+        Assert.Equal("before", rows[0]);
+        Assert.Equal("after", rows[^1]);
+        Assert.Equal(9, rows.Length);     // fence, blank, tab line, long line on two rows, exact fit on one row, fence
+        Assert.Equal("    var s = \"漢字\";", rows[3].TrimEnd());
+        Assert.All(rows[1..^1], row => Assert.Equal(40, new Spectre.Console.Rendering.Segment(row).CellCount()));
+    }
+
+    [Fact]
     public void Hex_literal_is_a_single_number_token()
     {
         var (c, sw) = ColorConsole();
