@@ -245,7 +245,7 @@ public class PreviewPipelineTests : IDisposable
         Assert.Equal(["A.cs", "New.cs", "Old.cs"], p.Value.Diffs.Select(d => d.Path));
         Assert.Equal("--- a/A.cs\n+++ b/A.cs\n@@ -1,3 +1,4 @@\n class A\n {\n+    int x;\n }\n", p.Value.Diffs[0].UnifiedDiff);
         Assert.Equal((1, 0), (p.Value.Diffs[0].Added, p.Value.Diffs[0].Removed));
-        Assert.Equal("new file: New.cs\n--- /dev/null\n+++ b/New.cs\n@@ -1,0 +1,3 @@\n+class New\n+{\n+}\n", p.Value.Diffs[1].UnifiedDiff);
+        Assert.Equal("new file: New.cs\n--- /dev/null\n+++ b/New.cs\n@@ -0,0 +1,3 @@\n+class New\n+{\n+}\n", p.Value.Diffs[1].UnifiedDiff);
         Assert.Equal((3, 0), (p.Value.Diffs[1].Added, p.Value.Diffs[1].Removed));
         Assert.Equal("rename from old.cs\nrename to Old.cs\n", p.Value.Diffs[2].UnifiedDiff);
 

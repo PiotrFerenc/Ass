@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using Ass.Infrastructure.Refactoring.Internal;
+using Ass.Application.Common;
 
-namespace Ass.Infrastructure.Refactoring.Tests;
+namespace Ass.Application.Tests;
 
 public class UnifiedDiffTests
 {
@@ -17,8 +17,8 @@ public class UnifiedDiffTests
             if (line.StartsWith("---", StringComparison.Ordinal) || line.StartsWith("+++", StringComparison.Ordinal) || line.Length == 0) continue;
             if (line.StartsWith("@@", StringComparison.Ordinal))
             {
-                var start = int.Parse(line.Split(' ')[1].TrimStart('-').Split(',')[0]);
-                var target = start - 1; // the start is always "lines before the hunk + 1", also for an empty old range
+                var range = line.Split(' ')[1].TrimStart('-').Split(',');
+                var target = int.Parse(range[0]) - (range is [_, "0"] ? 0 : 1); // an empty old range names the line before it
                 while (pos < target) result.Add(old[pos++]);
                 continue;
             }
@@ -45,14 +45,15 @@ public class UnifiedDiffTests
     public void RandomEdits_ProduceADiffThatReproducesTheNewText_AndIsMinimal()
     {
         var rng = new Random(1234);
+        string[] vocabulary = ["a", "b", "cc", "", "  x", "y  ", "same", "Same"];
         for (var round = 0; round < 300; round++)
         {
-            var a = Enumerable.Range(0, rng.Next(0, 40)).Select(_ => "l" + rng.Next(0, 6)).ToList();
+            var a = Enumerable.Range(0, rng.Next(0, 40)).Select(_ => vocabulary[rng.Next(vocabulary.Length)]).ToList();
             var b = new List<string>(a);
             for (var e = rng.Next(0, 8); e > 0; e--)
             {
                 if (b.Count > 0 && rng.Next(2) == 0) b.RemoveAt(rng.Next(b.Count));
-                else b.Insert(rng.Next(b.Count + 1), "l" + rng.Next(0, 6));
+                else b.Insert(rng.Next(b.Count + 1), vocabulary[rng.Next(vocabulary.Length)]);
             }
             var oldText = a.Count == 0 ? "" : string.Join('\n', a) + "\n";
             var newText = b.Count == 0 ? "" : string.Join('\n', b) + "\n";
@@ -147,11 +148,11 @@ public class UnifiedDiffTests
             "@@ -1,5 +1,5 @@\n l1\n-l2\n+X\n l3\n l4\n l5\n" +
             "@@ -17,7 +17,7 @@\n l17\n l18\n l19\n-l20\n+Y\n l21\n l22\n l23\n", diff);
 
-        // five unchanged lines between two changes are fewer than two contexts: one hunk
-        var close = new List<string>(lines) { [1] = "X", [7] = "Y" };
+        // six unchanged lines between two changes are exactly two contexts: one hunk
+        var close = new List<string>(lines) { [1] = "X", [8] = "Y" };
         var one = UnifiedDiff.Create("A.cs", string.Join('\n', lines) + "\n", string.Join('\n', close) + "\n");
         Assert.Single(one.Diff.Split('\n'), l => l.StartsWith("@@", StringComparison.Ordinal));
-        Assert.Contains("@@ -1,11 +1,11 @@\n", one.Diff);
+        Assert.Contains("@@ -1,12 +1,12 @@\n", one.Diff);
     }
 
     [Fact]
@@ -159,7 +160,7 @@ public class UnifiedDiffTests
     {
         // CRLF against LF: the same lines
         var same = UnifiedDiff.Create("A.cs", "a\r\nb\r\nc\r\n", "a\nb\nc\n");
-        Assert.Equal(("--- a/A.cs\n+++ b/A.cs\n", 0, 0), same);
+        Assert.Equal(("", 0, 0), same);
 
         // a CRLF file with one changed line: no carriage return leaks into the diff
         var crlf = UnifiedDiff.Create("A.cs", "a\r\nb\r\nc\r\n", "a\r\nX\r\nc\r\n");
@@ -175,9 +176,13 @@ public class UnifiedDiffTests
     public void EmptyOldOrNewText_IsAllAddedOrAllRemoved()
     {
         var created = UnifiedDiff.Create("A.cs", "", "a\nb\n");
-        Assert.Equal(("--- a/A.cs\n+++ b/A.cs\n@@ -1,0 +1,2 @@\n+a\n+b\n", 2, 0), created);
+        Assert.Equal(("--- a/A.cs\n+++ b/A.cs\n@@ -0,0 +1,2 @@\n+a\n+b\n", 2, 0), created);
         var emptied = UnifiedDiff.Create("A.cs", "a\nb\n", "");
-        Assert.Equal(("--- a/A.cs\n+++ b/A.cs\n@@ -1,2 +1,0 @@\n-a\n-b\n", 0, 2), emptied);
+        Assert.Equal(("--- a/A.cs\n+++ b/A.cs\n@@ -1,2 +0,0 @@\n-a\n-b\n", 0, 2), emptied);
+
+        // one line: no count; a file that does not exist yet comes from /dev/null
+        var single = UnifiedDiff.Create("A.cs", null, "a\n");
+        Assert.Equal(("--- /dev/null\n+++ b/A.cs\n@@ -0,0 +1 @@\n+a\n", 1, 0), single);
     }
 
     private static int Lcs(List<string> a, List<string> b)

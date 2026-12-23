@@ -277,37 +277,6 @@ public class GitIgnoreEdgeTests
     }
 }
 
-public class UnifiedDiffEdgeTests
-{
-    [Fact]
-    public void A_change_too_large_for_the_line_matcher_is_reported_as_one_block_removed_and_one_added_and_still_applies()
-    {
-        // 2100 x 2100 differing lines exceed the comparison budget; the common head and tail are still recognised.
-        var oldLines = new[] { "head" }.Concat(Enumerable.Range(0, 2100).Select(i => $"old {i}")).Append("tail").ToArray();
-        var newLines = new[] { "head" }.Concat(Enumerable.Range(0, 2100).Select(i => $"new {i}")).Append("tail").ToArray();
-        var (diff, added, removed) = UnifiedDiff.Create("big.txt", string.Join('\n', oldLines) + "\n", string.Join('\n', newLines) + "\n");
-
-        Assert.Equal((2100, 2100), (added, removed));
-        var lines = diff.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(["--- a/big.txt", "+++ b/big.txt", "@@ -1,2102 +1,2102 @@", " head"], lines[..4]);
-        Assert.Equal(Enumerable.Range(0, 2100).Select(i => $"-old {i}"), lines[4..2104]);
-        Assert.Equal(Enumerable.Range(0, 2100).Select(i => $"+new {i}"), lines[2104..4204]);
-        Assert.Equal([" tail"], lines[4204..]);
-    }
-
-    [Fact]
-    public void Deleting_everything_and_adding_to_an_empty_file_use_the_zero_line_convention()
-    {
-        var (del, delAdded, delRemoved) = UnifiedDiff.Create("a.txt", "one\ntwo\n", "");
-        Assert.Equal("--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +0,0 @@\n-one\n-two\n", del);
-        Assert.Equal((0, 2), (delAdded, delRemoved));
-
-        var (add, addAdded, addRemoved) = UnifiedDiff.Create("a.txt", "", "one\n");
-        Assert.Equal("--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+one\n", add);
-        Assert.Equal((1, 0), (addAdded, addRemoved));
-    }
-}
-
 public class KnowledgeBaseEdgeTests : IDisposable
 {
     private readonly TestDir _dir = new();

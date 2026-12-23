@@ -33,45 +33,6 @@ public class EfRunnerTests
     }
 }
 
-public class LineDiffTests
-{
-    private static string Lines(int count, Func<int, string>? line = null) => string.Join('\n', Enumerable.Range(0, count).Select(i => line?.Invoke(i) ?? "line " + i));
-
-    [Fact]
-    public void Prints_only_the_changed_lines()
-    {
-        var before = "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"A\" Version=\"1\" />\n  </ItemGroup>\n</Project>";
-        var after = "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"A\" Version=\"2\" />\n    <PackageReference Include=\"B\" Version=\"1\" />\n  </ItemGroup>\n</Project>";
-        Assert.Equal(
-            "--- a.csproj\n+++ a.csproj\n+     <PackageReference Include=\"A\" Version=\"2\" />\n+     <PackageReference Include=\"B\" Version=\"1\" />\n-     <PackageReference Include=\"A\" Version=\"1\" />",
-            LineDiff.Unified("a.csproj", before, after).ReplaceLineEndings("\n"));
-    }
-
-    [Fact]
-    public void Handles_identical_empty_inserted_and_removed_content()
-    {
-        Assert.Equal("--- f\n+++ f", LineDiff.Unified("f", "a\nb", "a\nb").ReplaceLineEndings("\n"));
-        Assert.Equal("--- f\n+++ f\n+ b", LineDiff.Unified("f", "a\nc", "a\nb\nc").ReplaceLineEndings("\n"));
-        Assert.Equal("--- f\n+++ f\n- b", LineDiff.Unified("f", "a\nb\nc", "a\nc").ReplaceLineEndings("\n"));
-        Assert.Equal("--- f\n+++ f\n+ a", LineDiff.Unified("f", "a", "a\na").ReplaceLineEndings("\n"));          // head and tail overlap
-        Assert.Equal("--- f\n+++ f\n+ y\n- x", LineDiff.Unified("f", "x", "y").ReplaceLineEndings("\n"));
-        Assert.Equal("--- f\n+++ f\n+ b\n- a", LineDiff.Unified("f", "k\r\na\r\nz", "k\nb\nz").ReplaceLineEndings("\n"));
-    }
-
-    [Fact]
-    public void One_changed_line_in_a_large_file_is_diffed_and_too_large_files_are_refused()
-    {
-        var before = Lines(3000);
-        var after = Lines(3000, i => i == 1500 ? "changed" : "line " + i);
-        var before0 = GC.GetAllocatedBytesForCurrentThread();
-        var diff = LineDiff.Unified("big.props", before, after);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before0;
-        Assert.Equal("--- big.props\n+++ big.props\n+ changed\n- line 1500", diff.ReplaceLineEndings("\n"));
-        Assert.True(allocated < 4_000_000, $"allocated {allocated} bytes");   // the full table would be about 36 MB
-        Assert.Contains("too large", LineDiff.Unified("big.props", Lines(3001), after));
-    }
-}
-
 public class SearchLessonsTests
 {
     private sealed class SlowStore(Task gate) : ILessonStore

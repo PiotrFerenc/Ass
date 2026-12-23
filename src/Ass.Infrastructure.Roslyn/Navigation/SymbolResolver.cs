@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using Ass.Application.Abstractions;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -49,30 +47,15 @@ internal static class SymbolResolver
 
         if (!string.IsNullOrWhiteSpace(r.QualifiedName))
         {
-            return await ResolveByNameCachedAsync(r.QualifiedName.Trim(), lease.Solution, ct).ConfigureAwait(false);
+            return await Names.ResolveAsync(r.QualifiedName.Trim(), lease.Solution, ct).ConfigureAwait(false);
         }
         return Result<ISymbol>.Fail("symbol.bad_reference", "Provide either path+line(+column) or a qualified name.");
     }
 
-    /// <summary>
-    /// Answers per solution snapshot. A <see cref="Solution"/> never changes, so what a name resolved to (or that it
-    /// resolved to nothing) holds for as long as that instance is the current one; the workspace hands out the same
-    /// instance until a file changes. The table drops a snapshot's answers together with the snapshot.
-    /// </summary>
-    private static readonly ConditionalWeakTable<Solution, NameCache> Caches = new();
+    private static readonly SymbolNameCache Names = new(ResolveByNameAsync);
 
-    /// <summary>Test seam: how many names were actually looked up (not answered from the cache) in this snapshot.</summary>
-    internal static int LookupsIn(Solution solution) => Caches.TryGetValue(solution, out var cache) ? cache.Lookups : 0;
-
-    private static async Task<Result<ISymbol>> ResolveByNameCachedAsync(string name, Solution solution, CancellationToken ct)
-    {
-        var cache = Caches.GetValue(solution, static _ => new NameCache());
-        if (cache.TryGet(name, out var known)) { return known; }
-        // A cancelled lookup throws and leaves nothing behind; two concurrent lookups of one name both compute the same answer.
-        var result = await ResolveByNameAsync(name, solution, ct).ConfigureAwait(false);
-        cache.Add(name, result);
-        return result;
-    }
+    /// <summary>Test seam, see <see cref="SymbolNameCache.LookupsIn"/>.</summary>
+    internal static int LookupsIn(Solution solution) => Names.LookupsIn(solution);
 
     /// <summary>
     /// Looks a qualified name up in the whole solution. Overloads: the first declaration is returned (the trailing
@@ -114,24 +97,5 @@ internal static class SymbolResolver
             if (type is not null) { return Result<ISymbol>.Ok(type); }
         }
         return Result<ISymbol>.Fail("symbol.not_found", $"Symbol '{name}' not found.");
-    }
-
-    /// <summary>Bounded: a turn asks for a handful of names; past the limit the answers are simply looked up again.</summary>
-    private sealed class NameCache
-    {
-        private const int Capacity = 256;
-        private readonly ConcurrentDictionary<string, Result<ISymbol>> _answers = new(StringComparer.Ordinal);
-        private int _lookups;
-
-        public int Lookups => Volatile.Read(ref _lookups);
-
-        public bool TryGet(string name, out Result<ISymbol> answer) => _answers.TryGetValue(name, out answer);
-
-        public void Add(string name, Result<ISymbol> answer)
-        {
-            Interlocked.Increment(ref _lookups);
-            if (_answers.Count >= Capacity) { _answers.Clear(); }
-            _answers[name] = answer;
-        }
     }
 }

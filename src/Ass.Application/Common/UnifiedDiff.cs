@@ -1,67 +1,58 @@
 using System.Text;
 
-namespace Ass.Infrastructure.Refactoring.Internal;
+namespace Ass.Application.Common;
 
-internal static class UnifiedDiff
+public static class UnifiedDiff
 {
     private const int Context = 3;
     private const long MaxCells = 16_000_000;
     /// <summary>Above this many changed lines the O(D²) trace of the fast path is not worth keeping.</summary>
     private const int MaxEditDistance = 2_000;
 
-    /// <summary>Builds a unified diff of two texts (compared with line endings normalised to LF).</summary>
-    public static (string Diff, int Added, int Removed) Create(string path, string oldText, string newText)
+    /// <summary>
+    /// Builds a unified diff of two texts, compared with CRLF read as LF; empty when no line differs. A null <paramref name="oldText"/>
+    /// is a file that does not exist yet.
+    /// </summary>
+    public static (string Diff, int Added, int Removed) Create(string path, string? oldText, string newText)
     {
-        var a = Split(oldText);
-        var b = Split(newText);
-        var ops = Diff(a, b);
-
+        var ops = Diff(Split(oldText ?? ""), Split(newText));
         var added = ops.Count(o => o.Kind == '+');
         var removed = ops.Count(o => o.Kind == '-');
-        var sb = new StringBuilder();
-        sb.Append("--- a/").Append(path).Append('\n');
-        sb.Append("+++ b/").Append(path).Append('\n');
+        if (added + removed == 0) return ("", 0, 0);
 
-        var i = 0;
-        while (i < ops.Count)
+        var sb = new StringBuilder(oldText is null ? "--- /dev/null\n" : $"--- a/{path}\n").Append($"+++ b/{path}\n");
+        int next = 0, oldLine = 0, newLine = 0;   // the first operation not handled yet, and the lines of both texts before it
+        for (var i = 0; i < ops.Count; i++)
         {
-            while (i < ops.Count && ops[i].Kind == ' ') i++;
-            if (i >= ops.Count) break;
-            var start = Math.Max(0, i - Context);
-            var end = i;
-            var lastChange = i;
-            while (end < ops.Count && end - lastChange <= Context * 2)
-            {
-                if (ops[end].Kind != ' ') lastChange = end;
-                end++;
-            }
-            end = Math.Min(ops.Count, lastChange + Context + 1);
+            if (ops[i].Kind == ' ') continue;
+            for (var start = Math.Max(0, i - Context); next < start; next++) { oldLine++; newLine++; }   // only unchanged lines lie between hunks
+            // Changes whose contexts touch share a hunk.
+            var last = i;
+            for (var k = i + 1; k < ops.Count && k - last <= 2 * Context + 1; k++)
+                if (ops[k].Kind != ' ') last = k;
 
-            int oldStart = 1, newStart = 1;
-            for (var k = 0; k < start; k++)
-            {
-                if (ops[k].Kind != '+') oldStart++;
-                if (ops[k].Kind != '-') newStart++;
-            }
-            int oldCount = 0, newCount = 0;
+            int oldBefore = oldLine, newBefore = newLine;
             var body = new StringBuilder();
-            for (var k = start; k < end; k++)
+            for (var end = Math.Min(ops.Count, last + Context + 1); next < end; next++)
             {
-                if (ops[k].Kind != '+') oldCount++;
-                if (ops[k].Kind != '-') newCount++;
-                body.Append(ops[k].Kind).Append(ops[k].Text).Append('\n');
+                if (ops[next].Kind != '+') oldLine++;
+                if (ops[next].Kind != '-') newLine++;
+                body.Append(ops[next].Kind).Append(ops[next].Text).Append('\n');
             }
-            sb.Append($"@@ -{oldStart},{oldCount} +{newStart},{newCount} @@\n").Append(body);
-            i = end;
+            sb.Append($"@@ -{Range(oldBefore, oldLine)} +{Range(newBefore, newLine)} @@\n").Append(body);
+            i = next - 1;
         }
         return (sb.ToString(), added, removed);
     }
+
+    /// <summary>"start,count", "start" for one line; an empty side names the line before it.</summary>
+    private static string Range(int before, int after) => (after - before) switch { 0 => $"{before},0", 1 => $"{after}", var count => $"{before + 1},{count}" };
 
     private readonly record struct Op(char Kind, string Text);
 
     private static string[] Split(string text)
     {
-        var normalized = TextFormat.NormalizeLineEndings(text, "\n");
+        var normalized = text.Replace("\r\n", "\n");
         if (normalized.Length == 0) return [];
         var lines = normalized.Split('\n');
         // Trailing newline yields an empty last element which is not a line.
@@ -99,7 +90,7 @@ internal static class UnifiedDiff
             for (var i = 0; i < am; i++) x[i] = Id(a[prefix + i]);
             for (var j = 0; j < bm; j++) y[j] = Id(b[prefix + j]);
 
-            // Refactorings change few lines of possibly long files: Myers' algorithm costs O((N+M)·D) time and O(D²)
+            // Edits change few lines of possibly long files: Myers' algorithm costs O((N+M)·D) time and O(D²)
             // memory for D changed lines, where the LCS table costs N·M regardless. Only when the texts differ too
             // much for that does the table (small inputs) or a plain replace (large ones) take over.
             var script = Myers(x, y, MaxEditDistance);

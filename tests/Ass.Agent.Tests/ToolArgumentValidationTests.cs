@@ -11,7 +11,7 @@ namespace Ass.Agent.Tests;
 public class ToolArgumentValidationTests
 {
     /// <summary>Tools that take no argument that could be invalid.</summary>
-    private static readonly string[] NothingToValidate = [ToolNames.GitStatus, ToolNames.GitWorktreeList, ToolNames.OpenSpecList];
+    private static readonly string[] NothingToValidate = [ToolNames.GitStatus, ToolNames.OpenSpecList];
 
     public static TheoryData<string, string> InvalidCalls => new()
     {
@@ -37,15 +37,6 @@ public class ToolArgumentValidationTests
         { "git_diff", """{"path":"a\u0000b"}""" },
         { "git_commit", """{"message":"  "}""" },
         { "git_create_branch", """{"name":"--force"}""" },
-        { "git_worktree_add", """{"name":"--force"}""" },
-        { "git_worktree_add", """{"name":"../x"}""" },
-        { "git_worktree_add", """{"name":"a b"}""" },
-        { "git_worktree_add", """{"name":"a\nb"}""" },
-        { "git_worktree_add", """{"name":"feat","branch":"-b"}""" },
-        { "git_worktree_add", """{"name":"feat","base":"--detach"}""" },
-        { "git_worktree_add", """{"name":"feat","branch":"main","base":"HEAD"}""" },
-        { "git_worktree_remove", """{"name":"-f"}""" },
-        { "git_worktree_remove", """{"name":"a/b","discard_changes":true}""" },
         // code intelligence
         { "find_symbols", """{"query":""}""" },
         { "go_to_definition", "{}" },

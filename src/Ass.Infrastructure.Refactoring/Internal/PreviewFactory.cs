@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Ass.Application.Abstractions;
+using Ass.Application.Common;
 using Ass.Application.Models;
 using Ass.Domain.Common;
 using Ass.Infrastructure.Roslyn.Workspace;
@@ -193,8 +194,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
             if (dir is null || !Directory.Exists(dir))
                 return Result<RefactoringPreview>.Fail("refactoring.failed", $"Directory of '{rel}' does not exist.");
             var newText = TextFormat.NormalizeLineEndings(create.Text, create.LineEnding);
-            var (diff, added, removed) = UnifiedDiff.Create(rel, "", newText);
-            diff = "--- /dev/null\n" + diff[(diff.IndexOf('\n') + 1)..];
+            var (diff, added, removed) = UnifiedDiff.Create(rel, null, newText);
             diffs.Add(new FileDiff(rel, "new file: " + rel + "\n" + diff, added, removed));
             files.Add(new FileChange(abs, rel, newText, null, FileChangeKind.Create));
         }

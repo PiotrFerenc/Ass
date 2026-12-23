@@ -11,7 +11,6 @@ public sealed record AssSettings
     public string? ApiKey { get; init; }                      // optional (credentials may come from Headers); never logged
     public string? KnowledgeBasePath { get; init; }           // optional; directory the agent may search and read (read-only) with the knowledge_* tools
     public string? SharedLessonsPath { get; init; }           // optional; directory of lessons shared between repositories (read-only for the agent; /learn share writes to it)
-    public string? WorktreesDirectory { get; init; }          // optional; directory in which git_worktree_add creates worktrees (absolute or '~'); default: "<repository>.worktrees" beside the repository
     public string? Endpoint { get; init; }                    // base URL of the OpenAI-compatible API, default https://api.openai.com/v1
     public Dictionary<string, string> Headers { get; init; } = new(StringComparer.OrdinalIgnoreCase); // extra HTTP headers for every request; VALUES ARE SECRETS
     public int MaxContextWindowTokens { get; init; } = 200_000;

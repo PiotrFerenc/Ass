@@ -49,8 +49,6 @@ public class PlanModeGuardTests
     [InlineData("delete_path", ".ass/plans/x.md")]
     [InlineData("git_commit", "")]
     [InlineData("git_create_branch", "")]
-    [InlineData("git_worktree_add", "")]
-    [InlineData("git_worktree_remove", "")]
     [InlineData("nuget_add", "")]
     [InlineData("openspec_archive", "")]
     [InlineData("run_shell", "")]

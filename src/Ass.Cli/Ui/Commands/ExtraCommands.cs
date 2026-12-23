@@ -179,8 +179,7 @@ internal static class ExtraCommands
             var confirmed = false;
             if (message.Length == 0)
             {
-                var suggestion = await SuggestAsync(ctx, status.Value, combined, ct);
-                while (true)
+                if (await SuggestAsync(ctx, status.Value, combined, ct) is { } suggestion)
                 {
                     ctx.Say("Suggested message", ctx.Theme.Heading);
                     foreach (var line in suggestion.ReplaceLineEndings("\n").Split('\n'))
@@ -191,12 +190,14 @@ internal static class ExtraCommands
                     var choice = await KeyPrompt.ChooseAsync(ctx.Console, ctx.Theme,
                         $"Commit {status.Value.Entries.Count} file(s) (git add -A)?",
                         [('y', "commit with this message"), ('e', "write my own"), ('n', "cancel")], ct);
-                    if (choice == 'y') { message = suggestion; confirmed = true; break; }
-                    if (choice != 'e') { ctx.Say("Not committed.", ctx.Theme.Dim); return; }
+                    if (choice == 'y') { message = suggestion; confirmed = true; }
+                    else if (choice != 'e') { ctx.Say("Not committed.", ctx.Theme.Dim); return; }
+                }
+                if (!confirmed)
+                {
                     if (ctx.Services.Input is not { } input) { ctx.Say("Give a message: /commit <message>.", ctx.Theme.Warning); return; }
                     message = (await input.ReadAsync("message: ", ct) ?? "").Trim();
                     if (message.Length == 0) { ctx.Say("Empty message, nothing committed.", ctx.Theme.Dim); return; }
-                    break;
                 }
             }
             if (!ConventionalCommit.IsConventional(message))
@@ -216,17 +217,14 @@ internal static class ExtraCommands
         }
     }
 
-    /// <summary>The model's descriptive message when it answers with a valid Conventional Commits header; the heuristic otherwise.</summary>
-    private static async Task<string> SuggestAsync(SlashContext ctx, Ass.Application.Models.GitStatus status, string diff, CancellationToken ct)
+    /// <summary>The model's descriptive message when it answers with a valid Conventional Commits header; null when the user has to write it.</summary>
+    private static async Task<string?> SuggestAsync(SlashContext ctx, Ass.Application.Models.GitStatus status, string diff, CancellationToken ct)
     {
-        if (ctx.Services.CommitMessages is { } generator)
-        {
-            ctx.Say("  Writing a commit message from the diff (the diff, without secret files, goes to the configured model)…", ctx.Theme.Dim);
-            var generated = await generator.GenerateAsync(diff, status.Entries, ct);
-            if (generated is not null) return generated;
-            ctx.Say("  The model gave no usable message; using a basic suggestion.", ctx.Theme.Dim);
-        }
-        return ConventionalCommit.Suggest(status.Entries, status.Branch);
+        if (ctx.Services.CommitMessages is not { } generator) return null;
+        ctx.Say("  Writing a commit message from the diff (the diff, without secret files, goes to the configured model)…", ctx.Theme.Dim);
+        var generated = await generator.GenerateAsync(diff, status.Entries, ct);
+        if (generated is null) ctx.Say("  The model gave no usable message; write your own.", ctx.Theme.Dim);
+        return generated;
     }
 
     private sealed class MemoryCommand : ISlashCommand

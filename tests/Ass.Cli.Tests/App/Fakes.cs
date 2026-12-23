@@ -29,9 +29,6 @@ internal sealed class FakeGit : IGitService
     public Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result> CreateBranchAsync(string name, CancellationToken ct) => throw new NotSupportedException();
-    public Task<Result<GitWorktreeList>> ListWorktreesAsync(CancellationToken ct) => throw new NotSupportedException();
-    public Task<Result<GitWorktreeAdded>> AddWorktreeAsync(string name, string? branch, string? baseRef, CancellationToken ct) => throw new NotSupportedException();
-    public Task<Result<GitWorktreeRemoved>> RemoveWorktreeAsync(string name, bool discardChanges, CancellationToken ct) => throw new NotSupportedException();
 }
 
 internal sealed class FakeCheckpoints : ICheckpointService

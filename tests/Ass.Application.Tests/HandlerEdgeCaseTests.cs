@@ -182,7 +182,7 @@ public class HandlerEdgeCaseTests
         Assert.Null(r.OutputTail);
         var change = Assert.Single(r.Changes);   // only the file that actually changed, although three were watched
         Assert.Equal("Directory.Packages.props", change.Path);
-        Assert.Contains("+   <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />", change.Diff);
+        Assert.Contains("+  <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />", change.Diff);
     }
 
     [Fact]

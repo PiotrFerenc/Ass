@@ -85,20 +85,6 @@ public interface IGitService
     }
     Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct);
     Task<Result> CreateBranchAsync(string name, CancellationToken ct);
-
-    /// <summary>All worktrees of the repository; the ones lying directly in the directory Ass manages are marked.</summary>
-    Task<Result<GitWorktreeList>> ListWorktreesAsync(CancellationToken ct);
-    /// <summary>
-    /// Creates a worktree named <paramref name="name"/> in the directory Ass manages (always outside the workspace; the caller never
-    /// chooses the location). Checks out the existing local <paramref name="branch"/>, or creates a branch called <paramref name="name"/>
-    /// at <paramref name="baseRef"/> (default HEAD). Nothing in the current working tree changes.
-    /// </summary>
-    Task<Result<GitWorktreeAdded>> AddWorktreeAsync(string name, string? branch, string? baseRef, CancellationToken ct);
-    /// <summary>
-    /// Removes a worktree Ass manages; its branch stays. Fails when it has uncommitted or untracked changes, unless
-    /// <paramref name="discardChanges"/> is true: then they are deleted for good.
-    /// </summary>
-    Task<Result<GitWorktreeRemoved>> RemoveWorktreeAsync(string name, bool discardChanges, CancellationToken ct);
 }
 
 public interface ICheckpointService

@@ -65,7 +65,6 @@ Keys of the `Ass` section (the file may contain comments and trailing commas):
 | `HistoryPruning` | `true` | Replaces superseded and old tool results by one-line markers (see below); `false` keeps every result. |
 | `KnowledgeBasePath` | none | Optional; directory with your documents, see *Knowledge base*. |
 | `SharedLessonsPath` | none | Optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*. |
-| `WorktreesDirectory` | none | Optional; directory in which `git_worktree_add` creates worktrees, absolute or `~`, outside the repository, read once at start. Default: `<repository>.worktrees` beside the repository, see *Git worktrees*. |
 | `TrustedSkillSets` | empty | Written by Ass: trusted project skill sets as `<directory>#<content hash>`. |
 | `GitInitDeclinedRoots` | empty | Written by Ass: directories for which you declined `git init`. |
 
@@ -199,29 +198,6 @@ changes without behavior impact need no proposal. Specs change only through arch
 
 The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CLI: there is no `openspec init`/`update`, and archiving covers the delta format above only.
 
-## Git worktrees
-
-For work on another branch in parallel, without touching the current working tree, the agent has three tools
-(`git_create_branch`, by contrast, switches the working tree you are in):
-
-- `git_worktree_list` (read-only) lists the worktrees of the repository: path, branch or detached HEAD, the main worktree, the
-  locked and prunable flags, and which ones Ass manages.
-- `git_worktree_add` (approval) takes a `name` and creates a worktree with a new branch of that name, starting at `base` (default
-  HEAD), or checks out an existing local `branch`. It returns the path and the command to work there: `ass <path>`.
-- `git_worktree_remove` (approval) removes a worktree Ass manages, by `name`. The branch is never deleted. Git refuses when the
-  worktree has uncommitted or untracked changes; `discard_changes=true` removes it anyway, the prompt then says that those changes
-  will be lost, and "always allow" does not remember such a call: it is asked every time.
-
-Where a worktree lives is decided by Ass, never by the model, which only gives a name (letters, digits, `.`, `_`, `-`): a
-repository at `/home/me/src/App` gets `/home/me/src/App.worktrees/<name>`, or `<WorktreesDirectory>/<name>` when
-`Ass:WorktreesDirectory` is set (a directory inside the repository is refused; a relative value is ignored). A worktree is
-"managed by Ass" when it lies directly in that directory, and only those can be removed with the tool. Worktrees are outside
-the solution directory on purpose: inside it they would appear to every search and to Roslyn as a second copy of the code.
-The consequence is that the agent cannot read or edit files in a worktree from the current session; start Ass in the directory
-the tool names. When the solution directory is a subdirectory of the repository, the worktree holds the whole repository and
-the tool names the same subdirectory inside it. Creating or removing a worktree changes no file of the current working tree,
-so it takes no checkpoint (`/undo` has nothing to restore) and does not reload the solution.
-
 ## Plan and execute modes
 
 Sessions start in PLAN mode; switch with `/mode plan|execute` or Shift+Tab (the agent can also switch itself with `mode_set`). Each mode has its own prompt
@@ -307,7 +283,7 @@ in front of it.
 | `/usage` | Session tokens (input, output, total, turns) including those of sub-agents (`delegate`), which are also shown separately; cached input tokens as a count and a share of the input; cost; budget. After three model calls without any cached token reported it says that prompt caching is probably not active on the endpoint. |
 | `/budget [reset]` | Shows the session token budget, or starts counting from now. |
 | `/diff [staged\|full]` | Shows the working tree diff (`staged`: the index; `full`: without the 200-line limit). |
-| `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |
+| `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer it asks you to type the message): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |
 | `/learn [list\|show <id>\|forget <id>\|prune\|share <id>]` | Proposes lessons from this session, see *Lessons*. |
 | `/memory [edit\|add <text>]` | Project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md` plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`. `add` appends to `.ass/MEMORY.md`, `edit` opens it in `$VISUAL`/`$EDITOR`. |
 | `/skills` | Lists the skills the agent can load: name, origin (user or project) and description, and says when project skills exist but were not loaded. See *Skills*. |
@@ -347,10 +323,9 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 ## Security model
 
 - All file and shell access is confined to the solution directory (paths canonicalised, symlinks and `..` resolved).
-- Writing tools (edit, write, copy/move/delete, git commit/branch/worktree, refactoring apply, shell commands outside the allow list) need approval for
+- Writing tools (edit, write, copy/move/delete, git commit/branch, refactoring apply, shell commands outside the allow list) need approval for
   every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
-  arguments for shell, git and `delete_path`. Removing a worktree together with its uncommitted changes (`discard_changes`) is never covered by
-  a rule. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
+  arguments for shell, git and `delete_path`. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
 - `copy_path`, `move_path` (also renames) and `delete_path` work on files and whole directories. The approval prompt lists what is
   affected and warns about files ignored by git, which `/undo` cannot restore. An existing file is replaced only with `overwrite`,
   existing directories are never merged or replaced, a non-empty directory is deleted only with `recursive`. Moving or deleting a
@@ -358,8 +333,6 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 - `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
 - `preview_move_file` moves a C# file inside its project and updates its namespace, usings and qualified names in the whole solution. It
   refuses when the result would not compile or when a name would silently refer to something else.
-- Git worktrees are created only in one directory outside the repository, chosen by Ass (see *Git worktrees*); the confinement
-  of file and shell access to the solution directory is unchanged, so the agent cannot reach into them.
 - Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
   preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
   it and answer "apply it" in your next message. It is dropped when newer previews push it out (the newest 32 are kept, 16 for

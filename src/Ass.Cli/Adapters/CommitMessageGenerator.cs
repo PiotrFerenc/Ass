@@ -8,7 +8,7 @@ using Microsoft.Extensions.AI;
 
 namespace Ass.Cli.Adapters;
 
-/// <summary>Writes a descriptive Conventional Commits message for the pending changes. Null means "use the heuristic".</summary>
+/// <summary>Writes a descriptive Conventional Commits message for the pending changes. Null means that the user has to write it.</summary>
 public interface ICommitMessageGenerator
 {
     Task<string?> GenerateAsync(string diff, IReadOnlyList<GitStatusEntry> entries, CancellationToken ct);
@@ -52,7 +52,7 @@ public sealed partial class ModelCommitMessageGenerator(IChatClientFactory clien
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            return null;   // any provider failure: fall back to the heuristic suggestion
+            return null;   // any provider failure: the user writes the message
         }
     }
 

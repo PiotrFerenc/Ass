@@ -104,8 +104,8 @@ public class NuGetToolTests
             var text = await h.Call("nuget_add", ("project", "A.csproj"), ("package_id", "Foo"), ("version", "2.0.0"));
             Assert.Contains("Command: dotnet add A.csproj package Foo --version 2.0.0", text);
             Assert.Contains("Package added.", text);
-            Assert.Contains("+     <PackageReference Include=\"Foo\" Version=\"2.0.0\" />", text);
-            Assert.DoesNotContain("\n- ", text);
+            Assert.Contains("+    <PackageReference Include=\"Foo\" Version=\"2.0.0\" />", text);
+            Assert.DoesNotContain("\n-  ", text);
             Assert.Equal(1, h.Checkpoints.Created);
 
             h.Policy.Decide = _ => CommandDecision.Deny;

@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
 using Ass.Application.Common;
@@ -169,7 +168,7 @@ internal sealed class NuGetAddHandler(CommandExecutor commands, IFileSystem file
         {
             var after = new Dictionary<string, string>(StringComparer.Ordinal);
             await Snapshot(path, after, ct);
-            if (after.TryGetValue(path, out var now) && now != text) changes.Add(new FileChange(path, LineDiff.Unified(path, text, now)));
+            if (after.TryGetValue(path, out var now) && now != text) changes.Add(new FileChange(path, UnifiedDiff.Create(path, text, now).Diff.TrimEnd()));
         }
         var ok = run.Value.Succeeded;
         return Result<NuGetAddReport>.Ok(new NuGetAddReport(ok, shell.ExitCode, shell.TimedOut, command, changes, ok ? null : run.Value.Tail()));
@@ -188,40 +187,5 @@ internal sealed class NuGetAddHandler(CommandExecutor commands, IFileSystem file
         var parts = project.Split('/');
         for (var depth = parts.Length - 1; depth >= 0; depth--)
             foreach (var props in PropsFiles) yield return string.Join('/', parts.Take(depth).Append(props));
-    }
-}
-
-/// <summary>Minimal line diff (LCS) for small XML files; prints changed lines only.</summary>
-internal static class LineDiff
-{
-    private const int MaxLines = 3000;
-
-    public static string Unified(string path, string before, string after)
-    {
-        var a = before.Replace("\r\n", "\n").Split('\n');
-        var b = after.Replace("\r\n", "\n").Split('\n');
-        var sb = new StringBuilder().AppendLine($"--- {path}").AppendLine($"+++ {path}");
-        if (a.Length > MaxLines || b.Length > MaxLines) return sb.Append("(file too large to diff)").ToString();
-
-        // Only changed lines are printed, so the common head and tail can be cut off first. A one-line change in a
-        // 3000-line file then needs a 2x2 table instead of 3001x3001.
-        var head = 0;
-        while (head < a.Length && head < b.Length && a[head] == b[head]) head++;
-        var tail = 0;
-        while (tail < a.Length - head && tail < b.Length - head && a[a.Length - 1 - tail] == b[b.Length - 1 - tail]) tail++;
-        int n = a.Length - head - tail, m = b.Length - head - tail;
-
-        var lcs = new int[n + 1, m + 1];
-        for (var i = n - 1; i >= 0; i--)
-            for (var j = m - 1; j >= 0; j--)
-                lcs[i, j] = a[head + i] == b[head + j] ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
-        int x = 0, y = 0;
-        while (x < n || y < m)
-        {
-            if (x < n && y < m && a[head + x] == b[head + y]) { x++; y++; }
-            else if (y < m && (x == n || lcs[x, y + 1] >= lcs[x + 1, y])) sb.Append("+ ").AppendLine(b[head + y++].TrimEnd('\r'));
-            else sb.Append("- ").AppendLine(a[head + x++].TrimEnd('\r'));
-        }
-        return sb.ToString().TrimEnd();
     }
 }

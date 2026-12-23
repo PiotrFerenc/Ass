@@ -379,7 +379,7 @@ public class ExtraCommandTests
     {
         var git = new GitFake();
         var reader = new ReaderFake("typed message");
-        var (ctx, c, r) = Make(new SlashServices { Git = git, Input = reader });
+        var (ctx, c, r) = Make(new SlashServices { Git = git, Input = reader, CommitMessages = new GeneratorFake("fix: x") });
         c.Input.PushCharacter('e');   // write my own instead of the suggestion
         c.Input.PushCharacter('y');
         await r.TryExecuteAsync("/commit", ctx);
@@ -393,7 +393,6 @@ public class ExtraCommandTests
     {
         var git = new GitFake();
         var (ctx, c, r) = Make(new SlashServices { Git = git, Input = new ReaderFake("  ") });
-        c.Input.PushCharacter('e');
         await r.TryExecuteAsync("/commit", ctx);
         Assert.Empty(git.Commits);
         Assert.Contains("Empty message", c.Output);
@@ -417,7 +416,7 @@ public class ExtraCommandTests
     public async Task Commit_shows_the_diff_and_proposes_a_conventional_message()
     {
         var git = new GitFake { Status = Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("src/Ass.Cli/Ui/Foo.cs", "M")])) };
-        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        var (ctx, c, r) = Make(new SlashServices { Git = git, CommitMessages = new GeneratorFake("chore(cli): update Foo.cs") });
         c.Input.PushCharacter('y');
         await r.TryExecuteAsync("/commit", ctx);
         Assert.Contains("+new", c.Output);                              // the diff is rendered
@@ -430,7 +429,7 @@ public class ExtraCommandTests
     public async Task Commit_cancelled_at_the_suggestion_does_not_commit()
     {
         var git = new GitFake();
-        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        var (ctx, c, r) = Make(new SlashServices { Git = git, CommitMessages = new GeneratorFake("fix: x") });
         c.Input.PushCharacter('n');
         await r.TryExecuteAsync("/commit", ctx);
         Assert.Empty(git.Commits);
@@ -499,14 +498,32 @@ public class ExtraCommandTests
     }
 
     [Fact]
-    public async Task Commit_falls_back_to_the_heuristic_when_the_model_gives_nothing()
+    public async Task Commit_asks_for_the_message_when_the_model_gives_nothing()
     {
-        var git = new GitFake { Status = Result<GitStatus>.Ok(new GitStatus("main", [new GitStatusEntry("src/Ass.Cli/Foo.cs", "M")])) };
-        var (ctx, c, r) = Make(new SlashServices { Git = git, CommitMessages = new GeneratorFake(null) });
+        var git = new GitFake();
+        var reader = new ReaderFake("fix: typed");
+        var (ctx, c, r) = Make(new SlashServices { Git = git, Input = reader, CommitMessages = new GeneratorFake(null) });
         c.Input.PushCharacter('y');
         await r.TryExecuteAsync("/commit", ctx);
-        Assert.Equal(["chore(cli): update Foo.cs"], git.Commits);
-        Assert.Contains("basic suggestion", c.Output);
+        Assert.Equal(["message: "], reader.Prompts);
+        Assert.Equal(["fix: typed"], git.Commits);
+        Assert.Contains("no usable message", c.Output);
+        Assert.DoesNotContain("Suggested message", c.Output);
+
+        // Typed or not, nothing is committed without the explicit key.
+        c.Input.PushCharacter('n');
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Single(git.Commits);
+    }
+
+    [Fact]
+    public async Task Commit_without_a_suggestion_and_without_a_line_reader_says_how_to_give_a_message()
+    {
+        var git = new GitFake();
+        var (ctx, c, r) = Make(new SlashServices { Git = git });
+        await r.TryExecuteAsync("/commit", ctx);
+        Assert.Contains("/commit <message>", c.Output);
+        Assert.Empty(git.Commits);
     }
 
     [Theory]
@@ -542,29 +559,6 @@ public class ExtraCommandTests
     [InlineData("certs/server.pem", true)]
     [InlineData("src/Program.cs", false)]
     public void Sensitive_file_names(string path, bool expected) => Assert.Equal(expected, ModelCommitMessageGenerator.IsSensitive(path));
-
-    [Theory]
-    [InlineData("main", "feat(cli): add Foo.cs", "src/Ass.Cli/Foo.cs", "??")]
-    [InlineData("main", "chore(cli): update Foo.cs", "src/Ass.Cli/Foo.cs", "M")]
-    [InlineData("fix/crash", "fix(cli): update Foo.cs", "src/Ass.Cli/Foo.cs", "M")]
-    [InlineData("main", "test(cli): update FooTests.cs", "tests/Ass.Cli.Tests/FooTests.cs", "M")]
-    [InlineData("main", "docs: update README.md", "README.md", "M")]
-    [InlineData("main", "ci: update release.yml", ".github/workflows/release.yml", "M")]
-    [InlineData("main", "build: update Ass.Cli.csproj", "src/Ass.Cli/Ass.Cli.csproj", "M")]
-    [InlineData("main", "chore: remove Old.cs", "Old.cs", "D")]
-    public void Suggestion_single_file(string branch, string expected, string path, string status) =>
-        Assert.Equal(expected, ConventionalCommit.Suggest([new GitStatusEntry(path, status)], branch));
-
-    [Fact]
-    public void Suggestion_for_several_files_counts_them_and_scopes_only_a_single_project()
-    {
-        var one = ConventionalCommit.Suggest([new("src/Ass.Agent/A.cs", "M"), new("src/Ass.Agent/B.cs", "M"), new("src/Ass.Agent/C.cs", "??")], "main");
-        Assert.Equal("feat(agent): add 1 file, update 2 files", one);
-        var two = ConventionalCommit.Suggest([new("src/Ass.Agent/A.cs", "M"), new("src/Ass.Cli/B.cs", "M")], "main");
-        Assert.Equal("chore: update 2 files", two);                      // two projects: no scope
-        var withDocs = ConventionalCommit.Suggest([new("src/Ass.Cli/A.cs", "M"), new("docs/requirements.md", "M")], "main");
-        Assert.StartsWith("chore(cli):", withDocs);                      // docs do not break the scope
-    }
 
     [Theory]
     [InlineData("feat: add x", true)]

@@ -284,7 +284,7 @@ internal sealed class AgentRunner(
                     var request = new ToolApprovalRequest(req.RequestId, toolName, args, diff);
                     await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
                     // Enforced here, where standing rules are created, not only in the prompt: no approval handler can make a destructive call permanent.
-                    var decision = Tools.OneTimeApproval.Narrow(await approvals.DecideAsync(request, ct).ConfigureAwait(false), toolName, args);
+                    var decision = Tools.StandingApproval.Narrow(await approvals.DecideAsync(request, ct).ConfigureAwait(false), toolName);
                     await writer.WriteAsync(new ApprovalResolved(req.RequestId, toolName, decision), CancellationToken.None).ConfigureAwait(false);
                     if (decision == ApprovalDecision.Reject) rejected.Add(req.ToolCall.CallId);
                     responses.Add(decision switch

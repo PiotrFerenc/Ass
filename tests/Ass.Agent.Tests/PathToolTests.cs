@@ -79,8 +79,8 @@ public class PathToolTests
     public void Always_allowing_a_deletion_covers_only_that_exact_call()
     {
         const ApprovalDecision always = ApprovalDecision.AlwaysApproveTool;
-        Assert.Equal(ApprovalDecision.AlwaysApproveToolWithArguments, OneTimeApproval.Narrow(always, "delete_path", Json("""{"path":"a"}""")));
-        Assert.Equal(always, OneTimeApproval.Narrow(always, "move_path", null));
+        Assert.Equal(ApprovalDecision.AlwaysApproveToolWithArguments, StandingApproval.Narrow(always, "delete_path"));
+        Assert.Equal(always, StandingApproval.Narrow(always, "move_path"));
     }
 
     [Theory]
