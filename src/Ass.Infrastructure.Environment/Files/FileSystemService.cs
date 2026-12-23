@@ -184,22 +184,28 @@ internal sealed class FileSystemService : IFileSystem
         var r = _root.ResolveForWrite(path);
         if (r.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(r.Error!);
         var rel = _root.ToRelative(r.Value);
-        if (string.IsNullOrEmpty(oldText)) return Result<(string, string, string, string, TextFile)>.Fail("edit.invalid", "oldText must not be empty.");
-        if (oldText == newText) return Result<(string, string, string, string, TextFile)>.Fail("edit.invalid", "oldText and newText are identical.");
         var loaded = await LoadAsync(r.Value, rel, ct);
         if (loaded.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(loaded.Error!);
         var file = loaded.Value.File;
+        var updated = Replace(rel, file.Text, oldText, newText, replaceAll);
+        if (updated.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(updated.Error!);
+        return (r.Value, rel, file.Text, updated.Value, file);
+    }
 
+    /// <summary>The text (with '\n' line ends) after one edit, or why the edit does not apply.</summary>
+    private static Result<string> Replace(string rel, string text, string oldText, string newText, bool replaceAll)
+    {
+        if (string.IsNullOrEmpty(oldText)) return Result<string>.Fail("edit.invalid", "oldText must not be empty.");
+        if (oldText == newText) return Result<string>.Fail("edit.invalid", "oldText and newText are identical.");
         var needle = oldText.Replace("\r\n", "\n");
         var replacement = newText.Replace("\r\n", "\n");
         var count = 0;
-        for (var idx = file.Text.IndexOf(needle, StringComparison.Ordinal); idx >= 0; idx = file.Text.IndexOf(needle, idx + needle.Length, StringComparison.Ordinal)) count++;
-        if (count == 0) return Result<(string, string, string, string, TextFile)>.Fail("edit.not_found", $"oldText was not found in '{rel}'.");
+        for (var idx = text.IndexOf(needle, StringComparison.Ordinal); idx >= 0; idx = text.IndexOf(needle, idx + needle.Length, StringComparison.Ordinal)) count++;
+        if (count == 0) return Result<string>.Fail("edit.not_found", $"oldText was not found in '{rel}'.");
         if (count > 1 && !replaceAll)
-            return Result<(string, string, string, string, TextFile)>.Fail("edit.ambiguous", $"oldText occurs {count} times in '{rel}'; add context to make it unique or set replaceAll.");
+            return Result<string>.Fail("edit.ambiguous", $"oldText occurs {count} times in '{rel}'; add context to make it unique or set replaceAll.");
 
-        var updated = replaceAll ? file.Text.Replace(needle, replacement, StringComparison.Ordinal) : ReplaceFirst(file.Text, needle, replacement);
-        return (r.Value, rel, file.Text, updated, file);
+        return replaceAll ? text.Replace(needle, replacement, StringComparison.Ordinal) : ReplaceFirst(text, needle, replacement);
     }
 
     private static string ReplaceFirst(string text, string needle, string replacement)
@@ -236,6 +242,81 @@ internal sealed class FileSystemService : IFileSystem
         var result = DiffOf(rel, old, updated);
         _lastDiff = null; // the file has changed: the same edit cannot be previewed again
         return result;
+    }
+
+    private const int MaxRefusals = 20;
+
+    private sealed class PendingEdit(string abs, string rel, TextFile file)
+    {
+        public string Abs => abs;
+        public string Rel => rel;
+        public TextFile File => file;
+        public string Text { get; set; } = file.Text;
+    }
+
+    /// <summary>Applies all edits in memory, one entry per file in the order of first use. The error names every edit that does not apply.</summary>
+    private async Task<Result<List<PendingEdit>>> ComputeEditsAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        var files = new List<PendingEdit>();
+        var refusals = new List<string>();
+        for (var i = 0; i < edits.Count; i++)
+        {
+            var edit = edits[i];
+            if (await ApplyAsync(edit) is { } error) refusals.Add($"\n  edit {i + 1}: [{error.Code}] {error.Message}");
+        }
+        if (refusals.Count == 0) return files;
+        var more = refusals.Count > MaxRefusals ? $"\n  ... and {refusals.Count - MaxRefusals} more" : "";
+        return Result<List<PendingEdit>>.Fail("edit.batch_refused",
+            $"Nothing was changed; {refusals.Count} of {edits.Count} edits do not apply:{string.Concat(refusals.Take(MaxRefusals))}{more}");
+
+        async Task<Error?> ApplyAsync(FileEdit edit)
+        {
+            var r = _root.ResolveForWrite(edit.Path);
+            if (r.IsFailure) return r.Error;
+            var pending = files.Find(f => _root.IsSame(f.Abs, r.Value));   // two spellings of a path are one file
+            if (pending is null)
+            {
+                var rel = _root.ToRelative(r.Value);
+                var loaded = await LoadAsync(r.Value, rel, ct);
+                if (loaded.IsFailure) return loaded.Error;
+                files.Add(pending = new PendingEdit(r.Value, rel, loaded.Value.File));
+            }
+            var updated = Replace(pending.Rel, pending.Text, edit.OldText, edit.NewText, edit.ReplaceAll);
+            if (updated.IsFailure) return updated.Error;
+            pending.Text = updated.Value;
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<FileDiff> DiffsOf(List<PendingEdit> files) => files.Select(f =>
+    {
+        var (diff, added, removed) = UnifiedDiff.Create(f.Rel, f.File.Text, f.Text);
+        return new FileDiff(f.Rel, diff, added, removed);
+    }).ToList();
+
+    public async Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        var files = await ComputeEditsAsync(edits, ct);
+        return files.IsFailure ? Result<IReadOnlyList<FileDiff>>.Fail(files.Error!) : Result<IReadOnlyList<FileDiff>>.Ok(DiffsOf(files.Value));
+    }
+
+    public async Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        var computed = await ComputeEditsAsync(edits, ct);
+        if (computed.IsFailure) return Result<IReadOnlyList<FileDiff>>.Fail(computed.Error!);
+        var files = computed.Value;
+        var diffs = DiffsOf(files);
+        ct.ThrowIfCancellationRequested();
+        for (var i = 0; i < files.Count; i++)
+        {
+            // Not cancelled between two files: a cancelled call reports nothing, and half a batch would go unnoticed.
+            var w = await WriteAtomicAsync(files[i].Abs, Encode(files[i].Text, files[i].File.Crlf), files[i].File.Bom, CancellationToken.None);
+            if (w.IsFailure)
+                return Result<IReadOnlyList<FileDiff>>.Fail(w.Error!.Code, $"Stopped at '{files[i].Rel}': {w.Error.Message} "
+                    + (i == 0 ? "No file was changed." : $"Already changed: {string.Join(", ", files.Take(i).Select(f => f.Rel))}. The other files were not touched."));
+        }
+        _lastDiff = null;
+        return Result<IReadOnlyList<FileDiff>>.Ok(diffs);
     }
 
     // ---- glob / grep ---------------------------------------------------------------------

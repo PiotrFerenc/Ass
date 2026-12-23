@@ -124,12 +124,28 @@ internal static partial class ToolOutput
     /// </summary>
     public static string Edited(FileDiff d, bool replaceAll)
     {
-        var ranges = HunkRanges(d.UnifiedDiff);
-        var where = ranges.Count == 0 ? "" : $", {(ranges.Count == 1 ? "lines" : $"{ranges.Count} places, lines")} {string.Join(", ", ranges.Take(MaxEditRanges))}{(ranges.Count > MaxEditRanges ? ", ..." : "")}";
-        var summary = $"Edited {d.Path} (+{d.Added} -{d.Removed}){where}.";
+        var summary = $"Edited {EditSummary(d)}.";
         return replaceAll && d.UnifiedDiff.Length > 0
             ? summary + "\n" + Bound(d.UnifiedDiff, MaxEditDiffChars, "read the file to see the rest")
             : summary;
+    }
+
+    /// <summary>Result of edit_files: one line per file, and one bounded diff over all files when an edit used replace_all.</summary>
+    public static string EditedFiles(IReadOnlyList<FileDiff> files, int edits, bool replaceAll)
+    {
+        var text = $"Edited {files.Count} {(files.Count == 1 ? "file" : "files")} with {edits} {(edits == 1 ? "edit" : "edits")}:" + string.Concat(files.Select(d => $"\n  {EditSummary(d)}"));
+        return replaceAll ? text + "\n" + Bound(EditsPreview(files), MaxEditDiffChars, "read the files to see the rest") : text;
+    }
+
+    /// <summary>The approval prompt of edit_files: the diffs of all files, uncut, so that no edit is approved unseen (the prompt folds long diffs).</summary>
+    public static string EditsPreview(IReadOnlyList<FileDiff> files) => string.Join("\n", files.Select(d => d.UnifiedDiff.TrimEnd('\n')));
+
+    /// <summary>"path (+added -removed), lines a-b", the ranges in the new file.</summary>
+    private static string EditSummary(FileDiff d)
+    {
+        var ranges = HunkRanges(d.UnifiedDiff);
+        var where = ranges.Count == 0 ? "" : $", {(ranges.Count == 1 ? "lines" : $"{ranges.Count} places, lines")} {string.Join(", ", ranges.Take(MaxEditRanges))}{(ranges.Count > MaxEditRanges ? ", ..." : "")}";
+        return $"{d.Path} (+{d.Added} -{d.Removed}){where}";
     }
 
     private const int MaxEditRanges = 12;
@@ -216,5 +232,6 @@ internal static partial class ToolOutput
     /// </summary>
     public static string Applied(AppliedRefactoring a) => AppliedPrefix + string.Join(", ", a.ChangedFiles);
 
-    public static string PreviewDiffText(RefactoringPreview p) => Bound(string.Join("\n\n", p.Diffs.Select(Diff)));
+    /// <summary>The approval prompt of an apply tool: all diffs, uncut, so that no change is approved unseen (the prompt folds long diffs).</summary>
+    public static string PreviewDiffText(RefactoringPreview p) => string.Join("\n\n", p.Diffs.Select(Diff));
 }

@@ -38,6 +38,16 @@ internal sealed class EditFileHandler(IFileSystem fs) : IRequestHandler<EditFile
         await fs.EditAsync(r.Path, r.OldText, r.NewText, r.ReplaceAll, ct);
 }
 
+internal sealed class PreviewEditFilesHandler(IFileSystem fs) : IRequestHandler<PreviewEditFilesQuery, Result<IReadOnlyList<FileDiff>>>
+{
+    public async ValueTask<Result<IReadOnlyList<FileDiff>>> Handle(PreviewEditFilesQuery r, CancellationToken ct) => await fs.PreviewEditManyAsync(r.Edits, ct);
+}
+
+internal sealed class EditFilesHandler(IFileSystem fs) : IRequestHandler<EditFilesCommand, Result<IReadOnlyList<FileDiff>>>
+{
+    public async ValueTask<Result<IReadOnlyList<FileDiff>>> Handle(EditFilesCommand r, CancellationToken ct) => await fs.EditManyAsync(r.Edits, ct);
+}
+
 internal sealed class GlobFilesHandler(IFileSystem fs) : IRequestHandler<GlobFilesQuery, Result<IReadOnlyList<GlobMatch>>>
 {
     public async ValueTask<Result<IReadOnlyList<GlobMatch>>> Handle(GlobFilesQuery r, CancellationToken ct) =>

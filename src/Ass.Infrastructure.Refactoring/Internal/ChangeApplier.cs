@@ -63,6 +63,8 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                 }
             }
 
+            // Not cancelled between two files: a cancelled call reports nothing, and half a refactoring would go unnoticed.
+            ct.ThrowIfCancellationRequested();
             var written = new List<string>();
             foreach (var (change, bytes) in prepared.OrderBy(p => p.Change.Kind))
             {
@@ -72,26 +74,27 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                     {
                         case FileChangeKind.Create:
                             await using (var fs = new FileStream(change.AbsolutePath, FileMode.CreateNew, FileAccess.Write))
-                                await fs.WriteAsync(bytes, ct);
+                                await fs.WriteAsync(bytes, CancellationToken.None);
                             workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
                             break;
                         case FileChangeKind.Rename:
                             Directory.CreateDirectory(Path.GetDirectoryName(change.AbsolutePath)!);
                             File.Move(change.SourceAbsolutePath!, change.AbsolutePath, overwrite: false);
-                            if (bytes.Length > 0) await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct);
+                            if (bytes.Length > 0) await File.WriteAllBytesAsync(change.AbsolutePath, bytes, CancellationToken.None);
                             // the workspace renames the document in place when it can
                             workspace.NotifyFileRenamed(change.SourceAbsolutePath!, change.AbsolutePath);
                             if (bytes.Length > 0) workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
                             break;
                         default:
-                            await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct);
+                            await File.WriteAllBytesAsync(change.AbsolutePath, bytes, CancellationToken.None);
                             workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
                             break;
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    return Result<AppliedRefactoring>.Fail("refactoring.write_failed", $"Failed to write '{change.RelativePath}': {ex.Message}");
+                    return Result<AppliedRefactoring>.Fail("refactoring.write_failed", $"Failed to write '{change.RelativePath}': {ex.Message} "
+                        + (written.Count == 0 ? "No other file was changed." : $"Already changed: {string.Join(", ", written)}. The other files were not touched."));
                 }
                 written.Add(change.RelativePath);
             }

@@ -7,7 +7,36 @@ namespace Ass.Infrastructure.Refactoring.Internal;
 
 internal static class OrganizeUsings
 {
-    public static async Task<Result<Solution>> RunAsync(Document document, CancellationToken ct)
+    /// <summary>
+    /// Every file is organized against the loaded solution (its using directives do not depend on those of another file), so the project is
+    /// compiled once and not once per file. A result that would not compile is refused.
+    /// </summary>
+    public static async Task<Result<Solution>> RunAsync(OperationContext ctx, IReadOnlyList<string> paths, CancellationToken ct)
+    {
+        var before = ctx.Lease.Solution;
+        var after = before;
+        var refusals = new List<(int, Error)>();
+        var done = new HashSet<DocumentId>();
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var doc = ctx.GetDocument(paths[i]);
+            if (doc.IsFailure) { refusals.Add((i, doc.Error!)); continue; }
+            if (!done.Add(doc.Value.Id)) continue;
+            var organized = await RunAsync(doc.Value, ct);
+            if (organized.IsFailure) { refusals.Add((i, organized.Error!)); continue; }
+            after = after.WithDocumentSyntaxRoot(doc.Value.Id, (await organized.Value.GetDocument(doc.Value.Id)!.GetSyntaxRootAsync(ct))!);
+        }
+        if (refusals.Count > 0) return Result<Solution>.Fail(Batch.Refused(refusals, paths.Count));
+        if (done.Count == 1) return after;
+        foreach (var project in done.Select(d => d.ProjectId).Distinct())
+        {
+            var verified = await GeneratorSupport.VerifyAsync(before.GetProject(project)!, after, ct);
+            if (verified.IsFailure) return verified;
+        }
+        return after;
+    }
+
+    private static async Task<Result<Solution>> RunAsync(Document document, CancellationToken ct)
     {
         var root = await document.GetSyntaxRootAsync(ct);
         var model = await document.GetSemanticModelAsync(ct);

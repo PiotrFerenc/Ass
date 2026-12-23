@@ -16,8 +16,8 @@ public sealed class WorkspaceInvalidator : IDisposable
     private readonly IWorkspaceService workspace;
     private readonly IWorkspaceRoot? root;
     private readonly object _lock = new();
-    // Only the two arguments this class needs; never the whole argument set (write_file carries the full file content).
-    private readonly Dictionary<string, (string? Path, string? Command)> _pending = new();
+    // Only the arguments this class needs; never the whole argument set (write_file carries the full file content).
+    private readonly Dictionary<string, (string? Path, string? Command, IReadOnlyList<string>? Edited)> _pending = new();
     private Timer? _prefetchTimer;
 
     public WorkspaceInvalidator(IWorkspaceService workspace) => this.workspace = workspace;
@@ -35,7 +35,7 @@ public sealed class WorkspaceInvalidator : IDisposable
 
     public void OnToolStarted(string callId, IReadOnlyDictionary<string, object?>? arguments)
     {
-        var entry = (ToolArguments.GetString(arguments, "path"), ToolArguments.GetString(arguments, "command"));
+        var entry = (ToolArguments.GetString(arguments, "path"), ToolArguments.GetString(arguments, "command"), EditBatch.Paths(arguments));
         lock (_lock)
         {
             if (_pending.Count >= MaxPendingCalls) { _pending.Clear(); }
@@ -55,17 +55,23 @@ public sealed class WorkspaceInvalidator : IDisposable
     /// <summary>Returns true when source or project files may have changed (the caller tells the user).</summary>
     public bool OnToolCompleted(string callId, string toolName)
     {
-        (string? Path, string? Command) args;
+        (string? Path, string? Command, IReadOnlyList<string>? Edited) args;
         lock (_lock) { _pending.Remove(callId, out args); }
-        // write_file / edit_file change one file: push its new text into the loaded workspace instead of reloading
+        // write_file / edit_file(s) change known files: push their new text into the loaded workspace instead of reloading
         // the whole solution, so diagnostics and later refactoring previews see the edit (and stay fast on big solutions).
         if (toolName is ToolNames.WriteFile or ToolNames.EditFile) NotifyFileChanged(args.Path);
+        if (toolName == ToolNames.EditFiles)
+        {
+            if (args.Edited is not { Count: > 0 } edited) InvalidateAndRefresh();
+            else foreach (var path in edited) NotifyFileChanged(path);
+        }
 
         var effect = toolName switch
         {
             ToolNames.RunShell => ShellMutationClassifier.Classify(args.Command),
             ToolNames.GitCreateBranch => ShellEffect.Sources, // switches the working tree
-            ToolNames.CopyPath or ToolNames.MovePath or ToolNames.DeletePath => ShellEffect.Sources, // files appear and disappear
+            ToolNames.CopyPath or ToolNames.MovePath or ToolNames.DeletePath
+                or ToolNames.CopyPaths or ToolNames.MovePaths or ToolNames.DeletePaths => ShellEffect.Sources, // files appear and disappear
             // project files, packages and formatting change what the solution compiles
             ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode => ShellEffect.Sources,
             // these run dotnet build/test themselves, with the same implicit restore as the shell commands

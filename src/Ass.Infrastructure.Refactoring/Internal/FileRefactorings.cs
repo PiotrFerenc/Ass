@@ -134,7 +134,8 @@ internal static class FileRefactorings
     }
 
     // ------------------------------------------------------------------ move type to file
-    public static async Task<Result<ChangePlan>> MoveTypeToFileAsync(OperationContext ctx, string path, string typeName, CancellationToken ct)
+    /// <summary>Moves the named types out, each into its own file; at least one type stays.</summary>
+    public static async Task<Result<ChangePlan>> MoveTypesToFilesAsync(OperationContext ctx, string path, IReadOnlyList<string> typeNames, CancellationToken ct)
     {
         var docResult = ctx.GetDocument(path);
         if (docResult.IsFailure) return Result<ChangePlan>.Fail(docResult.Error!);
@@ -143,30 +144,45 @@ internal static class FileRefactorings
         var types = TopLevelTypes(root).ToList();
         if (types.Count < 2)
             return Result<ChangePlan>.Fail("refactoring.single_type", $"'{path}' declares {types.Count} top-level type(s); there is nothing to move out.");
-        var matches = types.Where(t => NameOf(t) == typeName).ToList();
-        if (matches.Count == 0)
-            return Result<ChangePlan>.Fail("refactoring.type_not_found", $"No top-level type '{typeName}' in '{path}'. Found: {string.Join(", ", types.Select(NameOf))}.");
-        if (matches.Count > 1)
-            return Result<ChangePlan>.Fail("refactoring.unsupported", $"'{typeName}' is declared several times in the file (generic arities or partial parts).");
-        var node = matches[0];
-        if (node.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)))
-            return Result<ChangePlan>.Fail("refactoring.unsupported", "Partial types are not supported.");
 
-        var newPath = Path.Combine(Path.GetDirectoryName(doc.FilePath!)!, typeName + ".cs");
-        if (string.Equals(newPath, doc.FilePath, StringComparison.Ordinal))
-            return Result<ChangePlan>.Fail("refactoring.target_exists", $"The target '{typeName}.cs' is the file itself; the file name already matches the type being moved.");
-
-        var typeText = TrimBlankLines(node.ToFullString());
         var header = HeaderOf(root);
-        var newFileText = BuildFile(root, NamespaceChain(node), typeText, reindent: false, header);
-        var remaining = root.RemoveNode(node, SyntaxRemoveOptions.KeepUnbalancedDirectives);
+        var nodes = new List<SyntaxNode>();
+        var added = new List<(string Path, string Text)>();
+        var refusals = new List<(int, Error)>();
+        for (var i = 0; i < typeNames.Count; i++)
+        {
+            var found = FindMovable(doc, types, path, typeNames[i]);
+            if (found.IsFailure) { refusals.Add((i, found.Error!)); continue; }
+            nodes.Add(found.Value);
+            added.Add((Path.Combine(Path.GetDirectoryName(doc.FilePath!)!, typeNames[i] + ".cs"),
+                BuildFile(root, NamespaceChain(found.Value), TrimBlankLines(found.Value.ToFullString()), reindent: false, header)));
+        }
+        if (refusals.Count > 0) return Result<ChangePlan>.Fail(Batch.Refused(refusals, typeNames.Count));
+        if (nodes.Count == types.Count)
+            return Result<ChangePlan>.Fail("refactoring.unsupported", $"This would move every type out of '{path}'. Leave one of them out; preview_rename_file_to_type can then rename the file after it.");
+
+        var remaining = root.RemoveNodes(nodes, SyntaxRemoveOptions.KeepUnbalancedDirectives);
         if (remaining is null) return Result<ChangePlan>.Fail("refactoring.failed", "Removing the type failed.");
         var remainingText = remaining.ToFullString();
 
-        var verify = await VerifyAsync(doc.Project, [(doc.Id, remainingText)], [(newPath, newFileText)], ct);
+        var verify = await VerifyAsync(doc.Project, [(doc.Id, remainingText)], added, ct);
         if (verify is not null) return Result<ChangePlan>.Fail(verify);
-        return ChangePlan.Of(edits: [new PlannedEdit(doc.FilePath!, remainingText)],
-            creates: [new PlannedCreate(newPath, newFileText, LineEndingOf(doc.FilePath!))]);
+        var lineEnding = LineEndingOf(doc.FilePath!);
+        return ChangePlan.Of(edits: [new PlannedEdit(doc.FilePath!, remainingText)], creates: added.Select(a => new PlannedCreate(a.Path, a.Text, lineEnding)));
+    }
+
+    private static Result<MemberDeclarationSyntax> FindMovable(Document doc, List<MemberDeclarationSyntax> types, string path, string typeName)
+    {
+        var matches = types.Where(t => NameOf(t) == typeName).ToList();
+        if (matches.Count == 0)
+            return Result<MemberDeclarationSyntax>.Fail("refactoring.type_not_found", $"No top-level type '{typeName}' in '{path}'. Found: {string.Join(", ", types.Select(NameOf))}.");
+        if (matches.Count > 1)
+            return Result<MemberDeclarationSyntax>.Fail("refactoring.unsupported", $"'{typeName}' is declared several times in the file (generic arities or partial parts).");
+        if (matches[0].Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)))
+            return Result<MemberDeclarationSyntax>.Fail("refactoring.unsupported", "Partial types are not supported.");
+        if (string.Equals(typeName + ".cs", Path.GetFileName(doc.FilePath), StringComparison.Ordinal))
+            return Result<MemberDeclarationSyntax>.Fail("refactoring.target_exists", $"The target '{typeName}.cs' is the file itself; the file name already matches the type being moved.");
+        return matches[0];
     }
 
     // ------------------------------------------------------------------ rename file to type
@@ -181,7 +197,7 @@ internal static class FileRefactorings
             return Result<ChangePlan>.Fail("refactoring.no_type", $"'{path}' declares no top-level type.");
         if (types.Count > 1)
             return Result<ChangePlan>.Fail("refactoring.multiple_types",
-                $"'{path}' declares {types.Count} top-level types ({string.Join(", ", types.Select(NameOf))}); use preview_move_type_to_file first.");
+                $"'{path}' declares {types.Count} top-level types ({string.Join(", ", types.Select(NameOf))}); use preview_move_types_to_files first.");
         var name = NameOf(types[0]);
         var current = doc.FilePath!;
         var target = Path.Combine(Path.GetDirectoryName(current)!, name + Path.GetExtension(current));

@@ -19,6 +19,8 @@ internal sealed class FakeFileSystem : IFileSystem
     public Task<Result> WriteAsync(string path, string t, CancellationToken ct) { Calls.Add("write"); return Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail)); }
     public Task<Result<FileDiff>> PreviewEditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("previewedit", Diff));
     public Task<Result<FileDiff>> EditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("edit", Diff));
+    public Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<FileDiff>>("previeweditmany", [Diff]));
+    public Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<FileDiff>>("editmany", [Diff]));
     /// <summary>Paths a glob finds; null means one file ("a.cs") for every pattern.</summary>
     public Func<string, IReadOnlyList<string>>? GlobFor { get; set; }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
@@ -101,10 +103,10 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef s, string n, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string p, int a, int b, string m, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef m, string s, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string p, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string p, string d, int l, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> p, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string p, string d, int? l, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef t, string n, IReadOnlyList<string>? m, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string p, string t, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string p, IReadOnlyList<string> t, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string p, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string p, string d, string? n, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef t, CancellationToken ct) => P();
@@ -116,9 +118,7 @@ internal sealed class FakeSyntaxEditor : ISyntaxEditor
 {
     public Error? Fail { get; set; }
     private Task<Result<RefactoringPreview>> P() => Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("p2", "d", [])) : Result<RefactoringPreview>.Fail(Fail));
-    public Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string p, string m, string s, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string p, string t, string s, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string p, string t, string m, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewEditMembersAsync(IReadOnlyList<MemberEdit> e, CancellationToken ct) => P();
     public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
         Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
 }
@@ -168,5 +168,7 @@ internal sealed class NoPathOperations : IPathOperations
 {
     public Task<Result<PathChange>> PreviewAsync(PathOperation operation, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<PathChange>> ApplyAsync(PathOperation operation, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<PathBatchChange>> PreviewBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<PathBatchChange>> ApplyBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<DirectoryListing>> ListAsync(string? path, CancellationToken ct) => throw new NotSupportedException();
 }

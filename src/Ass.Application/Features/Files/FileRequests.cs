@@ -30,6 +30,17 @@ public sealed record EditFileCommand(string Path, string OldText, string NewText
     public Error? Validate() => EditValidation.Validate(Path, OldText, NewText);
 }
 
+public sealed record PreviewEditFilesQuery(IReadOnlyList<FileEdit> Edits) : IRequest<Result<IReadOnlyList<FileDiff>>>, IValidatableRequest
+{
+    public Error? Validate() => EditValidation.Validate(Edits);
+}
+
+/// <summary>Several edits under one approval and one checkpoint.</summary>
+public sealed record EditFilesCommand(IReadOnlyList<FileEdit> Edits) : IRequest<Result<IReadOnlyList<FileDiff>>>, IMutatingRequest, IValidatableRequest
+{
+    public Error? Validate() => EditValidation.Validate(Edits);
+}
+
 public sealed record GlobFilesQuery(string Pattern) : IRequest<Result<IReadOnlyList<GlobMatch>>>, IValidatableRequest
 {
     public Error? Validate() => Guard.First(Guard.NotBlank(Pattern, nameof(Pattern)), Guard.NoNul(Pattern, nameof(Pattern)));
@@ -44,6 +55,20 @@ public sealed record GrepFilesQuery(GrepOptions Options) : IRequest<Result<IRead
 
 internal static class EditValidation
 {
+    private const int MaxEdits = 100;
+
+    public static Error? Validate(IReadOnlyList<FileEdit?>? edits)
+    {
+        if (edits is null or { Count: 0 }) return Error.Of(Guard.InvalidCode, "The list of edits must not be empty.");
+        if (edits.Count > MaxEdits) return Error.Of(Guard.InvalidCode, $"At most {MaxEdits} edits per call, got {edits.Count}; split the list.");
+        for (var i = 0; i < edits.Count; i++)
+        {
+            var error = edits[i] is { } e ? Validate(e.Path, e.OldText, e.NewText) : Error.Of(Guard.InvalidCode, "The entry is empty.");
+            if (error is not null) return Error.Of(error.Code, $"Edit {i + 1}: {error.Message}");
+        }
+        return null;
+    }
+
     public static Error? Validate(string path, string oldText, string newText) => Guard.First(
         Guard.Path(path, "Path"),
         Guard.NotBlank(oldText, "OldText"),

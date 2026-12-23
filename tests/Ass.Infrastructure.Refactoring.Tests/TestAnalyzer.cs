@@ -121,3 +121,35 @@ public sealed class SilentHackFix : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds => [CommentAnalyzer.HackId];
     public override Task RegisterCodeFixesAsync(CodeFixContext context) => Task.CompletedTask;
 }
+
+/// <summary>TST005 for every "// OLD" comment; <see cref="OldCommentFix"/> can fix all of them at once.</summary>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class OldCommentAnalyzer : DiagnosticAnalyzer
+{
+    public const string Id = "TST005";
+    private static readonly DiagnosticDescriptor Rule = new(Id, "Old", "OLD comment", "Test", DiagnosticSeverity.Warning, true);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [Rule];
+    public override void Initialize(AnalysisContext context)
+    {
+        context.EnableConcurrentExecution();
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.RegisterSyntaxTreeAction(c =>
+        {
+            foreach (var trivia in c.Tree.GetRoot(c.CancellationToken).DescendantTrivia().Where(t => t.ToString() == "// OLD")) c.ReportDiagnostic(Diagnostic.Create(Rule, trivia.GetLocation()));
+        });
+    }
+}
+
+[ExportCodeFixProvider(LanguageNames.CSharp), Shared]
+public sealed class OldCommentFix : CodeFixProvider
+{
+    public override ImmutableArray<string> FixableDiagnosticIds => [OldCommentAnalyzer.Id];
+    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override Task RegisterCodeFixesAsync(CodeFixContext context)
+    {
+        var (doc, span) = (context.Document, context.Span);
+        // Another number of lines, so that fixing one occurrence moves the others.
+        context.RegisterCodeFix(CodeAction.Create("Renew", async ct => doc.WithText((await doc.GetTextAsync(ct)).Replace(span, "// NEW\n// NEWER")), "renew"), context.Diagnostics);
+        return Task.CompletedTask;
+    }
+}

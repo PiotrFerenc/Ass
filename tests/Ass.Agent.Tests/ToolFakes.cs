@@ -36,6 +36,17 @@ internal sealed class FakeFileSystem(string root) : IFileSystem
         File.WriteAllText(Abs(path), File.ReadAllText(Abs(path)).Replace(oldText, newText));
         return PreviewEditAsync(path, oldText, newText, replaceAll, ct);
     }
+    public async Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        var diffs = new List<FileDiff>();
+        foreach (var e in edits) diffs.Add((await PreviewEditAsync(e.Path, e.OldText, e.NewText, e.ReplaceAll, ct)).Value);
+        return diffs;
+    }
+    public async Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        foreach (var e in edits) await EditAsync(e.Path, e.OldText, e.NewText, e.ReplaceAll, ct);
+        return await PreviewEditManyAsync(edits, ct);
+    }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
         Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Ok([new GlobMatch("a.cs"), new GlobMatch("b.cs")]));
     public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct) =>
@@ -139,10 +150,10 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p1")));
     public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.unsupported", "contains return"));
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p2")));
-    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p3")));
-    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p4")));
+    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> paths, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p3")));
+    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int? line, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p4")));
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p5")));
-    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p6")));
+    public Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string path, IReadOnlyList<string> typeNames, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p6")));
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.multiple_types", "several types"));
     public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P($"move:{path}:{destination}:{newNamespace}")));
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p7")));
@@ -151,9 +162,9 @@ internal sealed class FakeRefactoring : IRefactoringService
 
 internal sealed class FakeSyntax : ISyntaxEditor
 {
-    public Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string path, string memberName, string newMemberSource, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(new("s1", "replace", [new FileDiff(path, "SYNTAX-DIFF", 1, 1)])));
-    public Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string path, string typeName, string memberSource, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("syntax.type_not_found", "x"));
-    public Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string path, string typeName, string memberName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("syntax.type_not_found", "x"));
+    public Task<Result<RefactoringPreview>> PreviewEditMembersAsync(IReadOnlyList<MemberEdit> edits, CancellationToken ct) => Task.FromResult(edits.All(e => e.Op == MemberEdit.Replace)
+        ? Result<RefactoringPreview>.Ok(new("s1", "replace", [new FileDiff(edits[0].Path, "SYNTAX-DIFF", 1, 1)]))
+        : Result<RefactoringPreview>.Fail("syntax.type_not_found", "x"));
     public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
 }
 
