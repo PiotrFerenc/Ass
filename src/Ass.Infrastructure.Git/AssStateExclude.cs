@@ -19,22 +19,24 @@ internal static class AssStateExclude
             // so lines removed by hand come back.
             var path = await git.InfoExcludePathAsync(ct);
             if (path is null) return;
-            var existing = File.Exists(path) ? File.ReadAllText(path) : "";
-            var present = existing.Split('\n').Select(l => l.TrimEnd('\r')).ToHashSet();
-            var add = new List<string>();
-            if (Lines.Any(l => !present.Contains(l)))
-            {
-                if (!present.Contains(Header)) add.Add(Header);
-                add.AddRange(Lines.Where(l => !present.Contains(l)));
-            }
-            if (add.Count == 0) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var prefix = existing.Length > 0 && !existing.EndsWith('\n') ? "\n" : "";
-            File.AppendAllText(path, prefix + string.Join('\n', add) + "\n");
+            AppendMissing(path, Header, Lines);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Best effort: a read-only .git/info must not break commits or checkpoints.
         }
+    }
+
+    /// <summary>Adds the lines the exclude file does not have yet, below <paramref name="header"/>. Throws on I/O errors.</summary>
+    internal static void AppendMissing(string path, string header, IEnumerable<string> lines)
+    {
+        var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        var present = existing.Split('\n').Select(l => l.TrimEnd('\r')).ToHashSet();
+        var add = lines.Where(l => !present.Contains(l)).ToList();
+        if (add.Count == 0) return;
+        if (!present.Contains(header)) add.Insert(0, header);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var prefix = existing.Length > 0 && !existing.EndsWith('\n') ? "\n" : "";
+        File.AppendAllText(path, prefix + string.Join('\n', add) + "\n");
     }
 }

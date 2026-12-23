@@ -75,15 +75,7 @@ internal sealed partial class GitService(GitCli git, GitGate gate, WorktreeDirec
         if (path is null) return Result.Fail("git.exclude_failed", "Cannot locate .git/info/exclude.");
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var existing = File.Exists(path) ? File.ReadAllText(path) : "";
-            var present = existing.Split('\n').Select(l => l.TrimEnd('\r')).ToHashSet();
-            var lines = new List<string>();
-            if (!present.Contains(ExcludeHeader)) lines.Add(ExcludeHeader);
-            lines.AddRange(files.Select(EscapeForIgnore).Where(l => !present.Contains(l)));
-            if (lines.Count == 0) return Result.Ok();
-            var prefix = existing.Length > 0 && !existing.EndsWith('\n') ? "\n" : "";
-            File.AppendAllText(path, prefix + string.Join('\n', lines) + "\n");
+            AssStateExclude.AppendMissing(path, ExcludeHeader, files.Select(EscapeForIgnore));
             return Result.Ok();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -129,25 +121,14 @@ internal sealed partial class GitService(GitCli git, GitGate gate, WorktreeDirec
         return r.Ok ? StatusParser.Parse(r.Stdout) : Result<GitStatus>.Fail("git.status_failed", r.Error);
     }
 
-    public async Task<Result<string>> DiffAsync(string? path, bool staged, CancellationToken ct)
-    {
-        using var _ = await gate.EnterAsync(ct);
-        var args = new List<string> { "diff", "--no-color", "--no-ext-diff" };
-        if (staged) args.Add("--cached");
-        args.Add("--");
-        if (path is not null)
-        {
-            var rel = git.NormalizeRelative(path);
-            if (rel is null) return Result<string>.Fail("path.outside_root", $"Path is outside the repository: {path}");
-            args.Add(rel);
-        }
-        var r = await git.RunAsync(args, ct, new Dictionary<string, string> { ["GIT_OPTIONAL_LOCKS"] = "0" });
-        return r.Ok ? r.Stdout : Result<string>.Fail("git.diff_failed", r.Error);
-    }
+    public Task<Result<string>> DiffAsync(string? path, bool staged, CancellationToken ct) => DiffCoreAsync(path is null ? [] : [path], staged, ct);
 
-    public async Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct)
+    public async Task<Result<string>> DiffPathsAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct) =>
+        paths.Count == 0 ? string.Empty : await DiffCoreAsync(paths, staged, ct);
+
+    /// <summary>No paths = the whole workspace.</summary>
+    private async Task<Result<string>> DiffCoreAsync(IReadOnlyList<string> paths, bool staged, CancellationToken ct)
     {
-        if (paths.Count == 0) return string.Empty;
         var args = new List<string> { "diff", "--no-color", "--no-ext-diff" };
         if (staged) args.Add("--cached");
         args.Add("--");
