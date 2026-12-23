@@ -4,22 +4,16 @@ using Ass.Domain.Common;
 using Ass.Infrastructure.Refactoring.Internal;
 using Ass.Infrastructure.Roslyn.Workspace;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Rename;
 
 namespace Ass.Infrastructure.Refactoring;
 
 internal sealed class RefactoringService(PreviewFactory previews, ChangeApplier applier, IWorkspaceRoot root) : IRefactoringService
 {
-    public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct) =>
-        previews.RunAsync($"Rename to '{newName}'", WorkspaceScope.WholeSolution, async ctx =>
-        {
-            if (!SyntaxFacts.IsValidIdentifier(newName))
-                return Result<Solution>.Fail("refactoring.invalid_name", $"'{newName}' is not a valid identifier.");
-            var resolved = await SymbolResolver.ResolveAsync(ctx, symbol, ct);
-            if (resolved.IsFailure) return Result<Solution>.Fail(resolved.Error!);
-            return await Renamer.RenameSymbolAsync(ctx.Lease.Solution, resolved.Value, new SymbolRenameOptions(), newName, ct);
-        }, ct);
+    public Task<Result<RefactoringPreview>> PreviewRenameAsync(IReadOnlyList<SymbolRename> renames, CancellationToken ct) =>
+        previews.RunAsync(renames.Count == 1 ? $"Rename to '{renames[0].NewName}'" : $"Rename {renames.Count} symbols:{string.Concat(renames.Select(r => $"\n  {Describe(r.Symbol)} to '{r.NewName}'"))}",
+            WorkspaceScope.WholeSolution, ctx => RenameSymbols.RunAsync(ctx, renames, ct), ct);
+
+    private static string Describe(SymbolRef symbol) => symbol.Path is null ? $"'{symbol.QualifiedName}'" : $"{symbol.Path}:{symbol.Line}:{symbol.Column}";
 
     public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct) =>
         previews.RunAsync($"Extract method '{methodName}' from {path}:{startLine}-{endLine}", ScopeFor(path), async ctx =>
@@ -73,7 +67,7 @@ internal sealed class RefactoringService(PreviewFactory previews, ChangeApplier 
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) =>
         previews.PlanAsync("Generate test skeleton", WorkspaceScope.WholeSolution, ctx => FileRefactorings.GenerateTestSkeletonAsync(ctx, target, ct), ct);
 
-    public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => applier.ApplyAsync(previewId, ct);
+    public Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> previewIds, CancellationToken ct) => applier.ApplyAsync(previewIds, ct);
 
     private WorkspaceScope ScopeFor(string path)
     {

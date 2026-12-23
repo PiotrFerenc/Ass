@@ -10,58 +10,41 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
 {
     private readonly SemaphoreSlim _applyLock = new(1, 1);
 
-    public async Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct)
+    /// <summary>
+    /// Writes one or more previews together. They were computed independently of each other, so two of them must not touch the same file.
+    /// Everything is checked before anything is written.
+    /// </summary>
+    public async Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> previewIds, CancellationToken ct)
     {
         await _applyLock.WaitAsync(ct);
         try
         {
-            if (!store.TryGet(previewId, out var pending) || pending is null)
-                return Result<AppliedRefactoring>.Fail("refactoring.unknown_preview", $"Preview '{previewId}' does not exist or has expired.");
-
-            // Validate everything before writing anything.
             var prepared = new List<(FileChange Change, byte[] Bytes)>();
-            foreach (var file in pending.Files)
+            var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+            var refusals = new List<(string Id, Error Error)>();
+            foreach (var id in previewIds)
             {
-                var resolved = root.Resolve(file.AbsolutePath);
-                if (resolved.IsFailure) return Result<AppliedRefactoring>.Fail(resolved.Error!);
-                switch (file.Kind)
+                if (!store.TryGet(id, out var pending) || pending is null)
                 {
-                    case FileChangeKind.Create:
-                        if (File.Exists(file.AbsolutePath) || Directory.Exists(file.AbsolutePath))
-                            return Result<AppliedRefactoring>.Fail("refactoring.target_exists", $"Target '{file.RelativePath}' already exists; it is never overwritten.");
-                        prepared.Add((file, TextFormat.Encode(file.NewText, new System.Text.UTF8Encoding(false))));
-                        break;
-                    case FileChangeKind.Rename:
+                    refusals.Add((id, Error.Of("refactoring.unknown_preview", $"Preview '{id}' does not exist or has expired.")));
+                    continue;
+                }
+                foreach (var file in pending.Files)
+                {
+                    var clash = new[] { file.AbsolutePath, file.SourceAbsolutePath }.OfType<string>().FirstOrDefault(p => !owners.TryAdd(p, id) && owners[p] != id);
+                    if (clash is not null)
                     {
-                        var source = file.SourceAbsolutePath ?? "";
-                        var src = root.Resolve(source);
-                        if (src.IsFailure) return Result<AppliedRefactoring>.Fail(src.Error!);
-                        if (!File.Exists(source))
-                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.SourceRelativePath}' no longer exists.");
-                        if (File.Exists(file.AbsolutePath) || Directory.Exists(file.AbsolutePath))
-                            return Result<AppliedRefactoring>.Fail("refactoring.target_exists", $"Target '{file.RelativePath}' already exists; it is never overwritten.");
-                        var cur = await File.ReadAllBytesAsync(source, ct);
-                        if (PreviewFactory.Fingerprint(source, cur).Hash != file.Fingerprint!.Hash)
-                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.SourceRelativePath}' changed after the preview; run the preview again.");
-                        // No bytes: the content stays as it is and only the path changes.
-                        var text = TextFormat.Decode(cur);
-                        prepared.Add((file, text.Text == file.NewText ? [] : TextFormat.Encode(file.NewText, text.Encoding)));
+                        refusals.Add((id, Error.Of("refactoring.conflict", $"It changes '{root.ToRelative(clash)}', and so does {owners[clash]}; apply one of them, then preview the other again.")));
                         break;
                     }
-                    default:
-                    {
-                        if (!File.Exists(file.AbsolutePath))
-                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.RelativePath}' no longer exists.");
-                        var current = await File.ReadAllBytesAsync(file.AbsolutePath, ct);
-                        var fp = PreviewFactory.Fingerprint(file.AbsolutePath, current);
-                        if (fp.Hash != file.Fingerprint!.Hash)
-                            return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.RelativePath}' changed after the preview; run the preview again.");
-                        var decoded = TextFormat.Decode(current);
-                        prepared.Add((file, TextFormat.Encode(file.NewText, decoded.Encoding)));
-                        break;
-                    }
+                    var ready = await PrepareAsync(file, ct);
+                    if (ready.IsFailure) { refusals.Add((id, ready.Error!)); break; }
+                    prepared.Add((file, ready.Value));
                 }
             }
+            if (refusals.Count > 0)
+                return Result<AppliedRefactoring>.Fail(previewIds.Count == 1 ? refusals[0].Error : Error.Of("refactoring.batch_refused",
+                    $"Nothing was applied; {refusals.Count} of {previewIds.Count} previews are refused:" + string.Concat(refusals.Select(r => $"\n  {r.Id}: [{r.Error.Code}] {r.Error.Message}"))));
 
             // Not cancelled between two files: a cancelled call reports nothing, and half a refactoring would go unnoticed.
             ct.ThrowIfCancellationRequested();
@@ -99,9 +82,30 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                 written.Add(change.RelativePath);
             }
 
-            store.Remove(previewId);
-            return new AppliedRefactoring(previewId, written);
+            foreach (var id in previewIds) store.Remove(id);
+            return new AppliedRefactoring(string.Join(", ", previewIds), written);
         }
         finally { _applyLock.Release(); }
+    }
+
+    /// <summary>The bytes to write for a file that is still in the state of the preview; empty for a rename that keeps the content.</summary>
+    private async Task<Result<byte[]>> PrepareAsync(FileChange file, CancellationToken ct)
+    {
+        static Result<byte[]> Fail(string code, string message) => Result<byte[]>.Fail(code, message);
+        var resolved = root.Resolve(file.AbsolutePath);
+        if (resolved.IsFailure) return Result<byte[]>.Fail(resolved.Error!);
+        if (file.Kind != FileChangeKind.Modify && (File.Exists(file.AbsolutePath) || Directory.Exists(file.AbsolutePath)) && (file.Kind == FileChangeKind.Create || File.Exists(file.SourceAbsolutePath)))
+            return Fail("refactoring.target_exists", $"Target '{file.RelativePath}' already exists; it is never overwritten.");
+        if (file.Kind == FileChangeKind.Create) return TextFormat.Encode(file.NewText, new System.Text.UTF8Encoding(false));
+
+        var (source, name) = file.Kind == FileChangeKind.Rename ? (file.SourceAbsolutePath ?? "", file.SourceRelativePath) : (file.AbsolutePath, file.RelativePath);
+        var src = root.Resolve(source);
+        if (src.IsFailure) return Result<byte[]>.Fail(src.Error!);
+        if (!File.Exists(source)) return Fail("refactoring.stale", $"File '{name}' no longer exists.");
+        var current = await File.ReadAllBytesAsync(source, ct);
+        if (PreviewFactory.Fingerprint(source, current).Hash != file.Fingerprint!.Hash)
+            return Fail("refactoring.stale", $"File '{name}' changed after the preview; run the preview again.");
+        var decoded = TextFormat.Decode(current);
+        return file.Kind == FileChangeKind.Rename && decoded.Text == file.NewText ? Array.Empty<byte>() : TextFormat.Encode(file.NewText, decoded.Encoding);
     }
 }

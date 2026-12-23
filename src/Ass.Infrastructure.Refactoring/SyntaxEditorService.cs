@@ -26,7 +26,7 @@ internal sealed class SyntaxEditorService(PreviewFactory previews, ChangeApplier
                 return refusals.Count > 0 ? Result<Solution>.Fail(Batch.Refused(refusals, edits.Count)) : solution;
             }, ct);
 
-    public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => applier.ApplyAsync(previewId, ct);
+    public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => applier.ApplyAsync([previewId], ct);
 
     private static Task<Result<Solution>> RunAsync(Document doc, MemberEdit e, CancellationToken ct) => e.Op switch
     {

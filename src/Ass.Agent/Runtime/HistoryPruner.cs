@@ -147,7 +147,7 @@ public static class HistoryPruner
 
     /// <summary>
     /// The files a successful writing call changed (empty for every other call). edit_file(s), write_file and the *_path(s) tools name the files in the call. The
-    /// apply tools only carry a preview id, so their files are read from the result, which lists them after a fixed prefix
+    /// apply tools only carry preview ids, so their files are read from the result, which lists them after a fixed prefix
     /// (<see cref="ToolOutput.AppliedPrefix"/>, <see cref="TestingToolOutput.FormattedPrefix"/>). A failed or rejected call has another
     /// text and yields nothing. Writing tools whose result does not list the files (run_shell, nuget_add, openspec_archive) are not
     /// guessed at: a read they made stale is only pruned by age. The old name of a file renamed by a refactoring is not listed either.

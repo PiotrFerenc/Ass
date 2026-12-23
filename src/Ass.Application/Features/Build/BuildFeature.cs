@@ -10,7 +10,14 @@ namespace Ass.Application.Features.Build;
 public sealed record BuildReport(bool Succeeded, int ExitCode, bool TimedOut, MSBuildReport Diagnostics, string? RawTail);
 
 /// <summary>Result of <c>dotnet test</c>. BuildFailed = the build failed, so no tests ran.</summary>
-public sealed record TestReport(bool Succeeded, int ExitCode, bool TimedOut, bool BuildFailed, TestRunReport Tests, MSBuildReport Build, string? RawTail);
+public sealed record TestReport(bool Succeeded, int ExitCode, bool TimedOut, bool BuildFailed, TestRunReport Tests, MSBuildReport Build, string? RawTail)
+{
+    /// <summary>The run was fine, but the filter matched no test at all.</summary>
+    public bool NothingMatched { get; init; }
+
+    /// <summary>Of several filters those that match no test although others do. Only filled when that is certain.</summary>
+    public IReadOnlyList<string> UnmatchedFilters { get; init; } = [];
+}
 
 /// <summary>Read-only: runs the allow-listed <c>dotnet build</c>. Project = optional path inside the workspace.</summary>
 public sealed record BuildProjectQuery(string? Project = null, string? Configuration = null)
@@ -79,7 +86,27 @@ public static class BuildCommands
         return cmd;
     }
 
+    /// <summary>Lists the tests of a project that was just built by a test run.</summary>
+    public static string ListBuiltTests(string? project) => "dotnet test" + Target(project) + " --no-build --list-tests --nologo";
+
     private static string Target(string? project) => string.IsNullOrWhiteSpace(project) ? "" : " " + project.Trim();
+}
+
+/// <summary>Finds filters that match none of the listed tests, and says nothing where the list cannot tell.</summary>
+public static class FilterCheck
+{
+    // The list has display names. They start with the full name in xunit, but not in every framework, and a test may set its own.
+    private static readonly Regex FullName = new(@"^[\w+`]+(\.[\w+`]+)+(<.*>)?(\(.*)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+    private static readonly Regex Checkable = new(@"^(?:FullyQualifiedName\s*(?<op>[~=])\s*)?(?<value>[A-Za-z0-9_.+]+)$", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+
+    public static IReadOnlyList<string> Unmatched(IReadOnlyList<string> filters, IReadOnlyList<string> tests)
+    {
+        if (tests.Count == 0 || !tests.All(t => FullName.IsMatch(t))) return [];
+        var names = tests.Select(t => t.IndexOf('(') is var i and > 0 ? t[..i] : t).ToList();
+        return filters.Where(f => Checkable.Match(f.Trim()) is { Success: true } m && !names.Any(n => m.Groups["op"].Value == "="
+            ? n.Equals(m.Groups["value"].Value, StringComparison.OrdinalIgnoreCase)
+            : n.Contains(m.Groups["value"].Value, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
 }
 
 internal static class TestReports
@@ -94,7 +121,10 @@ internal static class TestReports
         var ok = run.Succeeded && tests.Failed == 0;
         var buildFailed = !ok && !tests.SummaryFound && tests.Failures.Count == 0 && build.ErrorCount > 0;
         return new TestReport(ok, shell.ExitCode, shell.TimedOut, buildFailed, tests, build,
-            !ok && !buildFailed && tests.Failures.Count == 0 ? run.Tail() : null);
+            !ok && !buildFailed && tests.Failures.Count == 0 ? run.Tail() : null)
+        {
+            NothingMatched = ok && !tests.SummaryFound && lines.Any(l => l.Contains("No test matches the given testcase filter", StringComparison.OrdinalIgnoreCase)),
+        };
     }
 }
 
@@ -119,6 +149,13 @@ internal sealed class RunTestsHandler(CommandExecutor commands)
     public async ValueTask<Result<TestReport>> Handle(RunTestsQuery r, CancellationToken ct)
     {
         var run = await commands.RunAsync(new CommandSpec(BuildCommands.Test(r.Project, r.Filters)) { Paths = [r.Project] }, ct);
-        return run.IsFailure ? Result<TestReport>.Fail(run.Error!) : TestReports.From(run.Value);
+        if (run.IsFailure) return Result<TestReport>.Fail(run.Error!);
+        var report = TestReports.From(run.Value);
+        if (r.Filters is not { Count: > 1 } || !report.Tests.SummaryFound || report.TimedOut) return report;
+
+        // With several filters 'dotnet test' says nothing about one that matches no test: a misspelled name would look like a passed test.
+        var list = await commands.RunAsync(new CommandSpec(BuildCommands.ListBuiltTests(r.Project)) { Paths = [r.Project] }, ct);
+        return list.IsFailure || !list.Value.Succeeded ? report
+            : report with { UnmatchedFilters = FilterCheck.Unmatched(r.Filters, ListTestsOutputParser.Parse(list.Value.Shell.Output)) };
     }
 }

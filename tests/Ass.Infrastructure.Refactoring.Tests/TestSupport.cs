@@ -109,6 +109,10 @@ internal static class SingleEntry
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewRemoveMemberAsync(this ISyntaxEditor ed, string path, string type, string member, CancellationToken ct) =>
         ed.PreviewEditMembersAsync([new(MemberEdit.Remove, path, type, member)], ct);
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewOrganizeUsingsAsync(this IRefactoringService svc, string path, CancellationToken ct) => svc.PreviewOrganizeUsingsAsync([path], ct);
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewRenameAsync(this IRefactoringService svc, Application.Models.SymbolRef symbol, string newName, CancellationToken ct) =>
+        svc.PreviewRenameAsync([new(symbol, newName)], ct);
+    public static Task<Result<Application.Models.AppliedRefactoring>> ApplyAsync(this IRefactoringService svc, string previewId, CancellationToken ct) => svc.ApplyAsync([previewId], ct);
+    public static Task<Result<Application.Models.AppliedRefactoring>> ApplyAsync(this Internal.ChangeApplier applier, string previewId, CancellationToken ct) => applier.ApplyAsync([previewId], ct);
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewMoveFileAsync(this IRefactoringService svc, string path, string destination, string? newNamespace, CancellationToken ct) =>
         svc.PreviewMoveFilesAsync([new(path, destination, newNamespace)], ct);
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewMoveTypeToFileAsync(this IRefactoringService svc, string path, string type, CancellationToken ct) => svc.PreviewMoveTypesToFilesAsync(path, [type], ct);

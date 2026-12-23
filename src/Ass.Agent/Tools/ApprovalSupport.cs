@@ -144,11 +144,15 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     return r.IsSuccess ? ToolOutput.PathsPreview(r.Value) : ToolOutput.Error(r.Error!);
                 }
                 case ToolNames.ApplyRefactoring:
+                {
+                    if (ToolArgs.List<string?>(arguments, "preview_ids") is not { Length: > 0 } ids) return null;
+                    return ids.Length == 1 ? Stored(ids[0]) : string.Join("\n\n", ids.Select(id => $"=== preview {id}\n{Stored(id)}"));
+                }
                 case ToolNames.ApplySyntaxEdit:
                 case ToolNames.ApplyProjectEdit:
                 {
                     var id = ToolArgs.Str(arguments, "preview_id");
-                    return id is null ? null : cache.Get(id) ?? "(no stored diff for this preview id; the preview is unknown or has expired)";
+                    return id is null ? null : Stored(id);
                 }
                 case ToolNames.NuGetAdd:
                 {
@@ -172,6 +176,8 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
             return $"(preview unavailable: {ex.Message})";
         }
     }
+
+    private string Stored(string? id) => (id is null ? null : cache.Get(id)) ?? "(no stored diff for this preview id; the preview is unknown or has expired)";
 
     private async Task<string> GitSummaryAsync(string? message, CancellationToken ct)
     {

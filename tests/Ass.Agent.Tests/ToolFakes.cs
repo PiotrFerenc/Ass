@@ -147,7 +147,7 @@ internal sealed class FakeDiagnostics : IDiagnosticsService
 internal sealed class FakeRefactoring : IRefactoringService
 {
     private static RefactoringPreview P(string id) => new(id, "Rename Foo to Baz", [new FileDiff("Foo.cs", "--- Foo.cs\n+++ Foo.cs\n-Foo\n+Baz", 1, 1)]);
-    public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p1")));
+    public Task<Result<RefactoringPreview>> PreviewRenameAsync(IReadOnlyList<SymbolRename> renames, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p1")));
     public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.unsupported", "contains return"));
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p2")));
     public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> paths, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p3")));
@@ -157,7 +157,7 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.multiple_types", "several types"));
     public Task<Result<RefactoringPreview>> PreviewMoveFilesAsync(IReadOnlyList<FileMove> moves, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P($"move:{moves[0].Path}:{moves[0].Destination}:{moves[0].NewNamespace}")));
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p7")));
-    public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
+    public Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> previewIds, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewIds[0], ["Foo.cs"])));
 }
 
 internal sealed class FakeSyntax : ISyntaxEditor
