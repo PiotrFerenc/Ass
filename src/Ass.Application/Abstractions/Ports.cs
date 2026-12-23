@@ -135,12 +135,16 @@ public interface IRefactoringService
     Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string path, IReadOnlyList<string> typeNames, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct);
-    /// <summary>Moves a C# file inside its project; the namespace follows the folders (or is <paramref name="newNamespace"/>) and all references are updated.</summary>
-    Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct);
+    /// <summary>Moves C# files inside their project with one preview; their namespaces follow the folders and all references are updated. Nothing is previewed when one is refused.</summary>
+    Task<Result<RefactoringPreview>> PreviewMoveFilesAsync(IReadOnlyList<FileMove> moves, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct);
     /// <summary>Rejects with "refactoring.stale" when files changed after the preview.</summary>
     Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
 }
+
+/// <summary>One C# file, or a folder with all C# files below it, and its complete new path.</summary>
+/// <param name="NewNamespace">Used instead of the namespace the folders give; for a single file only.</param>
+public sealed record FileMove(string Path, string Destination, string? NewNamespace = null);
 
 /// <summary>One edit of a type member.</summary>
 /// <param name="Op">replace (needs member and source), insert (type and source; added at the end of the type) or remove (member).</param>

@@ -12,7 +12,15 @@ public sealed record SearchReport(IReadOnlyList<PackageSearchHit> Hits, IReadOnl
 public sealed record PackageListReport(IReadOnlyList<OutdatedPackage> Outdated, int OmittedOutdated,
     IReadOnlyList<VulnerablePackage> Vulnerable, int OmittedVulnerable, bool VulnerabilitiesChecked, IReadOnlyList<string> Problems);
 public sealed record FileChange(string Path, string Diff);
-public sealed record NuGetAddReport(bool Succeeded, int ExitCode, bool TimedOut, string Command, IReadOnlyList<FileChange> Changes, string? OutputTail);
+
+/// <summary>One executed <c>dotnet add package</c>.</summary>
+public sealed record NuGetAddStep(string Command, bool Succeeded, int ExitCode, bool TimedOut, string? OutputTail);
+
+/// <summary>Steps = the commands that ran, the last one may have failed; NotRun = the commands after it; Changes = what all steps together changed.</summary>
+public sealed record NuGetAddReport(IReadOnlyList<NuGetAddStep> Steps, IReadOnlyList<string> NotRun, IReadOnlyList<FileChange> Changes);
+
+/// <summary>One package for one project.</summary>
+public sealed record PackageToAdd(string Project, string PackageId, string? Version = null, bool Prerelease = false);
 
 /// <summary>Read-only: <c>dotnet package search</c> (network: only the query text is sent to the configured NuGet sources).</summary>
 public sealed record NuGetSearchQuery(string Query, int? Take = null, bool Prerelease = false)
@@ -28,13 +36,25 @@ public sealed record NuGetListOutdatedQuery(string? Project = null, bool Include
     public Error? Validate() => BuildCommands.ValidateProject(Project);
 }
 
-/// <summary>Mutating (user approval in the agent layer): <c>dotnet add &lt;project&gt; package</c>. The project must be inside the workspace.</summary>
-public sealed record NuGetAddCommand(string Project, string PackageId, string? Version = null, bool Prerelease = false)
+/// <summary>Mutating (user approval in the agent layer): <c>dotnet add &lt;project&gt; package</c> for every entry, in order. Everything that can be
+/// checked is checked first; the first command that fails ends the call. The projects must be inside the workspace.</summary>
+public sealed record NuGetAddCommand(IReadOnlyList<PackageToAdd> Packages)
     : IRequest<Result<NuGetAddReport>>, IMutatingRequest, IValidatableRequest
 {
-    public Error? Validate() => Guard.First(NuGetCommands.ValidateAddProject(Project), NuGetCommands.ValidatePackageId(PackageId),
-        NuGetCommands.ValidateVersion(Version),
-        Version is not null && Prerelease ? Error.Of(Guard.InvalidCode, "Use either 'version' or 'prerelease', not both.") : null);
+    public const int MaxPackages = 50;
+
+    public Error? Validate()
+    {
+        if (Guard.List(Packages, "packages", MaxPackages) is { } invalid) return invalid;
+        for (var i = 0; i < Packages.Count; i++)
+            if (Validate(Packages[i]) is { } error) return Error.Of(error.Code, $"Package {i + 1}: {error.Message}");
+        return Packages.GroupBy(p => (p.Project.Trim(), p.PackageId.Trim().ToLowerInvariant())).FirstOrDefault(g => g.Count() > 1) is { } twice
+            ? Error.Of(Guard.InvalidCode, $"'{twice.First().PackageId.Trim()}' is listed twice for '{twice.Key.Item1}'.") : null;
+    }
+
+    private static Error? Validate(PackageToAdd? p) => p is null ? Error.Of(Guard.InvalidCode, "The entry is empty.")
+        : Guard.First(NuGetCommands.ValidateAddProject(p.Project), NuGetCommands.ValidatePackageId(p.PackageId), NuGetCommands.ValidateVersion(p.Version),
+            !string.IsNullOrWhiteSpace(p.Version) && p.Prerelease ? Error.Of(Guard.InvalidCode, "Use either 'version' or 'prerelease', not both.") : null);
 }
 
 /// <summary>Command line construction and argument validation for the NuGet tools.</summary>
@@ -80,6 +100,8 @@ public static class NuGetCommands
 
     public static string ListVulnerable(string? project, bool transitive) =>
         $"dotnet list{Target(project)} package --vulnerable{(transitive ? " --include-transitive" : "")} --format json";
+
+    public static string Add(PackageToAdd p) => Add(p.Project, p.PackageId, p.Version, p.Prerelease);
 
     public static string Add(string project, string packageId, string? version, bool prerelease) =>
         $"dotnet add {project.Trim()} package {packageId.Trim()}"
@@ -146,22 +168,37 @@ internal sealed class NuGetAddHandler(CommandExecutor commands, IFileSystem file
 
     public async ValueTask<Result<NuGetAddReport>> Handle(NuGetAddCommand r, CancellationToken ct)
     {
-        var project = r.Project.Trim();
-        if (workspace is not null)
-        {
-            var resolved = workspace.Resolve(project);
-            if (resolved.IsFailure) return Result<NuGetAddReport>.Fail(resolved.Error!);
-            project = workspace.ToRelative(resolved.Value).Replace('\\', '/');
-        }
-        var command = NuGetCommands.Add(project, r.PackageId, r.Version, r.Prerelease);
+        var specs = new List<CommandSpec>();
         var before = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var path in CandidateFiles(project)) await Snapshot(path, before, ct);
-        if (!before.ContainsKey(project)) return Result<NuGetAddReport>.Fail("path.not_found", $"Project file not found: {project}");
+        foreach (var package in r.Packages)
+        {
+            var project = package.Project.Trim();
+            if (workspace is not null)
+            {
+                var resolved = workspace.Resolve(project);
+                if (resolved.IsFailure) return Result<NuGetAddReport>.Fail(resolved.Error!);
+                project = workspace.ToRelative(resolved.Value).Replace('\\', '/');
+            }
+            foreach (var path in CandidateFiles(project)) if (!before.ContainsKey(path)) await Snapshot(path, before, ct);
+            if (!before.ContainsKey(project)) return Result<NuGetAddReport>.Fail("path.not_found", $"Project file not found: {project}");
 
-        // The user approved this exact tool call, so "requires approval" is fine here; only a hard deny stops it.
-        var run = await commands.RunAsync(new CommandSpec(command) { Approved = true, MaxOutputBytes = 256 * 1024 }, ct);
-        if (run.IsFailure) return Result<NuGetAddReport>.Fail(run.Error!);
-        var shell = run.Value.Shell;
+            // The user approved this exact tool call, so "requires approval" is fine here; only a hard deny stops it.
+            var spec = new CommandSpec(NuGetCommands.Add(package with { Project = project })) { Approved = true, MaxOutputBytes = 256 * 1024 };
+            if (commands.Refusal(spec) is { } refused) return Result<NuGetAddReport>.Fail(refused);
+            specs.Add(spec);
+        }
+
+        var steps = new List<NuGetAddStep>();
+        foreach (var spec in specs)
+        {
+            var run = await commands.RunAsync(spec, ct);
+            // A command that could not even start is an error of the call only while nothing was changed yet.
+            if (run.IsFailure && steps.Count == 0) return Result<NuGetAddReport>.Fail(run.Error!);
+            steps.Add(run.IsFailure
+                ? new NuGetAddStep(spec.Command, false, -1, false, run.Error!.Message)
+                : new NuGetAddStep(spec.Command, run.Value.Succeeded, run.Value.Shell.ExitCode, run.Value.Shell.TimedOut, run.Value.Succeeded ? null : run.Value.Tail()));
+            if (!steps[^1].Succeeded) break;
+        }
 
         var changes = new List<FileChange>();
         foreach (var (path, text) in before)
@@ -170,8 +207,7 @@ internal sealed class NuGetAddHandler(CommandExecutor commands, IFileSystem file
             await Snapshot(path, after, ct);
             if (after.TryGetValue(path, out var now) && now != text) changes.Add(new FileChange(path, UnifiedDiff.Create(path, text, now).Diff.TrimEnd()));
         }
-        var ok = run.Value.Succeeded;
-        return Result<NuGetAddReport>.Ok(new NuGetAddReport(ok, shell.ExitCode, shell.TimedOut, command, changes, ok ? null : run.Value.Tail()));
+        return Result<NuGetAddReport>.Ok(new NuGetAddReport(steps, specs.Skip(steps.Count).Select(s => s.Command).ToList(), changes));
     }
 
     private async Task Snapshot(string path, Dictionary<string, string> into, CancellationToken ct)

@@ -177,11 +177,11 @@ public class HandlerEdgeCaseTests
             fs.Files["Directory.Packages.props"] = "<Project>\n  <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />\n</Project>";
             return Out(0, "info : PackageReference for package 'Serilog' added");
         });
-        var r = (await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.RequireApproval), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand(" ./src/A/A.csproj ", "Serilog", "4.0.0"), default)).Value;
-        Assert.Equal("dotnet add src/A/A.csproj package Serilog --version 4.0.0", r.Command);
-        Assert.Equal(r.Command, shell.Requests.Single().Command);
-        Assert.True(r.Succeeded);
-        Assert.Null(r.OutputTail);
+        var r = (await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.RequireApproval), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand([new(" ./src/A/A.csproj ", "Serilog", "4.0.0")]), default)).Value;
+        Assert.Equal("dotnet add src/A/A.csproj package Serilog --version 4.0.0", r.Steps.Single().Command);
+        Assert.Equal(r.Steps[0].Command, shell.Requests.Single().Command);
+        Assert.True(r.Steps[0].Succeeded);
+        Assert.Null(r.Steps[0].OutputTail);
         var change = Assert.Single(r.Changes);   // only the file that actually changed, although three were watched
         Assert.Equal("Directory.Packages.props", change.Path);
         Assert.Contains("+  <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />", change.Diff);
@@ -192,14 +192,14 @@ public class HandlerEdgeCaseTests
     {
         var fs = new MapFs(files: new() { ["src/A/A.csproj"] = "<Project/>" });
         var shell = new Shell(_ => Out(0, ""));
-        var outside = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand("outside/A.csproj", "Serilog"), default);
+        var outside = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand([new("outside/A.csproj", "Serilog")]), default);
         Assert.Equal("path.outside_root", outside.Error!.Code);
 
-        var missing = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand("src/B/B.csproj", "Serilog"), default);
+        var missing = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand([new("src/B/B.csproj", "Serilog")]), default);
         Assert.Equal("path.not_found", missing.Error!.Code);
         Assert.Contains("src/B/B.csproj", missing.Error.Message);
 
-        var denied = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.Deny), Settings), fs).Handle(new NuGetAddCommand("src/A/A.csproj", "Serilog"), default);
+        var denied = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.Deny), Settings), fs).Handle(new NuGetAddCommand([new("src/A/A.csproj", "Serilog")]), default);
         Assert.Equal("command.denied", denied.Error!.Code);
         Assert.Equal("nope", denied.Error.Message);
         Assert.Empty(shell.Requests);
@@ -209,15 +209,37 @@ public class HandlerEdgeCaseTests
     public async Task Add_package_that_fails_reports_the_output_tail_and_no_changes()
     {
         var fs = new MapFs(files: new() { ["A.csproj"] = "<Project/>" });
-        var failed = (await new NuGetAddHandler(new CommandExecutor(new Shell(_ => Out(1, "error: NU1101: Unable to find package Nope.")), new FakePolicy(), Settings), fs).Handle(new NuGetAddCommand("A.csproj", "Nope", null, true), default)).Value;
-        Assert.Equal("dotnet add A.csproj package Nope --prerelease", failed.Command);
-        Assert.False(failed.Succeeded);
-        Assert.Equal(1, failed.ExitCode);
-        Assert.Contains("NU1101", failed.OutputTail);
+        var failed = (await new NuGetAddHandler(new CommandExecutor(new Shell(_ => Out(1, "error: NU1101: Unable to find package Nope.")), new FakePolicy(), Settings), fs).Handle(new NuGetAddCommand([new("A.csproj", "Nope", null, true)]), default)).Value;
+        Assert.Equal("dotnet add A.csproj package Nope --prerelease", failed.Steps.Single().Command);
+        Assert.False(failed.Steps[0].Succeeded);
+        Assert.Equal(1, failed.Steps[0].ExitCode);
+        Assert.Contains("NU1101", failed.Steps[0].OutputTail);
         Assert.Empty(failed.Changes);
 
-        var down = await new NuGetAddHandler(new CommandExecutor(new Shell(_ => Result<ShellResult>.Fail("shell.failed", "cannot start")), new FakePolicy(), Settings), fs).Handle(new NuGetAddCommand("A.csproj", "Nope"), default);
+        var down = await new NuGetAddHandler(new CommandExecutor(new Shell(_ => Result<ShellResult>.Fail("shell.failed", "cannot start")), new FakePolicy(), Settings), fs).Handle(new NuGetAddCommand([new("A.csproj", "Nope")]), default);
         Assert.Equal("shell.failed", down.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Several_packages_run_in_order_and_the_first_failure_stops_the_call()
+    {
+        var fs = new MapFs(files: new() { ["A.csproj"] = "<Project/>", ["B.csproj"] = "<Project/>" });
+        var shell = new Shell(q =>
+        {
+            if (q.Contains("Bad")) return Out(1, "error: NU1101");
+            fs.Files["A.csproj"] = "<Project>1</Project>";
+            return Out(0, "added");
+        });
+        var handler = new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings), fs);
+        var r = (await handler.Handle(new NuGetAddCommand([new("A.csproj", "Good"), new("B.csproj", "Bad"), new("A.csproj", "Late")]), default)).Value;
+        Assert.Equal([true, false], r.Steps.Select(s => s.Succeeded));
+        Assert.Equal(["dotnet add A.csproj package Late"], r.NotRun);
+        Assert.Equal("A.csproj", Assert.Single(r.Changes).Path);
+
+        // A missing project is found before anything runs.
+        var before = shell.Requests.Count;
+        Assert.Equal("path.not_found", (await handler.Handle(new NuGetAddCommand([new("A.csproj", "Good"), new("Missing.csproj", "Good")]), default)).Error!.Code);
+        Assert.Equal(before, shell.Requests.Count);
     }
 
     // ---- shell ----

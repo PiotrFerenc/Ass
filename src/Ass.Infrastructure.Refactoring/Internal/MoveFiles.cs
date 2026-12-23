@@ -1,4 +1,5 @@
 using System.Text;
+using Ass.Application.Abstractions;
 using Ass.Domain.Common;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -8,11 +9,12 @@ using Microsoft.CodeAnalysis.Text;
 namespace Ass.Infrastructure.Refactoring.Internal;
 
 /// <summary>
-/// Moves a C# file inside its project and lets its namespace follow the folders: the namespace declaration, using directives and qualified
-/// names are updated in every project that can see the types. All edits are plain text changes, so formatting is untouched. The result is
-/// checked twice: it must compile, and every name in the files concerned must still mean the same symbol as before.
+/// Moves C# files inside their project and lets their namespaces follow the folders: the namespace declaration, using directives and qualified
+/// names are updated in every project that can see the types. All edits are plain text changes, so formatting is untouched. The files move one
+/// after another, each in the solution the moves before it produced. The end result is checked twice against the loaded solution: it must
+/// compile, and every name in the files concerned must still mean the same symbol as before.
 /// </summary>
-internal static class MoveFile
+internal static class MoveFiles
 {
     private static readonly string[] ForbiddenFolders = ["bin", "obj", ".git", ".ass"];
 
@@ -26,43 +28,131 @@ internal static class MoveFile
         }
     }
 
-    private sealed record Scanned(DocumentId Id, string Path, SourceText Text);
+    /// <summary>One file of the call. From and To are absolute.</summary>
+    private sealed record Item(DocumentId Id, string From, string To, string? Namespace);
 
-    public static async Task<Result<ChangePlan>> RunAsync(OperationContext ctx, string path, string destination, string? explicitNamespace, CancellationToken ct)
+    /// <summary>The solution after one file moved. Moved is null when its namespace stays; Scanned and Projects are what the move may have affected.</summary>
+    private sealed record Step(Solution Solution, string Note, Moved? Moved, IReadOnlyList<DocumentId> Scanned, IReadOnlyList<ProjectId> Projects);
+
+    private const int MaxFiles = 100;
+
+    public static async Task<Result<ChangePlan>> RunAsync(OperationContext ctx, IReadOnlyList<FileMove> moves, CancellationToken ct)
     {
-        var docResult = ctx.GetDocument(path);
-        if (docResult.IsFailure) return Result<ChangePlan>.Fail(docResult.Error!);
-        var doc = docResult.Value;
-        var from = doc.FilePath!;
-        var target = ctx.Root.Resolve(destination);
-        if (target.IsFailure) return Result<ChangePlan>.Fail(target.Error!);
-        var to = target.Value;
-        if (Check(ctx, doc.Project, from, to) is { } refused) return Result<ChangePlan>.Fail(refused);
+        var original = ctx.Lease.Solution;
+        var refusals = new List<(int, Error)>();
+        var notes = new List<string>();
+        var items = new List<Item>();
+        for (var i = 0; i < moves.Count; i++)
+        {
+            var expanded = Expand(ctx, moves[i], notes);
+            if (expanded.IsFailure) refusals.Add((i, expanded.Error!)); else items.AddRange(expanded.Value);
+        }
+        if (refusals.Count > 0) return Result<ChangePlan>.Fail(Batch.Refused(refusals, moves.Count));
+        if (items.Count > MaxFiles) return Unsupported($"This would move {items.Count} files; at most {MaxFiles} are possible in one call.");
+        if (items.GroupBy(f => f.From).FirstOrDefault(g => g.Count() > 1) is { } twice) return Unsupported($"'{ctx.Root.ToRelative(twice.Key)}' would move twice.");
 
-        var solution = ctx.Lease.Solution;
+        // ---- one file after another, the deepest folders first: a namespace is empty, and a using of it can follow, only when those below it are gone
+        var after = original;
+        var moved = new List<Moved>();
+        var scanned = new HashSet<DocumentId>();
+        var projects = new HashSet<ProjectId>();
+        foreach (var i in Enumerable.Range(0, items.Count).OrderByDescending(n => items[n].From.Count(c => c == Path.DirectorySeparatorChar)))
+        {
+            var step = await MoveAsync(ctx, after, items[i], ct);
+            if (step.IsFailure)
+            {
+                var error = step.Error!;
+                refusals.Add((i, items.Count == 1 ? error : Error.Of(error.Code, $"{ctx.Root.ToRelative(items[i].From)}: {error.Message}")));
+                continue;
+            }
+            after = step.Value.Solution;
+            if (step.Value.Moved is { } m) moved.Add(m);
+            if (!notes.Contains(step.Value.Note)) notes.Add(step.Value.Note);
+            scanned.UnionWith(step.Value.Scanned);
+            projects.UnionWith(step.Value.Projects);
+        }
+        if (refusals.Count > 0) return Result<ChangePlan>.Fail(Batch.Refused(refusals.OrderBy(r => r.Item1).ToList(), items.Count, "file", "files"));
+        if (moved.Count > 1) after = await WithoutLeftoverUsingsAsync(original, after, scanned, ct);
+
+        if (await CheckAsync(ctx, original, after, moved, scanned, projects, ct) is { } broken) return Result<ChangePlan>.Fail(broken);
+
+        // ---- the difference between the two solutions
+        var targets = items.ToDictionary(f => f.From, f => f.To, StringComparer.Ordinal);
+        var edits = new List<PlannedEdit>();
+        foreach (var id in scanned)
+        {
+            var path = original.GetDocument(id)!.FilePath!;
+            if (!targets.ContainsKey(path) && await ChangedTextAsync(original, after, id, ct) is { } text) edits.Add(new PlannedEdit(path, text));
+        }
+        var renames = new List<PlannedRename>();
+        foreach (var item in items) renames.Add(new PlannedRename(item.From, item.To, await ChangedTextAsync(original, after, item.Id, ct)));
+        return ChangePlan.Of(edits: edits.OrderBy(e => e.AbsolutePath, StringComparer.Ordinal), renames: renames) with { Note = string.Join(" ", notes) };
+    }
+
+    private static async Task<string?> ChangedTextAsync(Solution before, Solution after, DocumentId id, CancellationToken ct)
+    {
+        var text = await after.GetDocument(id)!.GetTextAsync(ct);
+        return text.ContentEquals(await before.GetDocument(id)!.GetTextAsync(ct)) ? null : text.ToString();
+    }
+
+    /// <summary>The files of an entry: the file itself, or every C# file of the workspace below the folder.</summary>
+    private static Result<List<Item>> Expand(OperationContext ctx, FileMove move, List<string> notes)
+    {
+        var source = ctx.Root.Resolve(move.Path);
+        if (source.IsFailure) return Result<List<Item>>.Fail(source.Error!);
+        var isFolder = Directory.Exists(source.Value);
+        if (!isFolder && ctx.GetDocument(move.Path) is { IsFailure: true } missing) return Result<List<Item>>.Fail(missing.Error!);
+        var target = ctx.Root.Resolve(move.Destination);
+        if (target.IsFailure) return Result<List<Item>>.Fail(target.Error!);
+        if (!isFolder)
+        {
+            var doc = ctx.GetDocument(move.Path).Value;
+            return new List<Item> { new(doc.Id, doc.FilePath!, target.Value, move.NewNamespace?.Trim()) };
+        }
+
+        if (move.NewNamespace is not null) return Result<List<Item>>.Fail("refactoring.unsupported", "new_namespace is for a single file; a folder follows its new path.");
+        var files = ctx.Lease.Solution.Projects.Where(p => p.Language == LanguageNames.CSharp).SelectMany(p => p.Documents)
+            .Where(d => d.FilePath is not null && IsUnder(d.FilePath, source.Value) && !IsBuildOutput(d.Project, d.FilePath))
+            .DistinctBy(d => d.FilePath).OrderBy(d => d.FilePath, StringComparer.Ordinal)
+            .Select(d => new Item(d.Id, d.FilePath!, Path.Combine(target.Value, Path.GetRelativePath(source.Value, d.FilePath!)), null)).ToList();
+        if (files.Count == 0) return Result<List<Item>>.Fail("file.not_in_workspace", $"'{move.Path}' holds no C# file of the loaded workspace.");
+
+        var known = files.Select(f => f.From).ToHashSet(StringComparer.Ordinal);
+        var others = Directory.EnumerateFiles(source.Value, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
+            .Where(f => !known.Contains(f)).Select(f => Path.GetRelativePath(source.Value, f))
+            .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj")).Order(StringComparer.Ordinal).ToList();
+        if (others.Count > 0)
+            notes.Add($"{others.Count} other file(s) in '{move.Path}' stay there: {string.Join(", ", others.Take(5))}{(others.Count > 5 ? ", ..." : "")}.");
+        return files;
+    }
+
+    private static async Task<Result<Step>> MoveAsync(OperationContext ctx, Solution solution, Item item, CancellationToken ct)
+    {
+        var doc = solution.GetDocument(item.Id)!;
+        var (from, to, explicitNamespace) = (item.From, item.To, item.Namespace);
+        if (Check(ctx, doc.Project, from, to) is { } refused) return Result<Step>.Fail(refused);
+
         var owners = solution.GetDocumentIdsWithFilePath(from).Select(id => solution.GetProject(id.ProjectId)!).ToList();
         if (owners.Any(p => p.FilePath != doc.Project.FilePath))
-            return Unsupported($"'{path}' is compiled into more than one project.");
+            return Refuse($"'{ctx.Root.ToRelative(from)}' is compiled into more than one project.");
+        Step OnlyPath(string note) => new(WithPath(solution, from, to), note, null, [], []);
 
         var root = (CompilationUnitSyntax)(await doc.GetSyntaxRootAsync(ct))!;
         var namespaces = root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<BaseNamespaceDeclarationSyntax>().ToList();
-        if (namespaces.Count > 1) return Unsupported("The file declares several namespaces.");
+        if (namespaces.Count > 1) return Refuse("The file declares several namespaces.");
         if (namespaces.Count == 0)
             return explicitNamespace is null
-                ? ChangePlan.Of(renames: [new PlannedRename(from, to)]) with { Note = "The file declares no namespace; only the file moves." }
-                : Unsupported("The file declares no namespace that could be changed.");
+                ? OnlyPath("The file declares no namespace; only the file moves.")
+                : Refuse("The file declares no namespace that could be changed.");
 
         var declaration = namespaces[0];
         var model = (await doc.GetSemanticModelAsync(ct))!;
         var oldNs = Name((INamespaceSymbol)model.GetDeclaredSymbol(declaration, ct)!);
-        var newNs = explicitNamespace?.Trim() ?? Derive(doc.Project, oldNs, from, to);
+        var newNs = explicitNamespace ?? Derive(doc.Project, oldNs, from, to);
         if (newNs is null || newNs == oldNs)
-            return ChangePlan.Of(renames: [new PlannedRename(from, to)]) with
-            {
-                Note = newNs is null ? $"Namespace '{oldNs}' does not follow the folders and is kept; pass new_namespace to change it." : $"Namespace '{oldNs}' is kept.",
-            };
+            return OnlyPath(newNs is null ? $"Namespace '{oldNs}' does not follow the folders and is kept; pass new_namespace to change it." : $"Namespace '{oldNs}' is kept.");
         if (!newNs.Split('.').All(IsPlainIdentifier))
-            return Result<ChangePlan>.Fail("refactoring.invalid_name", $"'{newNs}' is not a valid namespace.");
+            return Result<Step>.Fail("refactoring.invalid_name", $"'{newNs}' is not a valid namespace.");
 
         var types = declaration.Members.Where(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
             .Select(m => model.GetDeclaredSymbol(m, ct)).OfType<INamedTypeSymbol>().ToList();
@@ -70,9 +160,9 @@ internal static class MoveFile
         {
             // Parts written by a source generator are generated again for the new namespace; hand-written ones would be torn apart.
             if (type.DeclaringSyntaxReferences.Any(r => r.SyntaxTree != root.SyntaxTree && solution.GetDocument(r.SyntaxTree) is { } other and not SourceGeneratedDocument && other.FilePath != from))
-                return Unsupported($"'{type.Name}' is a partial type with parts in other files; its namespace cannot change for one part only.");
+                return Refuse($"'{type.Name}' is a partial type with parts in other files; its namespace cannot change for one part only.");
             if (Find(model.Compilation, newNs)?.GetTypeMembers(type.Name, type.Arity).Any() == true)
-                return Result<ChangePlan>.Fail("refactoring.name_conflict", $"A type named '{type.Name}' already exists in namespace '{newNs}'.");
+                return Result<Step>.Fail("refactoring.name_conflict", $"A type named '{type.Name}' already exists in namespace '{newNs}'.");
         }
         var moved = new Moved(oldNs, newNs, model.Compilation.AssemblyName ?? "", types.Select(t => t.MetadataName).ToHashSet(StringComparer.Ordinal));
         var words = types.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>().Where(m => m.IsExtensionMethod).Select(m => m.Name).Append(TrimAttribute(t.Name)))
@@ -82,7 +172,7 @@ internal static class MoveFile
         var graph = solution.GetProjectDependencyGraph();
         var projects = owners.Select(p => p.Id).Concat(owners.SelectMany(p => graph.GetProjectsThatTransitivelyDependOnThisProject(p.Id))).Distinct()
             .Select(id => solution.GetProject(id)!).Where(p => p.Language == LanguageNames.CSharp).ToList();
-        var scanned = new List<Scanned>();
+        var scanned = new List<(DocumentId Id, string Path, SourceText Text)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var project in projects)
         {
@@ -112,45 +202,78 @@ internal static class MoveFile
                 if (d.FilePath != from && !projectWords.Any(w => content.Contains(w, StringComparison.Ordinal))) continue;
                 seen.Add(d.FilePath);
                 var changes = await EditsAsync(d, d.FilePath == from, moved, dead, globals, newIsGlobal, TextFormat.DetectLineEnding(content), ct);
-                scanned.Add(new Scanned(d.Id, d.FilePath, changes.Count == 0 ? text : text.WithChanges(changes)));
+                scanned.Add((d.Id, d.FilePath, changes.Count == 0 ? text : text.WithChanges(changes)));
             }
         }
 
-        // ---- check the result
         var after = solution;
-        foreach (var s in scanned)
-            foreach (var id in solution.GetDocumentIdsWithFilePath(s.Path))
-            {
-                after = after.WithDocumentText(id, s.Text);
-                if (s.Path == from) after = after.WithDocumentFilePath(id, to).WithDocumentName(id, Path.GetFileName(to));
-            }
-        foreach (var project in projects)
-        {
-            var compilation = await after.GetProject(project.Id)!.GetCompilationAsync(ct);
-            if (compilation is not null && await GeneratorSupport.FirstNewErrorAsync(project, compilation, ct) is { } error)
-                return Result<ChangePlan>.Fail("refactoring.invalid_result",
-                    $"Changing the namespace from '{oldNs}' to '{newNs}' would introduce a compile error ({error.Id}: {error.GetMessage()}{(error.Location.SourceTree?.FilePath is { Length: > 0 } where ? " in " + ctx.Root.ToRelative(where) : "")}); not generated.");
-        }
-        foreach (var s in scanned)
-        {
-            var before = await MeaningsAsync(solution.GetDocument(s.Id)!, moved, oldNs, ct);
-            var now = await MeaningsAsync(after.GetDocument(s.Id)!, moved, newNs, ct);
-            if (!before.SequenceEqual(now))
-                return Result<ChangePlan>.Fail("refactoring.invalid_result",
-                    $"Changing the namespace from '{oldNs}' to '{newNs}' would make a name in '{ctx.Root.ToRelative(s.Path)}' refer to something else; not generated.");
-        }
+        foreach (var (_, path, text) in scanned)
+            foreach (var id in solution.GetDocumentIdsWithFilePath(path)) after = after.WithDocumentText(id, text);
+        return new Step(WithPath(after, from, to), $"Namespace '{oldNs}' becomes '{newNs}'.", moved, scanned.Select(s => s.Id).ToList(), projects.Select(p => p.Id).ToList());
+    }
 
-        var edits = new List<PlannedEdit>();
-        foreach (var s in scanned.Where(s => s.Path != from))
-            if (!s.Text.ContentEquals(await solution.GetDocument(s.Id)!.GetTextAsync(ct))) edits.Add(new PlannedEdit(s.Path, s.Text.ToString()));
-        return ChangePlan.Of(edits: edits, renames: [new PlannedRename(from, to, scanned.Single(s => s.Path == from).Text.ToString())]) with
+    private static Solution WithPath(Solution solution, string from, string to)
+    {
+        foreach (var id in solution.GetDocumentIdsWithFilePath(from))
+            solution = solution.WithDocumentFilePath(id, to).WithDocumentName(id, Path.GetFileName(to));
+        return solution;
+    }
+
+    /// <summary>
+    /// Files that move together import each other's old or new namespace for a moment. What the call added itself and nothing needs in the end
+    /// goes again; unused directives that were there before are left alone.
+    /// </summary>
+    private static async Task<Solution> WithoutLeftoverUsingsAsync(Solution original, Solution after, IEnumerable<DocumentId> scanned, CancellationToken ct)
+    {
+        var result = after;
+        foreach (var id in scanned)
         {
-            Note = $"Namespace '{oldNs}' becomes '{newNs}'.",
-        };
+            if (await ChangedTextAsync(original, after, id, ct) is not { } content) continue;
+            var before = UsingsOf((CompilationUnitSyntax)(await original.GetDocument(id)!.GetSyntaxRootAsync(ct))!).Select(u => u.Name!.ToString()).ToHashSet(StringComparer.Ordinal);
+            var document = after.GetDocument(id)!;
+            var root = (CompilationUnitSyntax)(await document.GetSyntaxRootAsync(ct))!;
+            var usings = UsingsOf(root);
+            if (usings.All(u => before.Contains(u.Name!.ToString()))) continue;
+            // CS8019: unnecessary using directive.
+            var unused = (await document.GetSemanticModelAsync(ct))!.GetDiagnostics(cancellationToken: ct).Where(d => d.Id == "CS8019").Select(d => d.Location.SourceSpan).ToHashSet();
+            var obsolete = usings.Where(u => unused.Contains(u.Span) && !before.Contains(u.Name!.ToString())).ToList();
+            if (obsolete.Count == 0) continue;
+            var changes = new List<TextChange>();
+            EditUsings(root, usings, obsolete, [], TextFormat.DetectLineEnding(content), changes);
+            var text = (await document.GetTextAsync(ct)).WithChanges(changes);
+            foreach (var linked in after.GetDocumentIdsWithFilePath(document.FilePath!)) result = result.WithDocumentText(linked, text);
+        }
+        return result;
+    }
+
+    private static List<UsingDirectiveSyntax> UsingsOf(CompilationUnitSyntax root) =>
+        root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>().Where(u => IsPlain(u) && !IsGlobal(u)).ToList();
+
+    /// <summary>The first thing that is wrong with the end result, or null.</summary>
+    private static async Task<Error?> CheckAsync(OperationContext ctx, Solution original, Solution after, List<Moved> moved, HashSet<DocumentId> scanned,
+        HashSet<ProjectId> projects, CancellationToken ct)
+    {
+        var what = moved.Count == 1 ? $"Changing the namespace from '{moved[0].Old}' to '{moved[0].New}'" : "Moving these files together";
+        foreach (var id in projects)
+        {
+            var compilation = await after.GetProject(id)!.GetCompilationAsync(ct);
+            if (compilation is not null && await GeneratorSupport.FirstNewErrorAsync(original.GetProject(id)!, compilation, ct) is { } error)
+                return Error.Of("refactoring.invalid_result",
+                    $"{what} would introduce a compile error ({error.Id}: {error.GetMessage()}{(error.Location.SourceTree?.FilePath is { Length: > 0 } where ? " in " + ctx.Root.ToRelative(where) : "")}); not generated.");
+        }
+        foreach (var id in scanned)
+        {
+            var before = await MeaningsAsync(original.GetDocument(id)!, [], ct);
+            var now = await MeaningsAsync(after.GetDocument(id)!, moved, ct);
+            if (!before.SequenceEqual(now))
+                return Error.Of("refactoring.invalid_result", $"{what} would make a name in '{ctx.Root.ToRelative(original.GetDocument(id)!.FilePath!)}' refer to something else; not generated.");
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ checks and naming
     private static Result<ChangePlan> Unsupported(string message) => Result<ChangePlan>.Fail("refactoring.unsupported", message);
+    private static Result<Step> Refuse(string message) => Result<Step>.Fail("refactoring.unsupported", message);
 
     private static Error? Check(OperationContext ctx, Project project, string from, string to)
     {
@@ -158,6 +281,7 @@ internal static class MoveFile
         if (string.Equals(from, to, StringComparison.Ordinal)) return Error.Of("refactoring.no_changes", "Source and destination are the same file.");
         if (File.Exists(to) || Directory.Exists(to))
             return Error.Of("refactoring.target_exists", $"Target '{rel}' already exists. The destination is the complete new file path; existing files are never overwritten.");
+        if (project.Solution.GetDocumentIdsWithFilePath(to).Any()) return Error.Of("refactoring.target_exists", $"Another file of this call already moves to '{rel}'.");
         if (!to.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return Error.Of("refactoring.unsupported", "The destination must be a .cs file path.");
         if (project.FilePath is null) return Error.Of("refactoring.unsupported", "The file's project has no project file.");
         var owner = project.Solution.Projects.Select(p => p.FilePath).OfType<string>().Where(p => IsUnder(to, Path.GetDirectoryName(p)!)).MaxBy(p => Path.GetDirectoryName(p)!.Length);
@@ -262,8 +386,8 @@ internal static class MoveFile
         _ => null,
     };
 
-    /// <summary>What every name of a document means, independent of the namespace the moved types are in.</summary>
-    private static async Task<List<string>> MeaningsAsync(Document document, Moved moved, string movedNs, CancellationToken ct)
+    /// <summary>What every name of a document means; the types in <paramref name="moved"/> count as if they were still in their old namespace.</summary>
+    private static async Task<List<string>> MeaningsAsync(Document document, List<Moved> moved, CancellationToken ct)
     {
         var root = (await document.GetSyntaxRootAsync(ct))!;
         var model = (await document.GetSemanticModelAsync(ct))!;
@@ -276,7 +400,7 @@ internal static class MoveFile
             if (symbol is null) { list.Add("?" + node.Identifier.ValueText); continue; }
             symbol = (symbol as IMethodSymbol)?.ReducedFrom ?? symbol;
             symbol = symbol.OriginalDefinition;
-            var ns = moved.Contains(symbol, movedNs) ? "*" : Name(Outermost(symbol)?.ContainingNamespace);
+            var ns = moved.Find(m => m.Contains(symbol, m.New))?.Old ?? Name(Outermost(symbol)?.ContainingNamespace);
             list.Add($"{ns}|{symbol.Kind}|{symbol.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)}");
         }
         return list;

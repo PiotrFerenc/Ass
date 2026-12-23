@@ -5,6 +5,7 @@ using Ass.Application.Common;
 using Ass.Application.Features.Build;
 using Ass.Application.Features.Files;
 using Ass.Application.Features.Git;
+using Ass.Application.Features.NuGet;
 using Ass.Application.Models;
 using Mediator;
 using Microsoft.Extensions.AI;
@@ -148,6 +149,12 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                 {
                     var id = ToolArgs.Str(arguments, "preview_id");
                     return id is null ? null : cache.Get(id) ?? "(no stored diff for this preview id; the preview is unknown or has expired)";
+                }
+                case ToolNames.NuGetAdd:
+                {
+                    if (ToolArgs.List<PackageItem?>(arguments, "packages") is not { } items) return null;
+                    var command = new NuGetAddCommand(PackageItem.ToAdd(items));
+                    return command.Validate() is { } invalid ? ToolOutput.Error(invalid) : string.Join("\n", command.Packages.Select(NuGetCommands.Add));
                 }
                 case ToolNames.GitCommit:
                     return await GitSummaryAsync(ToolArgs.Str(arguments, "message"), ct).ConfigureAwait(false);

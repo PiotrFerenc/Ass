@@ -42,16 +42,23 @@ internal sealed class CommandExecutor(IShellRunner runner, ICommandPolicy policy
 {
     internal static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(30);
 
-    public async Task<Result<CommandRun>> RunAsync(CommandSpec spec, CancellationToken ct)
+    /// <summary>Why the command must not run, or null. <see cref="RunAsync"/> checks it too; callers of several commands ask before the first one runs.</summary>
+    public Error? Refusal(CommandSpec spec)
     {
         if (workspace is not null)
             foreach (var path in spec.Paths)
                 if (!string.IsNullOrWhiteSpace(path) && workspace.Resolve(path.Trim()) is { IsFailure: true } outside)
-                    return Result<CommandRun>.Fail(outside.Error!);
+                    return outside.Error;
 
         var evaluation = policy.Evaluate(spec.Command);
         if (evaluation.Decision != CommandDecision.Allow && !(spec.Approved && evaluation.Decision == CommandDecision.RequireApproval))
-            return Result<CommandRun>.Fail("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
+            return Error.Of("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
+        return null;
+    }
+
+    public async Task<Result<CommandRun>> RunAsync(CommandSpec spec, CancellationToken ct)
+    {
+        if (Refusal(spec) is { } refused) return Result<CommandRun>.Fail(refused);
 
         var settings = await settingsProvider.LoadAsync(ct).ConfigureAwait(false);
         var timeout = spec.Timeout ?? settings.ShellTimeout;

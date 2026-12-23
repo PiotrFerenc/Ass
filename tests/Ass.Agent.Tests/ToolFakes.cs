@@ -155,7 +155,7 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p5")));
     public Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string path, IReadOnlyList<string> typeNames, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p6")));
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Fail("refactoring.multiple_types", "several types"));
-    public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P($"move:{path}:{destination}:{newNamespace}")));
+    public Task<Result<RefactoringPreview>> PreviewMoveFilesAsync(IReadOnlyList<FileMove> moves, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P($"move:{moves[0].Path}:{moves[0].Destination}:{moves[0].NewNamespace}")));
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct) => Task.FromResult(Result<RefactoringPreview>.Ok(P("p7")));
     public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => Task.FromResult(Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["Foo.cs"])));
 }

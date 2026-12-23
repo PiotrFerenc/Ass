@@ -21,8 +21,8 @@ internal sealed class FakeProjectService : IProjectService
         return Task.FromResult(Fail is null ? Result<DependencyGraph>.Ok(new DependencyGraph(["A", "B"], [new GraphEdge("A", "B")], [], [], [], [])) : Result<DependencyGraph>.Fail(Fail));
     }
 
-    public Task<Result<RefactoringPreview>> PreviewEditAsync(string path, IReadOnlyList<ProjectEditOperation> operations, CancellationToken ct) =>
-        Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("pe-1", "edit", [new FileDiff(path, "PROJECT-DIFF", 1, 0)])) : Result<RefactoringPreview>.Fail(Fail));
+    public Task<Result<RefactoringPreview>> PreviewEditAsync(IReadOnlyList<ProjectFileEdit> edits, CancellationToken ct) =>
+        Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("pe-1", "edit", [new FileDiff(edits[0].Paths[0], "PROJECT-DIFF", 1, 0)])) : Result<RefactoringPreview>.Fail(Fail));
 
     public Task<Result<AppliedRefactoring>> ApplyEditAsync(string previewId, CancellationToken ct) =>
         Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(previewId, ["a.csproj"])) : Result<AppliedRefactoring>.Fail(Fail));

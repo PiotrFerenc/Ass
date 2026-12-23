@@ -26,10 +26,10 @@ internal sealed record OperationContext(IWorkspaceLease Lease, IWorkspaceRoot Ro
 internal static class Batch
 {
     /// <summary>A single refusal keeps its own code; of several entries the error names every refused one, and none is applied.</summary>
-    public static Error Refused(IReadOnlyList<(int Index, Error Error)> refusals, int count) => count == 1
+    public static Error Refused(IReadOnlyList<(int Index, Error Error)> refusals, int count, string one = "entry", string many = "entries") => count == 1
         ? refusals[0].Error
-        : Error.Of("refactoring.batch_refused", $"No preview was made; {refusals.Count} of {count} entries are refused:"
-            + string.Concat(refusals.Take(20).Select(r => $"\n  entry {r.Index + 1}: [{r.Error.Code}] {r.Error.Message}"))
+        : Error.Of("refactoring.batch_refused", $"No preview was made; {refusals.Count} of {count} {many} are refused:"
+            + string.Concat(refusals.Take(20).Select(r => $"\n  {one} {r.Index + 1}: [{r.Error.Code}] {r.Error.Message}"))
             + (refusals.Count > 20 ? $"\n  ... and {refusals.Count - 20} more" : ""));
 
     /// <summary>One project when all files belong to it (which also works without a solution file), otherwise the whole solution.</summary>

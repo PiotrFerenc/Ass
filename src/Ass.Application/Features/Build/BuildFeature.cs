@@ -19,16 +19,17 @@ public sealed record BuildProjectQuery(string? Project = null, string? Configura
     public Error? Validate() => Guard.First(BuildCommands.ValidateProject(Project), BuildCommands.ValidateConfiguration(Configuration));
 }
 
-/// <summary>Read-only: runs the allow-listed <c>dotnet test</c>. Filter = a VSTest filter expression without shell metacharacters.</summary>
-public sealed record RunTestsQuery(string? Project = null, string? Filter = null)
+/// <summary>Read-only: runs the allow-listed <c>dotnet test</c>. Filters = VSTest filter expressions without shell metacharacters; a test runs when it matches any of them.</summary>
+public sealed record RunTestsQuery(string? Project = null, IReadOnlyList<string>? Filters = null)
     : IRequest<Result<TestReport>>, IValidatableRequest
 {
-    public Error? Validate() => Guard.First(BuildCommands.ValidateProject(Project), BuildCommands.ValidateFilter(Filter));
+    public Error? Validate() => Guard.First(BuildCommands.ValidateProject(Project), BuildCommands.ValidateFilters(Filters));
 }
 
 /// <summary>Command line construction and argument validation. Only arguments accepted by the command policy's dotnet argument check are produced.</summary>
 public static class BuildCommands
 {
+    public const int MaxFilters = 20;
     private static readonly Regex ProjectChars = new(@"^[A-Za-z0-9_.\-/+@]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex ConfigChars = new(@"^[A-Za-z0-9_]{1,40}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex FilterChars = new(@"^[A-Za-z0-9_.~=!,:+\- ]{1,200}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -50,8 +51,17 @@ public static class BuildCommands
     {
         if (string.IsNullOrWhiteSpace(filter)) return null;
         if (!FilterChars.IsMatch(filter) || filter.Trim().StartsWith('-'))
-            return Error.Of(Guard.InvalidCode, "'filter' may only contain letters, digits and . _ ~ = ! , : + - and spaces (max 200 characters); '&', '|', quotes, parentheses and shell metacharacters are not allowed. Example: FullyQualifiedName~MyClass");
+            return Error.Of(Guard.InvalidCode, "A filter may only contain letters, digits and . _ ~ = ! , : + - and spaces (max 200 characters); '&', '|', quotes, parentheses and shell metacharacters are not allowed (pass alternatives as separate filters). Example: FullyQualifiedName~MyClass");
         return null;
+    }
+
+    public static Error? ValidateFilters(IReadOnlyList<string>? filters)
+    {
+        if (filters is null) return null;
+        if (filters.Count > MaxFilters) return Error.Of(Guard.InvalidCode, $"'filters' has {filters.Count} entries, at most {MaxFilters} are allowed.");
+        // A blank entry must not be dropped: without it another set of tests would run than the one asked for.
+        return filters.Any(string.IsNullOrWhiteSpace) ? Error.Of(Guard.InvalidCode, "'filters' must not contain an empty entry.")
+            : filters.Select(ValidateFilter).FirstOrDefault(e => e is not null);
     }
 
     public static string Build(string? project, string? configuration)
@@ -61,10 +71,11 @@ public static class BuildCommands
         return cmd + " --nologo -v:q -clp:NoSummary";
     }
 
-    public static string Test(string? project, string? filter)
+    /// <summary>The filters are joined with '|' (OR). The '|' stands inside the quoted argument, and no filter can contain a quote or a '|' of its own.</summary>
+    public static string Test(string? project, IReadOnlyList<string>? filters)
     {
         var cmd = "dotnet test" + Target(project) + " --nologo";
-        if (!string.IsNullOrWhiteSpace(filter)) cmd += " --filter \"" + filter.Trim() + "\"";
+        if (filters is { Count: > 0 }) cmd += " --filter \"" + string.Join('|', filters.Select(f => f.Trim())) + "\"";
         return cmd;
     }
 
@@ -107,7 +118,7 @@ internal sealed class RunTestsHandler(CommandExecutor commands)
 {
     public async ValueTask<Result<TestReport>> Handle(RunTestsQuery r, CancellationToken ct)
     {
-        var run = await commands.RunAsync(new CommandSpec(BuildCommands.Test(r.Project, r.Filter)) { Paths = [r.Project] }, ct);
+        var run = await commands.RunAsync(new CommandSpec(BuildCommands.Test(r.Project, r.Filters)) { Paths = [r.Project] }, ct);
         return run.IsFailure ? Result<TestReport>.Fail(run.Error!) : TestReports.From(run.Value);
     }
 }

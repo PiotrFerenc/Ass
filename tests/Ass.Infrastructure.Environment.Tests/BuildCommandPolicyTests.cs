@@ -21,7 +21,7 @@ public class BuildCommandPolicyTests
     [InlineData(null, "Name!=Foo,Bar")]
     [InlineData(null, "Category=Unit")]
     public void Generated_test_commands_are_allowed(string? project, string? filter) =>
-        Assert.Equal(CommandDecision.Allow, Policy.Evaluate(BuildCommands.Test(project, filter)).Decision);
+        Assert.Equal(CommandDecision.Allow, Policy.Evaluate(BuildCommands.Test(project, filter is null ? null : [filter, "Name=Other"])).Decision);
 }
 
 public class NuGetCommandPolicyTests

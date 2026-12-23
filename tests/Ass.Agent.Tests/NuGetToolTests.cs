@@ -101,7 +101,7 @@ public class NuGetToolTests
                 s.AddSingleton<IShellRunner>(shell);
             });
             h.Policy.Decide = _ => CommandDecision.RequireApproval;   // approval already happened at the tool level
-            var text = await h.Call("nuget_add", ("project", "A.csproj"), ("package_id", "Foo"), ("version", "2.0.0"));
+            var text = await h.Call("nuget_add", ("packages", new[] { new PackageItem("A.csproj", "Foo", "2.0.0") }));
             Assert.Contains("Command: dotnet add A.csproj package Foo --version 2.0.0", text);
             Assert.Contains("Package added.", text);
             Assert.Contains("+    <PackageReference Include=\"Foo\" Version=\"2.0.0\" />", text);
@@ -109,10 +109,10 @@ public class NuGetToolTests
             Assert.Equal(1, h.Checkpoints.Created);
 
             h.Policy.Decide = _ => CommandDecision.Deny;
-            Assert.StartsWith("ERROR [command.denied]", await h.Call("nuget_add", ("project", "A.csproj"), ("package_id", "Foo")));
+            Assert.StartsWith("ERROR [command.denied]", await h.Call("nuget_add", ("packages", new[] { new PackageItem("A.csproj", "Foo") })));
             h.Policy.Decide = _ => CommandDecision.Allow;
-            Assert.StartsWith("ERROR [path.not_found]", await h.Call("nuget_add", ("project", "Missing.csproj"), ("package_id", "Foo")));
-            Assert.StartsWith("ERROR [validation.invalid]", await h.Call("nuget_add", ("project", "../Evil.csproj"), ("package_id", "Foo")));
+            Assert.StartsWith("ERROR [path.not_found]", await h.Call("nuget_add", ("packages", new[] { new PackageItem("Missing.csproj", "Foo") })));
+            Assert.StartsWith("ERROR [validation.invalid]", await h.Call("nuget_add", ("packages", new[] { new PackageItem("../Evil.csproj", "Foo") })));
             Assert.Single(shell.Ran);
         }
         finally { dir.Dispose(); }

@@ -57,10 +57,12 @@ public class NuGetToolOutputTests
     public void Add_report_distinguishes_timeout_failure_no_change_and_success()
     {
         const string cmd = "dotnet add a.csproj package X";
-        Assert.Equal($"Command: {cmd}\nFAILED: the command timed out and was killed.", NuGetToolOutput.Add(new NuGetAddReport(false, -1, true, cmd, [], null)).ReplaceLineEndings("\n"));
-        Assert.Equal($"Command: {cmd}\nFAILED (exit code 1).\n\nEnd of the output:\nerror: NU1101", NuGetToolOutput.Add(new NuGetAddReport(false, 1, false, cmd, [], "error: NU1101")).ReplaceLineEndings("\n"));
-        Assert.Equal($"Command: {cmd}\nPackage added.\nNo project file changed (the package may already be referenced at this version).", NuGetToolOutput.Add(new NuGetAddReport(true, 0, false, cmd, [], null)).ReplaceLineEndings("\n"));
-        Assert.Equal($"Command: {cmd}\nPackage added.\n\n--- a.csproj\n+++ a.csproj\n+ <PackageReference Include=\"X\" />", NuGetToolOutput.Add(new NuGetAddReport(true, 0, false, cmd, [new FileChange("a.csproj", "--- a.csproj\n+++ a.csproj\n+ <PackageReference Include=\"X\" />")], null)).ReplaceLineEndings("\n"));
+        Assert.Equal($"Command: {cmd}\nFAILED: the command timed out and was killed.", NuGetToolOutput.Add(new NuGetAddReport([new(cmd, false, -1, true, null)], [], [])).ReplaceLineEndings("\n"));
+        Assert.Equal($"Command: {cmd}\nFAILED (exit code 1).\n\nEnd of the output:\nerror: NU1101", NuGetToolOutput.Add(new NuGetAddReport([new(cmd, false, 1, false, "error: NU1101")], [], [])).ReplaceLineEndings("\n"));
+        Assert.Equal($"Command: {cmd}\nPackage added.\nNo project file changed (the package may already be referenced at this version).", NuGetToolOutput.Add(new NuGetAddReport([new(cmd, true, 0, false, null)], [], [])).ReplaceLineEndings("\n"));
+        Assert.Equal($"Command: {cmd}\nPackage added.\n\n--- a.csproj\n+++ a.csproj\n+ <PackageReference Include=\"X\" />", NuGetToolOutput.Add(new NuGetAddReport([new(cmd, true, 0, false, null)], [], [new FileChange("a.csproj", "--- a.csproj\n+++ a.csproj\n+ <PackageReference Include=\"X\" />")])).ReplaceLineEndings("\n"));
+        Assert.Equal("1 of 3 packages added.\nCommand: one\nPackage added.\nCommand: two\nFAILED (exit code 1).\nNot run because of the failure:\n  three\n\nEnd of the output:\nwhy\n\nDIFF",
+            NuGetToolOutput.Add(new NuGetAddReport([new("one", true, 0, false, null), new("two", false, 1, false, "why")], ["three"], [new FileChange("a.csproj", "DIFF")])).ReplaceLineEndings("\n"));
     }
 }
 

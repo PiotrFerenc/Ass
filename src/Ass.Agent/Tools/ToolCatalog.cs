@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json.Serialization;
 using Ass.Application.Abstractions;
 using Ass.Application.Features.Build;
 using Ass.Application.Features.Code;
@@ -26,7 +27,7 @@ public static partial class ToolNames
         PreviewOrganizeUsings = "preview_organize_usings", PreviewApplyCodeFix = "preview_apply_code_fix", ApplyRefactoring = "apply_refactoring";
     public const string PreviewExtractInterface = "preview_extract_interface", PreviewMoveTypesToFiles = "preview_move_types_to_files",
         PreviewRenameFileToType = "preview_rename_file_to_type", PreviewGenerateTestSkeleton = "preview_generate_test_skeleton",
-        PreviewMoveFile = "preview_move_file";
+        PreviewMoveFiles = "preview_move_files";
     public const string PreviewEditMembers = "preview_edit_members", ApplySyntaxEdit = "apply_syntax_edit";
     public const string BuildProject = "build_project", RunTests = "run_tests";
 
@@ -38,7 +39,7 @@ public static partial class ToolNames
         ReadFile, WriteFile, EditFile, EditFiles, Glob, Grep, RunShell, GitStatus, GitDiff, GitCommit, GitCreateBranch,
         FindSymbols, GoToDefinition, FindReferences, GetOutline, GetTypeHierarchy, GetDiagnostics,
         PreviewRename, PreviewExtractMethod, PreviewChangeSignature, PreviewOrganizeUsings, PreviewApplyCodeFix, ApplyRefactoring,
-        PreviewExtractInterface, PreviewMoveTypesToFiles, PreviewRenameFileToType, PreviewMoveFile, PreviewGenerateTestSkeleton,
+        PreviewExtractInterface, PreviewMoveTypesToFiles, PreviewRenameFileToType, PreviewMoveFiles, PreviewGenerateTestSkeleton,
         PreviewEditMembers, ApplySyntaxEdit,
         BuildProject, RunTests,
     ];
@@ -90,7 +91,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [ToolNames.PreviewExtractInterface] = "top-level, non-static, non-partial types only; events and operators are not extracted; fails if the target file or a type of that name exists or the result would not compile.",
         [ToolNames.PreviewMoveTypesToFiles] = "fails if no type would stay in the file, a type is partial, or a target file already exists; the result must compile.",
         [ToolNames.PreviewRenameFileToType] = "fails if the file declares zero or several top-level types (use preview_move_types_to_files first) or the target name already exists; files are never overwritten.",
-        [ToolNames.PreviewMoveFile] = "inside one project only; one namespace per file; no partial types with parts in other files; the target must not exist; the result must compile and no name may change its meaning. Names in strings, XAML or Razor are not updated. move_path moves a file without touching any code.",
+        [ToolNames.PreviewMoveFiles] = "each file inside its own project only; one namespace per file; no partial types with parts in other files, even if all parts move; a target must not exist; the result must compile and no name may change its meaning. Names in strings, XAML or Razor are not updated. move_path moves a file without touching any code.",
         [ToolNames.PreviewGenerateTestSkeleton] = "public top-level classes/structs only; needs an xunit test project that references the source project (project name contains 'Test' or uses xunit); fails when the test file already exists; existing files are never modified.",
         [ToolNames.PreviewImplementInterface] = "not for partial types, records or static abstract members; the result must compile.",
         [ToolNames.PreviewGenerateConstructor] = "not for partial types, records or types with a primary constructor; the result must compile (e.g. an existing constructor with the same signature is rejected).",
@@ -137,13 +138,13 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
             Fn(ToolNames.PreviewExtractInterface, "Previews extracting an interface from a class or struct (path+line+column or qualified_name) into a NEW file '<interface_name>.cs' next to it, from its public instance methods, properties and indexers (or only 'members'), and adds it to the type's base list. Usings are copied: run preview_organize_usings afterwards. Read-only; apply with apply_refactoring.", PreviewExtractInterface),
             Fn(ToolNames.PreviewMoveTypesToFiles, "Previews moving top-level types out of a C# file that declares several, each into '<type name>.cs' in the same folder (usings and namespace form are kept). Read-only; apply with apply_refactoring.", PreviewMoveTypesToFiles),
             Fn(ToolNames.PreviewRenameFileToType, "Previews renaming a C# file so its name matches the single top-level type it declares. Read-only; apply with apply_refactoring.", PreviewRenameFileToType),
-            Fn(ToolNames.PreviewMoveFile, "Previews moving a C# file to another folder of its project: its namespace follows the folders, and usings and qualified names are updated across the solution. Read-only; apply with apply_refactoring.", PreviewMoveFile),
+            Fn(ToolNames.PreviewMoveFiles, "Previews moving C# files, or whole folders of them, to another folder of their project: namespaces follow the folders, and usings and qualified names are updated across the solution. Read-only; apply with apply_refactoring.", PreviewMoveFiles),
             Fn(ToolNames.PreviewGenerateTestSkeleton, "Previews a NEW xunit test class '<Type>Tests' in the test project that references the source project, with one failing placeholder [Fact] per public method (or only for the given method). Target: path+line+column or qualified_name. Read-only; apply with apply_refactoring.", PreviewGenerateTestSkeleton),
             Fn(ToolNames.ApplyRefactoring, "Applies a previewed refactoring (any preview_* tool whose result says to apply it with apply_refactoring), by preview_id. Requires user approval; fails with refactoring.stale if files changed since the preview.", ApplyRefactoring),
             Fn(ToolNames.PreviewEditMembers, "Previews replacing, inserting and removing members of C# types, several at once and across files, preserving the formatting of the rest. Each edit has op, path and: replace: member, source; insert: type, source (added at the end of the type); remove: member. member is 'Name' or 'Type.Name', for an overload 'Name(int, string)'. Edits apply in order. Read-only; apply with apply_syntax_edit.", PreviewEditMembers),
             Fn(ToolNames.ApplySyntaxEdit, "Applies a syntax edit previewed by preview_edit_members, by preview_id. Requires user approval.", ApplySyntaxEdit),
             Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution and returns 'Build succeeded' or the error/warning counts plus the MSBuild diagnostics (code, file(line,col), message), errors first, capped at 50.", BuildProject),
-            Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project, optionally with a VSTest filter. Returns passed/failed/skipped counts and the failed tests (name, short message, file:line), capped at 30; the build diagnostics instead if the build fails.", RunTests),
+            Fn(ToolNames.RunTests, "Runs 'dotnet test' (read-only, no approval) on the whole workspace or on one test project, optionally only tests matching filters. Returns passed/failed/skipped counts and the failed tests (name, short message, file:line), capped at 30; the build diagnostics instead if the build fails.", RunTests),
         };
         tools.AddRange(NavigationTools());
         tools.AddRange(TestingTools());
@@ -296,9 +297,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     private Task<string> PreviewRenameFileToType([Description(CsPath)] string path, CancellationToken ct = default) =>
         Preview(new PreviewRenameFileToTypeQuery(path), ct, ToolNames.PreviewRenameFileToType);
 
-    private Task<string> PreviewMoveFile([Description(CsPath)] string path, [Description("Complete new file path.")] string destination,
-        [Description("Namespace to use instead of the one the folders give.")] string? new_namespace = null, CancellationToken ct = default) =>
-        Preview(new PreviewMoveFileQuery(path, destination, Blank(new_namespace)), ct, ToolNames.PreviewMoveFile);
+    private Task<string> PreviewMoveFiles([Description("At most 100. path: C# file or folder; destination: its complete new path; new_namespace: for a file, instead of the one the folders give.")] FileMoveItem[] moves, CancellationToken ct = default) =>
+        Preview(new PreviewMoveFilesQuery((moves ?? []).Select(m => m is null ? null! : new FileMove(m.Path, m.Destination, Blank(m.NewNamespace))).ToList()), ct, ToolNames.PreviewMoveFiles);
 
     private Task<string> PreviewGenerateTestSkeleton([Description(SymPath)] string? path = null, [Description(SymLine)] int? line = null,
         [Description(SymColumn)] int? column = null, [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
@@ -319,6 +319,12 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         Render(await mediator.Send(new BuildProjectQuery(Blank(project), Blank(configuration)), ct), BuildToolOutput.Build);
 
     private async Task<string> RunTests([Description(TestProj)] string? project = null,
-        [Description("VSTest filter, e.g. 'FullyQualifiedName~MyClass' or 'Name=MyTest'. No '&', '|', quotes or shell metacharacters.")] string? filter = null, CancellationToken ct = default) =>
-        Render(await mediator.Send(new RunTestsQuery(Blank(project), Blank(filter)), ct), BuildToolOutput.Tests);
+        [Description("VSTest filters, e.g. 'FullyQualifiedName~MyClass' or 'Name=MyTest'; a test matching any of them runs. No '&', '|', quotes or shell metacharacters.")] string[]? filters = null, CancellationToken ct = default) =>
+        Render(await mediator.Send(new RunTestsQuery(Blank(project), filters), ct), BuildToolOutput.Tests);
 }
+
+/// <summary>One entry of preview_move_files.</summary>
+internal sealed record FileMoveItem(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("destination")] string Destination,
+    [property: JsonPropertyName("new_namespace")] string? NewNamespace = null);

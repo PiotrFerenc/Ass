@@ -22,7 +22,7 @@ public sealed record GetDependencyGraphQuery(string? Path = null, string? Layers
     public Error? Validate() => Guard.First(Guard.NoNul(Path, nameof(Path)), Guard.NoNul(Layers, nameof(Layers)));
 }
 
-public sealed record PreviewEditProjectFileQuery(string Path, IReadOnlyList<ProjectEditOperation> Operations)
+public sealed record PreviewEditProjectFilesQuery(IReadOnlyList<ProjectFileEdit> Edits)
     : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
     public static readonly IReadOnlySet<string> Ops = new HashSet<string>(StringComparer.Ordinal)
@@ -30,12 +30,23 @@ public sealed record PreviewEditProjectFileQuery(string Path, IReadOnlyList<Proj
         "set_property", "add_package_reference", "remove_package_reference", "add_project_reference", "remove_project_reference", "add_item", "remove_item",
     };
 
+    private const int MaxFiles = 100;
+
     public Error? Validate()
     {
-        if (Guard.Path(Path, nameof(Path)) is { } e) return e;
-        if (Operations is null || Operations.Count == 0) return Error.Of(Guard.InvalidCode, "'operations' must contain at least one operation.");
-        if (Operations.Count > 50) return Error.Of(Guard.InvalidCode, "At most 50 operations per call.");
-        foreach (var o in Operations)
+        if (Guard.List(Edits, "edits", MaxFiles) is { } invalid) return invalid;
+        for (var i = 0; i < Edits.Count; i++)
+            if (Validate(Edits[i]) is { } error) return Edits.Count == 1 ? error : Error.Of(error.Code, $"Edit {i + 1}: {error.Message}");
+        return Edits.Sum(e => e.Paths.Count) > MaxFiles ? Error.Of(Guard.InvalidCode, $"At most {MaxFiles} files per call.") : null;
+    }
+
+    private static Error? Validate(ProjectFileEdit? edit)
+    {
+        if (edit is null) return Error.Of(Guard.InvalidCode, "The entry is empty.");
+        if ((Guard.List(edit.Paths, "paths", MaxFiles) ?? Guard.First([.. edit.Paths.Select(p => Guard.Path(p, "paths"))])) is { } e) return e;
+        if (edit.Operations is null || edit.Operations.Count == 0) return Error.Of(Guard.InvalidCode, "'operations' must contain at least one operation.");
+        if (edit.Operations.Count > 50) return Error.Of(Guard.InvalidCode, "At most 50 operations per entry.");
+        foreach (var o in edit.Operations)
         {
             if (o is null || string.IsNullOrWhiteSpace(o.Op) || !Ops.Contains(o.Op))
                 return Error.Of(Guard.InvalidCode, $"Unknown operation '{o?.Op}'. Allowed: {string.Join(", ", Ops.Order())}.");
@@ -67,10 +78,10 @@ internal sealed class GetDependencyGraphHandler(IProjectService svc) : IRequestH
         await svc.GetDependencyGraphAsync(r.Path, r.LayerList, r.IncludeNamespaces, ct);
 }
 
-internal sealed class PreviewEditProjectFileHandler(IProjectService svc) : IRequestHandler<PreviewEditProjectFileQuery, Result<RefactoringPreview>>
+internal sealed class PreviewEditProjectFilesHandler(IProjectService svc) : IRequestHandler<PreviewEditProjectFilesQuery, Result<RefactoringPreview>>
 {
-    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewEditProjectFileQuery r, CancellationToken ct) =>
-        await svc.PreviewEditAsync(r.Path, r.Operations, ct);
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewEditProjectFilesQuery r, CancellationToken ct) =>
+        await svc.PreviewEditAsync(r.Edits, ct);
 }
 
 internal sealed class ApplyProjectEditHandler(IProjectService svc) : IRequestHandler<ApplyProjectEditCommand, Result<AppliedRefactoring>>

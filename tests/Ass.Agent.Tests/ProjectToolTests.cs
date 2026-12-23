@@ -14,7 +14,7 @@ public class ProjectToolTests
         Assert.Equal(["apply_project_edit"], ToolNames.ProjectApproval);
         Assert.Contains(ToolNames.ApplyProjectEdit, ToolNames.AlwaysApproval);
         Assert.IsType<ApprovalRequiredAIFunction>(host.Tools.Single(t => t.Name == ToolNames.ApplyProjectEdit));
-        foreach (var name in new[] { ToolNames.GetProjectInfo, ToolNames.GetDependencyGraph, ToolNames.PreviewEditProjectFile })
+        foreach (var name in new[] { ToolNames.GetProjectInfo, ToolNames.GetDependencyGraph, ToolNames.PreviewEditProjectFiles })
             Assert.IsNotType<ApprovalRequiredAIFunction>(host.Tools.Single(t => t.Name == name));
     }
 
@@ -35,8 +35,8 @@ public class ProjectToolTests
     public async Task Preview_stores_diff_for_approval_and_apply_returns_changed_files()
     {
         using var host = new ToolHost();
-        var args = new ProjectEditOperation[] { new("set_property", "Nullable", "enable") };
-        var text = await host.Call("preview_edit_project_file", ("path", "a.csproj"), ("operations", args));
+        var args = System.Text.Json.JsonDocument.Parse("""[{"paths":["a.csproj"],"operations":[{"op":"set_property","name":"Nullable","value":"enable"}]}]""").RootElement;
+        var text = await host.Call("preview_edit_project_files", ("edits", args));
         Assert.Contains("Preview id: pe-1", text);
         Assert.Contains("apply_project_edit", text);
         var cache = (PreviewCache)host.Services.GetService(typeof(PreviewCache))!;

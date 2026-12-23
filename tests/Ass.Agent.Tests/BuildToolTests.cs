@@ -33,7 +33,7 @@ public class BuildToolTests
         Assert.Equal("build_project", ToolNames.BuildProject);
         Assert.Equal("run_tests", ToolNames.RunTests);
         var schema = ((AIFunction)host.Tools.Single(t => t.Name == "run_tests")).JsonSchema.ToString();
-        Assert.Contains("filter", schema);
+        Assert.Contains("filters", schema);
         Assert.Contains("project", schema);
         Assert.Contains("configuration", ((AIFunction)host.Tools.Single(t => t.Name == "build_project")).JsonSchema.ToString());
     }
@@ -67,13 +67,13 @@ public class BuildToolTests
         using (var host = Host(fail))
         {
             host.Policy.Decide = _ => CommandDecision.Allow;
-            var text = await host.Call("run_tests", ("filter", "FullyQualifiedName~T"));
+            var text = await host.Call("run_tests", ("filters", new[] { "FullyQualifiedName~T", "Name=B" }));
             Assert.Contains("Tests FAILED", text);
             Assert.Contains("failed 1, passed 2", text);
             Assert.Contains("FAILED T.A", text);
             Assert.Contains("expected 1 got 2", text);
             Assert.Contains("tests/A.cs:8", text.Replace("/ws/", ""));
-            Assert.Contains("--filter \"FullyQualifiedName~T\"", fail.Ran.Single());
+            Assert.Contains("--filter \"FullyQualifiedName~T|Name=B\"", fail.Ran.Single());
         }
     }
 
@@ -84,7 +84,7 @@ public class BuildToolTests
         using var host = Host(shell);
         host.Policy.Decide = _ => CommandDecision.Allow;
         Assert.Contains("tests did not run", await host.Call("run_tests"));
-        var bad = await host.Call("run_tests", ("filter", "A|B"));
+        var bad = await host.Call("run_tests", ("filters", new[] { "A|B" }));
         Assert.StartsWith("ERROR [validation.invalid]", bad);
         Assert.Single(shell.Ran);
     }

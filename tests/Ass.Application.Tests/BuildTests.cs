@@ -311,8 +311,8 @@ public class BuildHandlerTests
     public async Task Tests_pass_filter_as_single_quoted_argument()
     {
         var (m, shell) = Create(0, "Passed!  - Failed:     0, Passed:     3, Skipped:     0, Total:     3, Duration: 1 ms - T.dll (net10.0)");
-        var r = await m.Send(new RunTestsQuery("tests/T/T.csproj", "FullyQualifiedName~Shop.Orders"));
-        Assert.Equal("dotnet test tests/T/T.csproj --nologo --filter \"FullyQualifiedName~Shop.Orders\"", shell.Requests.Single().Command);
+        var r = await m.Send(new RunTestsQuery("tests/T/T.csproj", ["FullyQualifiedName~Shop.Orders", "Name=B"]));
+        Assert.Equal("dotnet test tests/T/T.csproj --nologo --filter \"FullyQualifiedName~Shop.Orders|Name=B\"", shell.Requests.Single().Command);
         Assert.True(r.Value.Succeeded);
         Assert.Equal(3, r.Value.Tests.Passed);
     }
@@ -331,8 +331,18 @@ public class BuildHandlerTests
     public async Task Tests_reject_filters_with_metacharacters(string filter)
     {
         var (m, shell) = Create(0, "");
-        Assert.True((await m.Send(new RunTestsQuery(null, filter))).IsFailure);
+        Assert.True((await m.Send(new RunTestsQuery(null, [filter]))).IsFailure);
+        Assert.True((await m.Send(new RunTestsQuery(null, ["Name=Ok", filter]))).IsFailure);
         Assert.Empty(shell.Requests);
+    }
+
+    [Fact]
+    public void Tests_reject_a_blank_filter_and_too_many()
+    {
+        Assert.Null(new RunTestsQuery(null, []).Validate());
+        Assert.NotNull(new RunTestsQuery(null, ["Name=A", " "]).Validate());
+        Assert.Null(new RunTestsQuery(null, Enumerable.Repeat("Name=A", 20).ToList()).Validate());
+        Assert.NotNull(new RunTestsQuery(null, Enumerable.Repeat("Name=A", 21).ToList()).Validate());
     }
 
     [Fact]

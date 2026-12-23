@@ -335,8 +335,12 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
   entry. All entries are checked first; if one is refused, or two of them depend on each other (one path contains the other), nothing is changed.
   If the file system fails half-way the batch stops there, the error says how many entries were done, and `/undo` restores the turn.
 - `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
-- `preview_move_file` moves a C# file inside its project and updates its namespace, usings and qualified names in the whole solution. It
-  refuses when the result would not compile or when a name would silently refer to something else.
+- `preview_move_files` moves C# files or whole folders inside their project and updates namespaces, usings and qualified names in the whole
+  solution. It refuses when the result would not compile or when a name would silently refer to something else. Other files in a moved
+  folder stay where they are and are named in the preview.
+- `nuget_add` takes up to 50 packages for one or more projects with one approval, which shows the commands. They run one after another; the
+  first failure stops the call, and the result names what was added and what did not run. `preview_edit_project_files` edits several project
+  and props files in one preview, and `run_tests` takes several filters for one run.
 - `preview_edit_members` replaces, inserts and removes several members in one preview, `preview_organize_usings` takes several files,
   `preview_move_types_to_files` several types, and `preview_apply_code_fix` without a line fixes every occurrence of a diagnostic in a file or
   project (only with fixes that support it, from analyzers of the project). Each is one approval that shows all diffs.
