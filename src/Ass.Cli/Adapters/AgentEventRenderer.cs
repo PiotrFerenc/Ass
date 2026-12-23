@@ -34,18 +34,33 @@ public sealed class AgentEventRenderer(
     private int _spinFrame;
     private readonly List<(string CallId, ToolCallStatus Status)> _running = [];   // started, not completed (animated mode only)
     private SubAgentActivity? _activity;   // newest step of a sub-agent behind one of the running calls
+    private DateTimeOffset? _thinkingSince;   // set while the animated line is "Thinking…": nothing runs, the model has not answered yet
 
     /// <summary>Last error seen in the stream (null when the turn ended cleanly).</summary>
     public string? LastError { get; private set; }
 
+    /// <summary>Starts a turn and shows "Thinking…" until the first visible event.</summary>
     public void BeginTurn()
     {
+        using var _ = gate.Enter();
+        ClearSpinner();
         _stream = new StreamingRenderer(console, theme);
         _calls.Clear();
         _running.Clear();
         _activity = null;
         _group = null;
         LastError = null;
+        _thinkingSince = null;
+        ShowSpinner();
+    }
+
+    /// <summary>The turn is over, however it ended: no animated line is left behind.</summary>
+    public void EndTurn()
+    {
+        using var _ = gate.Enter();
+        ClearSpinner();
+        _thinkingSince = null;
+        LeaveUnfinished();
     }
 
     /// <summary>True while the cursor is still on the spinner line, i.e. nobody else wrote since its last frame (+1 = this Enter).</summary>
@@ -62,15 +77,23 @@ public sealed class AgentEventRenderer(
         return owned;
     }
 
-    /// <summary>Draws the one animated line that stands for every call still running.</summary>
+    /// <summary>Draws the one animated line: every call still running or, when there is none, that the model is thinking.</summary>
     private void ShowSpinner()
     {
-        if (!_animate || _running.Count == 0) return;
+        if (!_animate) return;
+        if (_running.Count > 0) _thinkingSince = null;
+        else if (_thinkingSince is null) { _thinkingSince = _time.GetUtcNow(); _spinFrame = 0; }
         _stream.Complete();   // never draw over a line of text that is still open
-        _stream.RenderToolRunning(RunningStatus(), _spinFrame);
+        DrawSpinner();
         _spinVersion = gate.Version;
         _spinCurrent = true;
         _spinner ??= new Timer(_ => Tick(), null, 100, 100);
+    }
+
+    private void DrawSpinner()
+    {
+        if (_thinkingSince is { } since) _stream.RenderThinking(_spinFrame, _time.GetUtcNow() - since);
+        else _stream.RenderToolRunning(RunningStatus(), _spinFrame);
     }
 
     /// <summary>
@@ -102,7 +125,7 @@ public sealed class AgentEventRenderer(
         if (entered is null || !_spinCurrent) return;
         if (!OwnsSpinnerLine) { _spinCurrent = false; return; } // someone else wrote: leave the line alone
         _spinFrame++;
-        _stream.RenderToolRunning(RunningStatus(), _spinFrame);
+        DrawSpinner();
         _spinVersion = gate.Version;
     }
 
@@ -118,7 +141,7 @@ public sealed class AgentEventRenderer(
             return;
         }
         var cleanSlot = ClearSpinner();
-        if (_running.Count > 0 && !cleanSlot) _group = null; // something else was written since: rows can no longer be rewound reliably
+        if ((_running.Count > 0 || _thinkingSince is not null) && !cleanSlot) _group = null; // something else was written since: rows can no longer be rewound reliably
         if (ev is TurnError or TurnCompleted) { _stream.Complete(); LeaveUnfinished(); }
         if (ev is not (ToolCallStarted or ToolCallCompleted or SubAgentActivity)) _group = null;
         switch (ev)
@@ -208,8 +231,11 @@ public sealed class AgentEventRenderer(
                     Dim($"{done.InputTokens ?? 0} in{(done.CachedInputTokens is > 0 ? $" ({done.CachedInputTokens} cached)" : "")} · {done.OutputTokens ?? 0} out tokens", rightAlign: true);
                 break;
         }
-        // Text leaves the cursor in the middle of a line, and an approval prompt is about to write: no spinner under those.
-        if (ev is not (TextDelta or ApprovalRequested)) ShowSpinner();
+        // No spinner after text (the cursor is in the middle of a line), before an approval prompt or after the end. An approved call
+        // is running even when its start has not been reported: that is not thinking.
+        if (ev is TextDelta or ApprovalRequested or TurnError or TurnCompleted
+            || (_running.Count == 0 && ev is ApprovalResolved { Decision: not AgentDecision.Reject })) _thinkingSince = null;
+        else ShowSpinner();
     }
 
     private void RenderCompleted(ToolCallStatus status, bool cleanSlot)

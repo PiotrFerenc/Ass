@@ -155,16 +155,20 @@ public sealed class ChatLoop(
     private async Task RunTurnAsync(string prompt, CancellationToken ct)
     {
         using var scope = cancellation.BeginTurn(ct);
-        events.BeginTurn();
         journal?.RecordUser(prompt);
         using (gate.Enter()) console.WriteLine();   // gap between the user's input and the response
+        events.BeginTurn();                          // also starts the "Thinking…" animation
         try
         {
-            await foreach (var ev in turns.RunTurnAsync(prompt, scope.Token).ConfigureAwait(false))
+            try
             {
-                journal?.Record(ev);
-                events.Render(ev);
+                await foreach (var ev in turns.RunTurnAsync(prompt, scope.Token).ConfigureAwait(false))
+                {
+                    journal?.Record(ev);
+                    events.Render(ev);
+                }
             }
+            finally { events.EndTurn(); }   // before anything below writes over the animated line
         }
         catch (OperationCanceledException)
         {

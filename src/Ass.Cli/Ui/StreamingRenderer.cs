@@ -538,13 +538,29 @@ public sealed partial class StreamingRenderer
     /// <summary>Redraws a running tool as a single in-place line (no newline) with a spinner frame; <c>frame</c> null = static bullet.</summary>
     public void RenderToolRunning(ToolCallStatus s, int? frame)
     {
-        var frames = _theme.Unicode ? "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" : "|/-\\";
-        var glyph = frame is { } f ? frames[f % frames.Length].ToString() : _theme.Bullet;
+        var glyph = frame is { } f ? SpinnerGlyph(f) : _theme.Bullet;
         var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
-        var body = Truncate($" {s.ToolName}{args} {_theme.Ellipsis}", Math.Max(10, _console.Profile.Width - 3));
-        _console.Profile.Out.Writer.Write("\r\u001b[2K");
+        RenderInPlace(glyph, $" {s.ToolName}{args} {_theme.Ellipsis}");
+    }
+
+    /// <summary>Redraws the in-place "waiting for the model" line: spinner frame, label and, from one second on, the elapsed time.</summary>
+    public void RenderThinking(int frame, TimeSpan elapsed)
+    {
+        var time = elapsed.TotalSeconds >= 1 ? $" {FormatDuration(TimeSpan.FromSeconds(Math.Floor(elapsed.TotalSeconds)))}" : "";
+        RenderInPlace(SpinnerGlyph(frame), $" Thinking{_theme.Ellipsis}{time}");
+    }
+
+    private string SpinnerGlyph(int frame)
+    {
+        var frames = _theme.Unicode ? "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" : "|/-\\";
+        return frames[frame % frames.Length].ToString();
+    }
+
+    private void RenderInPlace(string glyph, string body)
+    {
+        ClearLine();
         _console.Write(new Text(glyph, _theme.Accent));
-        _console.Write(new Text(body, _theme.Dim));
+        _console.Write(new Text(Truncate(body, Math.Max(10, _console.Profile.Width - 3)), _theme.Dim));
     }
 
     /// <summary>Removes the in-place tool line so the final status can take its place.</summary>
