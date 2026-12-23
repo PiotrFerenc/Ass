@@ -1,3 +1,4 @@
+using Ass.Application.Common;
 using Ass.Domain.Common;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,26 +10,30 @@ internal static class OrganizeUsings
 {
     /// <summary>
     /// Every file is organized against the loaded solution (its using directives do not depend on those of another file), so the project is
-    /// compiled once and not once per file. A result that would not compile is refused.
+    /// compiled once and not once per file, and the files are analysed side by side. A result that would not compile is refused.
     /// </summary>
     public static async Task<Result<Solution>> RunAsync(OperationContext ctx, IReadOnlyList<string> paths, CancellationToken ct)
     {
         var before = ctx.Lease.Solution;
         var after = before;
         var refusals = new List<(int, Error)>();
-        var done = new HashSet<DocumentId>();
+        var documents = new List<(int Entry, Document Document)>();
         for (var i = 0; i < paths.Count; i++)
         {
             var doc = ctx.GetDocument(paths[i]);
-            if (doc.IsFailure) { refusals.Add((i, doc.Error!)); continue; }
-            if (!done.Add(doc.Value.Id)) continue;
-            var organized = await RunAsync(doc.Value, ct);
-            if (organized.IsFailure) { refusals.Add((i, organized.Error!)); continue; }
-            after = after.WithDocumentSyntaxRoot(doc.Value.Id, (await organized.Value.GetDocument(doc.Value.Id)!.GetSyntaxRootAsync(ct))!);
+            if (doc.IsFailure) refusals.Add((i, doc.Error!));
+            else if (documents.TrueForAll(d => d.Document.Id != doc.Value.Id)) documents.Add((i, doc.Value));
         }
-        if (refusals.Count > 0) return Result<Solution>.Fail(Batch.Refused(refusals, paths.Count));
-        if (done.Count == 1) return after;
-        foreach (var project in done.Select(d => d.ProjectId).Distinct())
+        var roots = await Bounded.ComputeAsync(documents, Bounded.Files, (d, token) => RunAsync(d.Document, token), ct);
+        for (var i = 0; i < roots.Length; i++)
+        {
+            if (roots[i].IsFailure) refusals.Add((documents[i].Entry, roots[i].Error!));
+            else after = after.WithDocumentSyntaxRoot(documents[i].Document.Id, roots[i].Value);
+        }
+        if (refusals.Count > 0) return Result<Solution>.Fail(Batch.Refused(refusals.OrderBy(r => r.Item1).ToList(), paths.Count));
+        if (documents.Count == 1) return after;
+        // One project after another: the compiler already uses all cores for one.
+        foreach (var project in documents.Select(d => d.Document.Project.Id).Distinct())
         {
             var verified = await GeneratorSupport.VerifyAsync(before.GetProject(project)!, after, ct);
             if (verified.IsFailure) return verified;
@@ -36,12 +41,12 @@ internal static class OrganizeUsings
         return after;
     }
 
-    private static async Task<Result<Solution>> RunAsync(Document document, CancellationToken ct)
+    private static async Task<Result<SyntaxNode>> RunAsync(Document document, CancellationToken ct)
     {
         var root = await document.GetSyntaxRootAsync(ct);
         var model = await document.GetSemanticModelAsync(ct);
         if (root is not CompilationUnitSyntax unit || model is null)
-            return Result<Solution>.Fail("refactoring.unsupported", "Document is not a C# source file.");
+            return Result<SyntaxNode>.Fail("refactoring.unsupported", "Document is not a C# source file.");
 
         // CS8019 = "Unnecessary using directive" (hidden compiler diagnostic).
         var unused = model.GetDiagnostics(cancellationToken: ct)
@@ -49,8 +54,7 @@ internal static class OrganizeUsings
             .Select(d => d.Location.SourceSpan)
             .ToHashSet();
 
-        var newRoot = (CompilationUnitSyntax)new Rewriter(unused).Visit(unit)!;
-        return document.WithSyntaxRoot(newRoot).Project.Solution;
+        return Result<SyntaxNode>.Ok(new Rewriter(unused).Visit(unit)!);
     }
 
     private sealed class Rewriter(HashSet<Microsoft.CodeAnalysis.Text.TextSpan> unused) : CSharpSyntaxRewriter

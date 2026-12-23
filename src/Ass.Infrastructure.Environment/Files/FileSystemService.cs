@@ -254,50 +254,56 @@ internal sealed class FileSystemService : IFileSystem
         public string Text { get; set; } = file.Text;
     }
 
-    /// <summary>Applies all edits in memory, one entry per file in the order of first use. The error names every edit that does not apply.</summary>
-    private async Task<Result<List<PendingEdit>>> ComputeEditsAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    /// <summary>
+    /// Applies all edits in memory, one entry per file in the order of first use. Files are read side by side, the edits of one file are applied
+    /// in order. The error names every edit that does not apply.
+    /// </summary>
+    private async Task<Result<PendingEdit[]>> ComputeEditsAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
     {
-        var files = new List<PendingEdit>();
-        var refusals = new List<string>();
+        var errors = new Error?[edits.Count];
+        var files = new List<(string Abs, List<int> Edits)>();
         for (var i = 0; i < edits.Count; i++)
         {
-            var edit = edits[i];
-            if (await ApplyAsync(edit) is { } error) refusals.Add($"\n  edit {i + 1}: [{error.Code}] {error.Message}");
+            var r = _root.ResolveForWrite(edits[i].Path);
+            if (r.IsFailure) { errors[i] = r.Error; continue; }
+            var known = files.FindIndex(f => _root.IsSame(f.Abs, r.Value));   // two spellings of a path are one file
+            if (known < 0) files.Add((r.Value, [i])); else files[known].Edits.Add(i);
         }
-        if (refusals.Count == 0) return files;
-        var more = refusals.Count > MaxRefusals ? $"\n  ... and {refusals.Count - MaxRefusals} more" : "";
-        return Result<List<PendingEdit>>.Fail("edit.batch_refused",
-            $"Nothing was changed; {refusals.Count} of {edits.Count} edits do not apply:{string.Concat(refusals.Take(MaxRefusals))}{more}");
-
-        async Task<Error?> ApplyAsync(FileEdit edit)
+        var pending = await Bounded.ComputeAsync(files, Bounded.Files, async (file, token) =>
         {
-            var r = _root.ResolveForWrite(edit.Path);
-            if (r.IsFailure) return r.Error;
-            var pending = files.Find(f => _root.IsSame(f.Abs, r.Value));   // two spellings of a path are one file
-            if (pending is null)
+            var rel = _root.ToRelative(file.Abs);
+            var loaded = await LoadAsync(file.Abs, rel, token);
+            if (loaded.IsFailure)
             {
-                var rel = _root.ToRelative(r.Value);
-                var loaded = await LoadAsync(r.Value, rel, ct);
-                if (loaded.IsFailure) return loaded.Error;
-                files.Add(pending = new PendingEdit(r.Value, rel, loaded.Value.File));
+                foreach (var i in file.Edits) errors[i] = loaded.Error;
+                return null;
             }
-            var updated = Replace(pending.Rel, pending.Text, edit.OldText, edit.NewText, edit.ReplaceAll);
-            if (updated.IsFailure) return updated.Error;
-            pending.Text = updated.Value;
-            return null;
-        }
+            var edited = new PendingEdit(file.Abs, rel, loaded.Value.File);
+            foreach (var i in file.Edits)
+            {
+                var updated = Replace(rel, edited.Text, edits[i].OldText, edits[i].NewText, edits[i].ReplaceAll);
+                if (updated.IsFailure) errors[i] = updated.Error; else edited.Text = updated.Value;
+            }
+            return edited;
+        }, ct);
+
+        var refusals = errors.Select((e, i) => e is null ? null : $"\n  edit {i + 1}: [{e.Code}] {e.Message}").OfType<string>().ToList();
+        if (refusals.Count == 0) return pending.Select(p => p!).ToArray();
+        var more = refusals.Count > MaxRefusals ? $"\n  ... and {refusals.Count - MaxRefusals} more" : "";
+        return Result<PendingEdit[]>.Fail("edit.batch_refused",
+            $"Nothing was changed; {refusals.Count} of {edits.Count} edits do not apply:{string.Concat(refusals.Take(MaxRefusals))}{more}");
     }
 
-    private static IReadOnlyList<FileDiff> DiffsOf(List<PendingEdit> files) => files.Select(f =>
+    private static async Task<IReadOnlyList<FileDiff>> DiffsAsync(PendingEdit[] files, CancellationToken ct) => await Bounded.ComputeAsync(files, Bounded.Files, (f, _) =>
     {
         var (diff, added, removed) = UnifiedDiff.Create(f.Rel, f.File.Text, f.Text);
-        return new FileDiff(f.Rel, diff, added, removed);
-    }).ToList();
+        return Task.FromResult(new FileDiff(f.Rel, diff, added, removed));
+    }, ct);
 
     public async Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
     {
         var files = await ComputeEditsAsync(edits, ct);
-        return files.IsFailure ? Result<IReadOnlyList<FileDiff>>.Fail(files.Error!) : Result<IReadOnlyList<FileDiff>>.Ok(DiffsOf(files.Value));
+        return files.IsFailure ? Result<IReadOnlyList<FileDiff>>.Fail(files.Error!) : Result<IReadOnlyList<FileDiff>>.Ok(await DiffsAsync(files.Value, ct));
     }
 
     public async Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
@@ -305,16 +311,14 @@ internal sealed class FileSystemService : IFileSystem
         var computed = await ComputeEditsAsync(edits, ct);
         if (computed.IsFailure) return Result<IReadOnlyList<FileDiff>>.Fail(computed.Error!);
         var files = computed.Value;
-        var diffs = DiffsOf(files);
+        var diffs = await DiffsAsync(files, ct);
         ct.ThrowIfCancellationRequested();
-        for (var i = 0; i < files.Count; i++)
+        var errors = await Bounded.ChangeAsync(files, "file.write_failed", async f =>
         {
-            // Not cancelled between two files: a cancelled call reports nothing, and half a batch would go unnoticed.
-            var w = await WriteAtomicAsync(files[i].Abs, Encode(files[i].Text, files[i].File.Crlf), files[i].File.Bom, CancellationToken.None);
-            if (w.IsFailure)
-                return Result<IReadOnlyList<FileDiff>>.Fail(w.Error!.Code, $"Stopped at '{files[i].Rel}': {w.Error.Message} "
-                    + (i == 0 ? "No file was changed." : $"Already changed: {string.Join(", ", files.Take(i).Select(f => f.Rel))}. The other files were not touched."));
-        }
+            var w = await WriteAtomicAsync(f.Abs, Encode(f.Text, f.File.Crlf), f.File.Bom, CancellationToken.None);
+            return w.IsFailure ? w.Error : null;
+        });
+        if (Bounded.Failure(errors, files.Select(f => f.Rel).ToList()) is { } failure) return Result<IReadOnlyList<FileDiff>>.Fail(failure);
         _lastDiff = null;
         return Result<IReadOnlyList<FileDiff>>.Ok(diffs);
     }

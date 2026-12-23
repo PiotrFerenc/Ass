@@ -1,3 +1,4 @@
+using Ass.Application.Common;
 using Ass.Application.Models;
 using Ass.Domain.Common;
 using Ass.Application.Abstractions;
@@ -19,7 +20,7 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
         await _applyLock.WaitAsync(ct);
         try
         {
-            var prepared = new List<(FileChange Change, byte[] Bytes)>();
+            var changes = new List<(string Id, FileChange Change)>();
             var owners = new Dictionary<string, string>(StringComparer.Ordinal);
             var refusals = new List<(string Id, Error Error)>();
             foreach (var id in previewIds)
@@ -37,56 +38,66 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                         refusals.Add((id, Error.Of("refactoring.conflict", $"It changes '{root.ToRelative(clash)}', and so does {owners[clash]}; apply one of them, then preview the other again.")));
                         break;
                     }
-                    var ready = await PrepareAsync(file, ct);
-                    if (ready.IsFailure) { refusals.Add((id, ready.Error!)); break; }
-                    prepared.Add((file, ready.Value));
+                    changes.Add((id, file));
                 }
             }
+            var ready = await Bounded.ComputeAsync(changes, Bounded.Files, (c, token) => PrepareAsync(c.Change, token), ct);
+            for (var i = 0; i < ready.Length; i++)
+                if (ready[i].IsFailure && refusals.TrueForAll(r => r.Id != changes[i].Id)) refusals.Add((changes[i].Id, ready[i].Error!));
+            var order = previewIds.ToArray();
             if (refusals.Count > 0)
                 return Result<AppliedRefactoring>.Fail(previewIds.Count == 1 ? refusals[0].Error : Error.Of("refactoring.batch_refused",
-                    $"Nothing was applied; {refusals.Count} of {previewIds.Count} previews are refused:" + string.Concat(refusals.Select(r => $"\n  {r.Id}: [{r.Error.Code}] {r.Error.Message}"))));
+                    $"Nothing was applied; {refusals.Count} of {previewIds.Count} previews are refused:" + string.Concat(refusals.OrderBy(r => Array.IndexOf(order, r.Id)).Select(r => $"\n  {r.Id}: [{r.Error.Code}] {r.Error.Message}"))));
 
-            // Not cancelled between two files: a cancelled call reports nothing, and half a refactoring would go unnoticed.
             ct.ThrowIfCancellationRequested();
-            var written = new List<string>();
-            foreach (var (change, bytes) in prepared.OrderBy(p => p.Change.Kind))
+            // Side by side: no two changes touch the same path.
+            var prepared = changes.Select((c, i) => (c.Change, Bytes: ready[i].Value)).OrderBy(p => p.Change.Kind).ToList();
+            var errors = await Bounded.ChangeAsync(prepared, "refactoring.write_failed", p => WriteAsync(p.Change, p.Bytes));
+            // The workspace follows what is on the disk now, one file after another, also when another file failed.
+            for (var i = 0; i < prepared.Count; i++)
             {
-                try
-                {
-                    switch (change.Kind)
-                    {
-                        case FileChangeKind.Create:
-                            await using (var fs = new FileStream(change.AbsolutePath, FileMode.CreateNew, FileAccess.Write))
-                                await fs.WriteAsync(bytes, CancellationToken.None);
-                            workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
-                            break;
-                        case FileChangeKind.Rename:
-                            Directory.CreateDirectory(Path.GetDirectoryName(change.AbsolutePath)!);
-                            File.Move(change.SourceAbsolutePath!, change.AbsolutePath, overwrite: false);
-                            if (bytes.Length > 0) await File.WriteAllBytesAsync(change.AbsolutePath, bytes, CancellationToken.None);
-                            // the workspace renames the document in place when it can
-                            workspace.NotifyFileRenamed(change.SourceAbsolutePath!, change.AbsolutePath);
-                            if (bytes.Length > 0) workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
-                            break;
-                        default:
-                            await File.WriteAllBytesAsync(change.AbsolutePath, bytes, CancellationToken.None);
-                            workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
-                            break;
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    return Result<AppliedRefactoring>.Fail("refactoring.write_failed", $"Failed to write '{change.RelativePath}': {ex.Message} "
-                        + (written.Count == 0 ? "No other file was changed." : $"Already changed: {string.Join(", ", written)}. The other files were not touched."));
-                }
-                written.Add(change.RelativePath);
+                var (change, bytes) = prepared[i];
+                if (change.Kind == FileChangeKind.Rename && (errors[i] is null || IsMoved(change)))
+                    workspace.NotifyFileRenamed(change.SourceAbsolutePath!, change.AbsolutePath);   // renames the document in place when it can
+                if (errors[i] is null && (change.Kind != FileChangeKind.Rename || bytes.Length > 0)) workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
             }
+            var written = prepared.Select(p => p.Change.RelativePath).ToList();
+            if (Bounded.Failure(errors, written) is { } failure) return Result<AppliedRefactoring>.Fail(failure);
 
             foreach (var id in previewIds) store.Remove(id);
             return new AppliedRefactoring(string.Join(", ", previewIds), written);
         }
         finally { _applyLock.Release(); }
     }
+
+    private static async Task<Error?> WriteAsync(FileChange change, byte[] bytes)
+    {
+        try
+        {
+            switch (change.Kind)
+            {
+                case FileChangeKind.Create:
+                    await using (var fs = new FileStream(change.AbsolutePath, FileMode.CreateNew, FileAccess.Write))
+                        await fs.WriteAsync(bytes, CancellationToken.None);
+                    break;
+                case FileChangeKind.Rename:
+                    Directory.CreateDirectory(Path.GetDirectoryName(change.AbsolutePath)!);
+                    File.Move(change.SourceAbsolutePath!, change.AbsolutePath, overwrite: false);
+                    if (bytes.Length > 0) await File.WriteAllBytesAsync(change.AbsolutePath, bytes, CancellationToken.None);
+                    break;
+                default:
+                    await File.WriteAllBytesAsync(change.AbsolutePath, bytes, CancellationToken.None);
+                    break;
+            }
+            return null;
+        }
+        catch (Exception ex) when (change.Kind == FileChangeKind.Rename && IsMoved(change))
+        {
+            return Error.Of("refactoring.write_failed", $"{ex.Message} The file was already moved from '{change.SourceRelativePath}', but its new content is not complete.");
+        }
+    }
+
+    private static bool IsMoved(FileChange rename) => !File.Exists(rename.SourceAbsolutePath) && File.Exists(rename.AbsolutePath);
 
     /// <summary>The bytes to write for a file that is still in the state of the preview; empty for a rename that keeps the content.</summary>
     private async Task<Result<byte[]>> PrepareAsync(FileChange file, CancellationToken ct)

@@ -330,10 +330,12 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
   existing directories are never merged or replaced, a non-empty directory is deleted only with `recursive`. Moving or deleting a
   symbolic link affects the link, not its target. The workspace root, `.git`, `.ass` and directories containing them are refused.
 - `edit_files` makes up to 100 exact replacements in one or more files with one approval, which shows the diffs of all files. Edits of the same
-  file apply in order. If one edit does not apply nothing is written; if a write fails half-way the error names the files already changed.
+  file apply in order. If one edit does not apply nothing is written; files are changed side by side, and if one
+  cannot be written the error names the files that failed and those already changed.
 - `copy_paths`, `move_paths` and `delete_paths` do the same for a list of up to 100 entries with one approval, and the prompt names every
   entry. All entries are checked first; if one is refused, or two of them depend on each other (one path contains the other), nothing is changed.
-  If the file system fails half-way the batch stops there, the error says how many entries were done, and `/undo` restores the turn.
+  Entries are carried out side by side: if the file system refuses one, the others are still done, the error names both, and `/undo` restores
+  the turn.
 - `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
 - `preview_move_files` moves C# files or whole folders inside their project and updates namespaces, usings and qualified names in the whole
   solution. It refuses when the result would not compile or when a name would silently refer to something else. Other files in a moved

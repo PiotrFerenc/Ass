@@ -416,26 +416,18 @@ internal sealed partial class ProjectService(IWorkspaceRoot root, TimeProvider? 
             if (p is not null && _clock.GetUtcNow() - p.CreatedAt > PreviewLifetime) { _pending.Remove(previewId); p = null; }
         }
         if (p is null) return Result<AppliedRefactoring>.Fail("project.preview_not_found", $"No project edit preview '{previewId}' (unknown or expired). Call preview_edit_project_files again.");
-        foreach (var f in p.Files)
+        var checks = await Bounded.ComputeAsync(p.Files, Bounded.Files, async (f, token) =>
         {
             var again = root.Resolve(f.Abs);
-            if (again.IsFailure) return Result<AppliedRefactoring>.Fail(again.Error!);
-            if (!File.Exists(f.Abs) || Hash(await File.ReadAllBytesAsync(f.Abs, ct)) != f.BaseHash)
-                return Result<AppliedRefactoring>.Fail("project.stale", $"'{f.Rel}' changed since the preview; create a new preview.");
-        }
-        // Not cancelled between two files: a cancelled call reports nothing, and half an edit would go unnoticed.
+            if (again.IsFailure) return again.Error;
+            return !File.Exists(f.Abs) || Hash(await File.ReadAllBytesAsync(f.Abs, token)) != f.BaseHash
+                ? Error.Of("project.stale", $"'{f.Rel}' changed since the preview; create a new preview.") : null;
+        }, ct);
+        if (checks.FirstOrDefault(e => e is not null) is { } refused) return Result<AppliedRefactoring>.Fail(refused);
         ct.ThrowIfCancellationRequested();
-        var written = new List<string>();
-        foreach (var f in p.Files)
-        {
-            try { await WriteAsync(f); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return Result<AppliedRefactoring>.Fail("project.write_failed", $"Failed to write '{f.Rel}': {ex.Message} "
-                    + (written.Count == 0 ? "No file was changed." : $"Already changed: {string.Join(", ", written)}. The other files were not touched."));
-            }
-            written.Add(f.Rel);
-        }
+        var written = p.Files.Select(f => f.Rel).ToList();
+        var errors = await Bounded.ChangeAsync(p.Files, "project.write_failed", async f => { await WriteAsync(f); return null; });
+        if (Bounded.Failure(errors, written) is { } failure) return Result<AppliedRefactoring>.Fail(failure);
         lock (_gate) _pending.Remove(previewId);
         return new AppliedRefactoring(previewId, written);
     }

@@ -1,3 +1,4 @@
+using Ass.Application.Common;
 using System.Text;
 using Ass.Application.Abstractions;
 using Ass.Domain.Common;
@@ -234,6 +235,7 @@ internal static class MoveFiles
             }
             newIsGlobal |= globals.Contains(newNs);
 
+            var affected = new List<(Document Document, string Path, SourceText Text)>();
             foreach (var d in project.Documents)
             {
                 ct.ThrowIfCancellationRequested();
@@ -242,9 +244,14 @@ internal static class MoveFiles
                 var content = text.ToString();
                 if (!from.Contains(d.FilePath) && !projectWords.Any(w => content.Contains(w, StringComparison.Ordinal))) continue;
                 seen.Add(d.FilePath);
-                var changes = await EditsAsync(d, from.Contains(d.FilePath), moved, dead, globals, newIsGlobal, TextFormat.DetectLineEnding(content), ct);
-                scanned.Add((d.Id, d.FilePath, changes.Count == 0 ? text : text.WithChanges(changes)));
+                affected.Add((d, d.FilePath, text));
             }
+            // Every file is planned against the same compilation, so all of them can be analysed side by side.
+            scanned.AddRange(await Bounded.ComputeAsync(affected, Bounded.Files, async (a, token) =>
+            {
+                var changes = await EditsAsync(a.Document, from.Contains(a.Path) ? null : words, moved, dead, globals, newIsGlobal, TextFormat.DetectLineEnding(a.Text.ToString()), token);
+                return (a.Document.Id, a.Path, changes.Count == 0 ? a.Text : a.Text.WithChanges(changes));
+            }, ct));
         }
 
         var after = solution;
@@ -267,25 +274,28 @@ internal static class MoveFiles
     /// </summary>
     private static async Task<Solution> WithoutLeftoverUsingsAsync(Solution original, Solution after, IEnumerable<DocumentId> scanned, CancellationToken ct)
     {
+        var cleaned = await Bounded.ComputeAsync(scanned.ToList(), Bounded.Files, CleanAsync, ct);
         var result = after;
-        foreach (var id in scanned)
+        foreach (var (path, text) in cleaned.OfType<(string, SourceText)>())
+            foreach (var linked in after.GetDocumentIdsWithFilePath(path)) result = result.WithDocumentText(linked, text);
+        return result;
+
+        async Task<(string Path, SourceText Text)?> CleanAsync(DocumentId id, CancellationToken ct)
         {
-            if (await ChangedTextAsync(original, after, id, ct) is not { } content) continue;
+            if (await ChangedTextAsync(original, after, id, ct) is not { } content) return null;
             var before = UsingsOf((CompilationUnitSyntax)(await original.GetDocument(id)!.GetSyntaxRootAsync(ct))!).Select(u => u.Name!.ToString()).ToHashSet(StringComparer.Ordinal);
             var document = after.GetDocument(id)!;
             var root = (CompilationUnitSyntax)(await document.GetSyntaxRootAsync(ct))!;
             var usings = UsingsOf(root);
-            if (usings.All(u => before.Contains(u.Name!.ToString()))) continue;
+            if (usings.All(u => before.Contains(u.Name!.ToString()))) return null;
             // CS8019: unnecessary using directive.
             var unused = (await document.GetSemanticModelAsync(ct))!.GetDiagnostics(cancellationToken: ct).Where(d => d.Id == "CS8019").Select(d => d.Location.SourceSpan).ToHashSet();
             var obsolete = usings.Where(u => unused.Contains(u.Span) && !before.Contains(u.Name!.ToString())).ToList();
-            if (obsolete.Count == 0) continue;
+            if (obsolete.Count == 0) return null;
             var changes = new List<TextChange>();
             EditUsings(root, usings, obsolete, [], TextFormat.DetectLineEnding(content), changes);
-            var text = (await document.GetTextAsync(ct)).WithChanges(changes);
-            foreach (var linked in after.GetDocumentIdsWithFilePath(document.FilePath!)) result = result.WithDocumentText(linked, text);
+            return (document.FilePath!, (await document.GetTextAsync(ct)).WithChanges(changes));
         }
-        return result;
     }
 
     private static List<UsingDirectiveSyntax> UsingsOf(CompilationUnitSyntax root) =>
@@ -296,6 +306,7 @@ internal static class MoveFiles
         HashSet<ProjectId> projects, CancellationToken ct)
     {
         var what = moved.Count == 1 ? $"Changing the namespace from '{moved[0].Old}' to '{moved[0].New}'" : "Moving these files together";
+        // One project after another: the compiler already uses all cores for one.
         foreach (var id in projects)
         {
             var compilation = await after.GetProject(id)!.GetCompilationAsync(ct);
@@ -303,13 +314,10 @@ internal static class MoveFiles
                 return Error.Of("refactoring.invalid_result",
                     $"{what} would introduce a compile error ({error.Id}: {error.GetMessage()}{(error.Location.SourceTree?.FilePath is { Length: > 0 } where ? " in " + ctx.Root.ToRelative(where) : "")}); not generated.");
         }
-        foreach (var id in scanned)
-        {
-            var before = await MeaningsAsync(original.GetDocument(id)!, [], ct);
-            var now = await MeaningsAsync(after.GetDocument(id)!, moved, ct);
-            if (!before.SequenceEqual(now))
-                return Error.Of("refactoring.invalid_result", $"{what} would make a name in '{ctx.Root.ToRelative(original.GetDocument(id)!.FilePath!)}' refer to something else; not generated.");
-        }
+        var changed = await Bounded.ComputeAsync(scanned.ToList(), Bounded.Files, async (id, token) =>
+            (await MeaningsAsync(original.GetDocument(id)!, [], token)).SequenceEqual(await MeaningsAsync(after.GetDocument(id)!, moved, token)) ? null : original.GetDocument(id)!.FilePath, ct);
+        if (changed.FirstOrDefault(p => p is not null) is { } file)
+            return Error.Of("refactoring.invalid_result", $"{what} would make a name in '{ctx.Root.ToRelative(file)}' refer to something else; not generated.");
         return null;
     }
 
@@ -451,9 +459,14 @@ internal static class MoveFiles
         node.FirstAncestorOrSelf<BaseNamespaceDeclarationSyntax>() is { } ns && ns.Name.FullSpan.Contains(node.FullSpan);
 
     // ------------------------------------------------------------------ edits
-    private static async Task<List<TextChange>> EditsAsync(Document document, bool isMovedFile, Moved moved, List<string> dead, HashSet<string> globals,
+    /// <summary>
+    /// The edits of one file. <paramref name="names"/> is null for a file that moves; in any other file only names of the moved types and their
+    /// extension methods matter, and the many others are not looked up.
+    /// </summary>
+    private static async Task<List<TextChange>> EditsAsync(Document document, HashSet<string>? names, Moved moved, List<string> dead, HashSet<string> globals,
         bool newIsGlobal, string eol, CancellationToken ct)
     {
+        var isMovedFile = names is null;
         var root = (CompilationUnitSyntax)(await document.GetSyntaxRootAsync(ct))!;
         var model = (await document.GetSemanticModelAsync(ct))!;
         var directives = root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>().Where(IsPlain)
@@ -465,6 +478,7 @@ internal static class MoveFiles
         var needed = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var node in root.DescendantNodes(descendIntoTrivia: true).OfType<SimpleNameSyntax>())
         {
+            if (names is not null && !names.Contains(TrimAttribute(node.Identifier.ValueText)) && !names.Contains(node.Identifier.ValueText)) continue;
             if (IsNamespaceName(node) || SymbolOf(model, node, ct) is not { } symbol) continue;
             var qualifier = Qualifier(node);
             var type = symbol is INamedTypeSymbol { ContainingType: null } t && TrimAttribute(node.Identifier.ValueText) == TrimAttribute(t.Name) ? t : null;
