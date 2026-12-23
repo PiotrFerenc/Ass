@@ -200,7 +200,7 @@ internal sealed class ShellApprovalAutoResolver(ICommandPolicy policy) : IApprov
 
 /// <summary>
 /// Plan mode is read-only: every tool call that would reach the user's approval prompt (write/edit, refactoring and project edits, git,
-/// packages, EF, openspec_archive, shell commands needing approval, skill scripts) is rejected up front, except writing files that belong
+/// packages, openspec_archive, shell commands needing approval, skill scripts) is rejected up front, except writing files that belong
 /// to planning: the OpenSpec change under openspec/changes (not the archive) and saved plans/notes under .ass/plans.
 /// Tools that never prompt (reads, previews, todos, file memory) are not affected.
 /// </summary>

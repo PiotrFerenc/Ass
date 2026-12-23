@@ -458,7 +458,7 @@ public class DelegateToolTests
     {
         using var host = new ToolHost();
         var holder = host.Services.GetRequiredService<SubAgentHost>();
-        holder.Tools = new ToolFeatures(false, false, false).Select(host.Tools);
+        holder.Tools = new ToolFeatures(false, false).Select(host.Tools);
         var client = new FakeChatClient().Say("ok");
         Run(host, client, ("task", "q"));
         var offered = client.Options[0]!.Tools!.Select(t => t.Name).ToList();

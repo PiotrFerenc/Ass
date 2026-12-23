@@ -1,7 +1,6 @@
 using Ass.Application.Abstractions;
 using Ass.Application.Common;
 using Ass.Application.Features.Build;
-using Ass.Application.Features.Ef;
 using Ass.Application.Features.Lessons;
 using Ass.Application.Features.NuGet;
 using Ass.Application.Models;
@@ -9,29 +8,6 @@ using Ass.Domain.Common;
 using Microsoft.Extensions.Logging;
 
 namespace Ass.Application.Tests;
-
-public class EfRunnerTests
-{
-    private sealed class Shell(int exit, string output, bool timedOut = false) : IShellRunner
-    {
-        public Task<Result<ShellResult>> RunAsync(ShellRequest r, CancellationToken ct) =>
-            Task.FromResult(Result<ShellResult>.Ok(new ShellResult(exit, output, timedOut, false, TimeSpan.Zero)));
-    }
-
-    private static async Task<EfRun> Run(Shell shell) =>
-        (await new CommandExecutor(shell, new FakePolicy(), new FakeSettings(new AssSettings())).RunEfAsync("dotnet ef migrations list", null, null, approved: false, default)).Value;
-
-    [Fact]
-    public async Task Missing_tool_is_reported_only_for_a_failed_run()
-    {
-        const string text = "Could not execute because the specified command or file was not found.";
-        Assert.True((await Run(new Shell(1, text))).ToolMissing);
-        Assert.True((await Run(new Shell(0, text, timedOut: true))).ToolMissing);
-        // a successful run whose output merely mentions the phrase (e.g. a migration or log text)
-        Assert.False((await Run(new Shell(0, "20240101_Init\ninfo: dotnet-ef cache entry not found, rebuilding"))).ToolMissing);
-        Assert.False((await Run(new Shell(1, "Build failed."))).ToolMissing);
-    }
-}
 
 public class SearchLessonsTests
 {

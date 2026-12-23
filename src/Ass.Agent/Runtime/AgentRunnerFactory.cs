@@ -37,7 +37,7 @@ internal sealed class AgentRunnerFactory(
         var s = await settings.LoadAsync(ct).ConfigureAwait(false);
         var client = clients.Create(s);
         if (client.IsFailure) return Result<AgentRuntime>.Fail(client.Error!);
-        // Tool groups that cannot work here (EF without EF Core, knowledge base without a path, OpenSpec without openspec/) are left out:
+        // Tool groups that cannot work here (knowledge base without a path, OpenSpec without openspec/) are left out:
         // their definitions would be sent with every request. Without a detector every registered tool is used.
         var selected = toolFeatures is null ? tools.ToList() : toolFeatures.Detect(s).Select(tools);
         if (subAgents is not null)

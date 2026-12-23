@@ -49,7 +49,7 @@ internal static partial class SystemPromptBuilder
     /// <summary>
     /// Keeps or drops the feature blocks of a prompt. A block is written on its own lines as
     /// <c>&lt;!-- if:NAME --&gt;</c> ... <c>&lt;!-- end:NAME --&gt;</c> (kept when the feature is on) or
-    /// <c>&lt;!-- ifnot:NAME --&gt;</c> ... <c>&lt;!-- end:NAME --&gt;</c> (kept when it is off). Names: KNOWLEDGE, OPENSPEC, EF.
+    /// <c>&lt;!-- ifnot:NAME --&gt;</c> ... <c>&lt;!-- end:NAME --&gt;</c> (kept when it is off). Names: KNOWLEDGE, OPENSPEC.
     /// </summary>
     internal static string ApplyFeatures(string template, ToolFeatures features) =>
         FeatureBlock().Replace(template.ReplaceLineEndings("\n"), m =>
@@ -58,7 +58,6 @@ internal static partial class SystemPromptBuilder
             {
                 "KNOWLEDGE" => features.KnowledgeBase,
                 "OPENSPEC" => features.OpenSpec,
-                "EF" => features.EntityFramework,
                 var other => throw new InvalidOperationException($"Unknown prompt feature '{other}'."),
             };
             return on == (m.Groups["kind"].Value == "if") ? m.Groups["body"].Value : "";
