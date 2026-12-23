@@ -304,6 +304,9 @@ public class ApprovalPreviewGapTests
             Assert.Null(await p.GetDiffAsync(tool, Args(("preview_id", null)), default));
         Assert.Null(await p.GetDiffAsync("run_shell", Args(), default));
         Assert.Null(await p.GetDiffAsync("nuget_add", Args(("project", "a.csproj")), default));
+        var packages = System.Text.Json.JsonDocument.Parse("""[{"project":"a.csproj","package_id":"X","version":"1.0.0"},{"project":"b.csproj","package_id":"Y"}]""").RootElement;
+        Assert.Equal("dotnet add a.csproj package X --version 1.0.0\ndotnet add b.csproj package Y", await p.GetDiffAsync("nuget_add", Args(("packages", packages)), default));
+        Assert.StartsWith("ERROR [validation.invalid]", await p.GetDiffAsync("nuget_add", Args(("packages", Array.Empty<object>())), default));
     }
 
     [Fact]
@@ -341,7 +344,7 @@ public class ApprovalPreviewGapTests
     {
         using var host = new ToolHost();
         var p = host.Services.GetRequiredService<IApprovalPreviewProvider>();
-        await host.Call("preview_edit_project_file", ("path", "a.csproj"), ("operations", new ProjectEditOperation[] { new("set_property", "Nullable", "enable") }));
+        await host.Call("preview_edit_project_files", ("edits", new ProjectFileEdit[] { new(["a.csproj"], [new("set_property", "Nullable", "enable")]) }));
         Assert.Contains("PROJECT-DIFF", await p.GetDiffAsync("apply_project_edit", Args(("preview_id", "pe-1")), default));
         Assert.Contains("no stored diff", await p.GetDiffAsync("apply_project_edit", Args(("preview_id", "pe-2")), default));
         Assert.Equal("Create branch 'feat/x' and switch to it.", await p.GetDiffAsync("git_create_branch", Args(("name", "feat/x")), default));

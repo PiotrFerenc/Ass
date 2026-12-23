@@ -51,9 +51,12 @@ public sealed record PreviewRenameFileToTypeQuery(string Path) : IRequest<Result
     public Error? Validate() => Guard.Path(Path, nameof(Path));
 }
 
-public sealed record PreviewMoveFileQuery(string Path, string Destination, string? NewNamespace = null) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+public sealed record PreviewMoveFilesQuery(IReadOnlyList<FileMove> Moves) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
-    public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.Path(Destination, nameof(Destination)), Guard.NoNul(NewNamespace, nameof(NewNamespace)));
+    public Error? Validate() => Guard.List(Moves, nameof(Moves), 100) ?? Guard.First([.. Moves.Select((m, i) =>
+        (m is null ? Error.Of(Guard.InvalidCode, "The entry is empty.")
+            : Guard.First(Guard.Path(m.Path, "path"), Guard.Path(m.Destination, "destination"), Guard.NoNul(m.NewNamespace, "new_namespace"))) is { } e
+            ? Error.Of(e.Code, $"Move {i + 1}: {e.Message}") : null)]);
 }
 
 public sealed record PreviewGenerateTestSkeletonQuery(SymbolRef Target) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
@@ -115,9 +118,9 @@ internal sealed class PreviewRenameFileToTypeHandler(IRefactoringService svc) : 
     public async ValueTask<Result<RefactoringPreview>> Handle(PreviewRenameFileToTypeQuery r, CancellationToken ct) => await svc.PreviewRenameFileToTypeAsync(r.Path, ct);
 }
 
-internal sealed class PreviewMoveFileHandler(IRefactoringService svc) : IRequestHandler<PreviewMoveFileQuery, Result<RefactoringPreview>>
+internal sealed class PreviewMoveFilesHandler(IRefactoringService svc) : IRequestHandler<PreviewMoveFilesQuery, Result<RefactoringPreview>>
 {
-    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewMoveFileQuery r, CancellationToken ct) => await svc.PreviewMoveFileAsync(r.Path, r.Destination, r.NewNamespace, ct);
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewMoveFilesQuery r, CancellationToken ct) => await svc.PreviewMoveFilesAsync(r.Moves, ct);
 }
 
 internal sealed class PreviewGenerateTestSkeletonHandler(IRefactoringService svc) : IRequestHandler<PreviewGenerateTestSkeletonQuery, Result<RefactoringPreview>>

@@ -109,6 +109,8 @@ internal static class SingleEntry
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewRemoveMemberAsync(this ISyntaxEditor ed, string path, string type, string member, CancellationToken ct) =>
         ed.PreviewEditMembersAsync([new(MemberEdit.Remove, path, type, member)], ct);
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewOrganizeUsingsAsync(this IRefactoringService svc, string path, CancellationToken ct) => svc.PreviewOrganizeUsingsAsync([path], ct);
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewMoveFileAsync(this IRefactoringService svc, string path, string destination, string? newNamespace, CancellationToken ct) =>
+        svc.PreviewMoveFilesAsync([new(path, destination, newNamespace)], ct);
     public static Task<Result<Application.Models.RefactoringPreview>> PreviewMoveTypeToFileAsync(this IRefactoringService svc, string path, string type, CancellationToken ct) => svc.PreviewMoveTypesToFilesAsync(path, [type], ct);
 }
 

@@ -23,12 +23,16 @@ public sealed record DependencyGraph(
 /// remove_project_reference, add_item, remove_item. Name = property/package id/item type; Value = property value/version/path/Include.</summary>
 public sealed record ProjectEditOperation(string Op, string Name, string? Value = null, string? Include = null);
 
+/// <summary>The same operations for one or more files.</summary>
+public sealed record ProjectFileEdit(IReadOnlyList<string> Paths, IReadOnlyList<ProjectEditOperation> Operations);
+
 public interface IProjectService
 {
     /// <summary>Path: null (all projects in the workspace), a .sln/.slnx/.csproj file or a directory.</summary>
     Task<Result<IReadOnlyList<ProjectDescription>>> GetProjectInfoAsync(string? path, CancellationToken ct);
     Task<Result<DependencyGraph>> GetDependencyGraphAsync(string? path, IReadOnlyList<string>? layers, bool includeNamespaces, CancellationToken ct);
-    Task<Result<RefactoringPreview>> PreviewEditAsync(string path, IReadOnlyList<ProjectEditOperation> operations, CancellationToken ct);
+    /// <summary>One preview for all files. Edits of the same file apply in order; nothing is previewed when one does not apply.</summary>
+    Task<Result<RefactoringPreview>> PreviewEditAsync(IReadOnlyList<ProjectFileEdit> edits, CancellationToken ct);
     Task<Result<AppliedRefactoring>> ApplyEditAsync(string previewId, CancellationToken ct);
 
     /// <summary>Drops every pending edit preview (a new or resumed conversation must not apply previews of another one).</summary>

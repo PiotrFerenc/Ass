@@ -25,14 +25,14 @@ public class ProjectFeatureTests
     [InlineData("add_item", "Compile", null)]
     [InlineData("add_package_reference", " ", "1.0")]
     public void Invalid_operations_are_rejected(string op, string name, string? value) =>
-        Assert.NotNull(new PreviewEditProjectFileQuery("a.csproj", [new ProjectEditOperation(op, name, value)]).Validate());
+        Assert.NotNull(new PreviewEditProjectFilesQuery([new(["a.csproj"], [new ProjectEditOperation(op, name, value)])]).Validate());
 
     [Fact]
     public void Valid_and_empty_requests()
     {
-        Assert.Null(new PreviewEditProjectFileQuery("a.csproj", [new("set_property", "Nullable", "enable"), new("add_package_reference", "X")]).Validate());
-        Assert.NotNull(new PreviewEditProjectFileQuery("a.csproj", []).Validate());
-        Assert.NotNull(new PreviewEditProjectFileQuery("", [new("set_property", "A", "b")]).Validate());
+        Assert.Null(new PreviewEditProjectFilesQuery([new(["a.csproj"], [new("set_property", "Nullable", "enable"), new("add_package_reference", "X")])]).Validate());
+        Assert.NotNull(new PreviewEditProjectFilesQuery([new(["a.csproj"], [])]).Validate());
+        Assert.NotNull(new PreviewEditProjectFilesQuery([new([""], [new("set_property", "A", "b")])]).Validate());
         Assert.NotNull(new ApplyProjectEditCommand(" ").Validate());
     }
 }

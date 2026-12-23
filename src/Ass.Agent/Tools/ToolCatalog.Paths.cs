@@ -16,7 +16,7 @@ internal sealed partial class ToolCatalog
     private IEnumerable<AIFunction> PathTools() =>
     [
         Fn(ToolNames.CopyPath, "Copies a file or a whole directory inside the workspace, binary files included. Requires user approval.", CopyPath),
-        Fn(ToolNames.MovePath, "Moves or renames a file or a whole directory inside the workspace. Contents are not changed: for a C# file whose namespace should follow use preview_move_file. Requires user approval.", MovePath),
+        Fn(ToolNames.MovePath, "Moves or renames a file or a whole directory inside the workspace. Contents are not changed: for a C# file whose namespace should follow use preview_move_files. Requires user approval.", MovePath),
         Fn(ToolNames.DeletePath, "Deletes a file or directory inside the workspace. Requires user approval; a directory that is not empty needs recursive=true.", DeletePath),
         Fn(ToolNames.CreateDirectory, "Creates an empty directory (rarely needed: writing, copying and moving create missing parents). Requires user approval.", CreateDirectory),
         Fn(ToolNames.ListDirectory, "Lists the direct content of a directory with file sizes, including hidden, git-ignored and empty entries that glob leaves out.", ListDirectory),

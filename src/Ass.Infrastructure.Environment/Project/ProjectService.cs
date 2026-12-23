@@ -22,7 +22,8 @@ internal sealed partial class ProjectService(IWorkspaceRoot root, TimeProvider? 
     private static readonly string[] SkipDirs = ["bin", "obj", ".git", ".ass", "node_modules", ".vs", ".idea"];
     private static readonly string[] EditableExtensions = [".csproj", ".fsproj", ".vbproj", ".props", ".targets"];
 
-    private sealed record Pending(string Abs, string Rel, string BaseHash, string NewText, bool Bom, DateTimeOffset CreatedAt);
+    private sealed record PendingFile(string Abs, string Rel, string BaseHash, string NewText, bool Bom);
+    private sealed record Pending(IReadOnlyList<PendingFile> Files, DateTimeOffset CreatedAt);
     private readonly object _gate = new();
     private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly Queue<string> _order = new();
@@ -332,35 +333,76 @@ internal sealed partial class ProjectService(IWorkspaceRoot root, TimeProvider? 
 
     // ---------------------------------------------------------------- edit (preview + apply)
 
-    public async Task<Result<RefactoringPreview>> PreviewEditAsync(string path, IReadOnlyList<ProjectEditOperation> operations, CancellationToken ct)
+    /// <summary>A file while the edits of one call are applied to it.</summary>
+    private sealed class Draft(string abs, string rel, byte[] bytes)
     {
-        var r = root.Resolve(path.Trim());
-        if (r.IsFailure) return Result<RefactoringPreview>.Fail(r.Error!);
-        var abs = r.Value;
-        var rel = root.ToRelative(abs);
-        if (rel.Split('/').Any(s => s is ".git" or ".ass")) return Result<RefactoringPreview>.Fail("path.protected", "Editing files under .git or .ass is not allowed.");
-        var fileName = Path.GetFileName(abs);
-        if (!EditableExtensions.Contains(Path.GetExtension(abs).ToLowerInvariant()))
-            return Result<RefactoringPreview>.Fail("project.unsupported", $"'{rel}' is not an MSBuild file (.csproj, .props, .targets).");
-        if (!File.Exists(abs)) return Result<RefactoringPreview>.Fail("file.not_found", $"'{rel}' does not exist.");
+        public string Abs => abs;
+        public string Rel => rel;
+        public string BaseHash { get; } = Hash(bytes);
+        public bool Bom { get; } = bytes is [0xEF, 0xBB, 0xBF, ..];
+        public string Original { get; } = bytes is [0xEF, 0xBB, 0xBF, ..] ? new UTF8Encoding(false).GetString(bytes, 3, bytes.Length - 3) : new UTF8Encoding(false).GetString(bytes);
+        public string? Edited { get; set; }
+        public string Text => Edited ?? Original;
+        public bool Changed => Edited is not null && Edited != Original;
+        public List<string> Summary { get; } = [];
+    }
 
-        var bytes = await File.ReadAllBytesAsync(abs, ct);
-        var bom = bytes is [0xEF, 0xBB, 0xBF, ..];
-        var text = new UTF8Encoding(false).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
-        var crlf = text.Contains("\r\n");
-        var edited = ProjectXmlEditor.Apply(text, crlf, fileName, operations, out var summary);
-        if (edited.IsFailure) return Result<RefactoringPreview>.Fail(edited.Error!);
-        if (edited.Value == text) return Result<RefactoringPreview>.Fail("project.no_change", "The operations would not change the file.");
+    public async Task<Result<RefactoringPreview>> PreviewEditAsync(IReadOnlyList<ProjectFileEdit> edits, CancellationToken ct)
+    {
+        var drafts = new Dictionary<string, Draft>(StringComparer.Ordinal);
+        var refusals = new List<(string Path, Error Error)>();
+        foreach (var edit in edits)
+            foreach (var path in edit.Paths)
+                if (await ApplyAsync(path, edit.Operations, drafts, ct) is { } error) refusals.Add((path.Trim(), error));
 
-        var (diff, added, removed) = UnifiedDiff.Create(rel, text.Replace("\r\n", "\n"), edited.Value.Replace("\r\n", "\n"));
+        var count = edits.Sum(e => e.Paths.Count);
+        if (refusals.Count > 0)
+            return Result<RefactoringPreview>.Fail(count == 1 ? refusals[0].Error : Error.Of("project.batch_refused",
+                $"No preview was made; {refusals.Count} of {count} files are refused:" + string.Concat(refusals.Select(r => $"\n  {r.Path}: [{r.Error.Code}] {r.Error.Message}"))));
+        var changed = drafts.Values.Where(d => d.Changed).ToList();
+        if (changed.Count == 0)
+            return Result<RefactoringPreview>.Fail("project.no_change", drafts.Count == 1 ? "The operations would not change the file." : "The operations would not change any of the files.");
+
+        var diffs = changed.Select(d =>
+        {
+            var (diff, added, removed) = UnifiedDiff.Create(d.Rel, d.Original.Replace("\r\n", "\n"), d.Text.Replace("\r\n", "\n"));
+            return new FileDiff(d.Rel, diff, added, removed);
+        }).ToList();
         var id = "pe-" + Guid.NewGuid().ToString("N")[..12];
         lock (_gate)
         {
-            _pending[id] = new Pending(abs, rel, Hash(bytes), edited.Value, bom, _clock.GetUtcNow());
+            _pending[id] = new Pending(changed.Select(d => new PendingFile(d.Abs, d.Rel, d.BaseHash, d.Text, d.Bom)).ToList(), _clock.GetUtcNow());
             _order.Enqueue(id);
             while (_order.Count > PreviewCapacity) _pending.Remove(_order.Dequeue());
         }
-        return new RefactoringPreview(id, $"Edit {rel}: {string.Join("; ", summary)}", [new FileDiff(rel, diff, added, removed)]);
+        var description = changed.Count == 1
+            ? $"Edit {changed[0].Rel}: {string.Join("; ", changed[0].Summary)}"
+            : $"Edit {changed.Count} project files:" + string.Concat(changed.Select(d => $"\n  {d.Rel}: {string.Join("; ", d.Summary)}"));
+        var same = drafts.Values.Where(d => !d.Changed).Select(d => d.Rel).ToList();
+        if (same.Count > 0) description += $"\nAlready as requested: {string.Join(", ", same)}";
+        return new RefactoringPreview(id, description, diffs);
+    }
+
+    /// <summary>Applies the operations to the draft of the file, which is loaded on first use. Null when they fit.</summary>
+    private async Task<Error?> ApplyAsync(string path, IReadOnlyList<ProjectEditOperation> operations, Dictionary<string, Draft> drafts, CancellationToken ct)
+    {
+        var r = root.Resolve(path.Trim());
+        if (r.IsFailure) return r.Error;
+        var abs = r.Value;
+        if (!drafts.TryGetValue(abs, out var draft))
+        {
+            var rel = root.ToRelative(abs);
+            if (rel.Split('/').Any(s => s is ".git" or ".ass")) return Error.Of("path.protected", "Editing files under .git or .ass is not allowed.");
+            if (!EditableExtensions.Contains(Path.GetExtension(abs).ToLowerInvariant()))
+                return Error.Of("project.unsupported", $"'{rel}' is not an MSBuild file (.csproj, .props, .targets).");
+            if (!File.Exists(abs)) return Error.Of("file.not_found", $"'{rel}' does not exist.");
+            drafts[abs] = draft = new Draft(abs, rel, await File.ReadAllBytesAsync(abs, ct));
+        }
+        var edited = ProjectXmlEditor.Apply(draft.Text, draft.Original.Contains("\r\n"), Path.GetFileName(abs), operations, out var summary);
+        if (edited.IsFailure) return edited.Error;
+        draft.Edited = edited.Value;
+        draft.Summary.AddRange(summary);
+        return null;
     }
 
     public void ClearPreviews() { lock (_gate) { _pending.Clear(); _order.Clear(); } }
@@ -373,32 +415,52 @@ internal sealed partial class ProjectService(IWorkspaceRoot root, TimeProvider? 
             _pending.TryGetValue(previewId, out p);
             if (p is not null && _clock.GetUtcNow() - p.CreatedAt > PreviewLifetime) { _pending.Remove(previewId); p = null; }
         }
-        if (p is null) return Result<AppliedRefactoring>.Fail("project.preview_not_found", $"No project edit preview '{previewId}' (unknown or expired). Call preview_edit_project_file again.");
-        var again = root.Resolve(p.Abs);
-        if (again.IsFailure) return Result<AppliedRefactoring>.Fail(again.Error!);
-        if (!File.Exists(p.Abs) || Hash(await File.ReadAllBytesAsync(p.Abs, ct)) != p.BaseHash)
-            return Result<AppliedRefactoring>.Fail("project.stale", $"'{p.Rel}' changed since the preview; create a new preview.");
-        var body = new UTF8Encoding(false).GetBytes(p.NewText);
-        var data = p.Bom ? [.. new byte[] { 0xEF, 0xBB, 0xBF }, .. body] : body;
-        // Temp file plus rename, like every other write: an interrupted write must not leave a truncated project file.
-        var temp = Path.Combine(Path.GetDirectoryName(p.Abs)!, $".ass-{Guid.NewGuid():N}.tmp");
+        if (p is null) return Result<AppliedRefactoring>.Fail("project.preview_not_found", $"No project edit preview '{previewId}' (unknown or expired). Call preview_edit_project_files again.");
+        foreach (var f in p.Files)
+        {
+            var again = root.Resolve(f.Abs);
+            if (again.IsFailure) return Result<AppliedRefactoring>.Fail(again.Error!);
+            if (!File.Exists(f.Abs) || Hash(await File.ReadAllBytesAsync(f.Abs, ct)) != f.BaseHash)
+                return Result<AppliedRefactoring>.Fail("project.stale", $"'{f.Rel}' changed since the preview; create a new preview.");
+        }
+        // Not cancelled between two files: a cancelled call reports nothing, and half an edit would go unnoticed.
+        ct.ThrowIfCancellationRequested();
+        var written = new List<string>();
+        foreach (var f in p.Files)
+        {
+            try { await WriteAsync(f); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Result<AppliedRefactoring>.Fail("project.write_failed", $"Failed to write '{f.Rel}': {ex.Message} "
+                    + (written.Count == 0 ? "No file was changed." : $"Already changed: {string.Join(", ", written)}. The other files were not touched."));
+            }
+            written.Add(f.Rel);
+        }
+        lock (_gate) _pending.Remove(previewId);
+        return new AppliedRefactoring(previewId, written);
+    }
+
+    /// <summary>Temp file plus rename, like every other write: an interrupted write must not leave a truncated project file.</summary>
+    private static async Task WriteAsync(PendingFile f)
+    {
+        var body = new UTF8Encoding(false).GetBytes(f.NewText);
+        var data = f.Bom ? [.. new byte[] { 0xEF, 0xBB, 0xBF }, .. body] : body;
+        var temp = Path.Combine(Path.GetDirectoryName(f.Abs)!, $".ass-{Guid.NewGuid():N}.tmp");
         try
         {
             await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                await fs.WriteAsync(data, ct);
-                await fs.FlushAsync(ct);
+                await fs.WriteAsync(data, CancellationToken.None);
+                await fs.FlushAsync(CancellationToken.None);
             }
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(p.Abs));
-            File.Move(temp, p.Abs, overwrite: true);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, File.GetUnixFileMode(f.Abs));
+            File.Move(temp, f.Abs, overwrite: true);
             temp = null;
         }
         finally
         {
             if (temp is not null) { try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         }
-        lock (_gate) _pending.Remove(previewId);
-        return new AppliedRefactoring(previewId, [p.Rel]);
     }
 
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));

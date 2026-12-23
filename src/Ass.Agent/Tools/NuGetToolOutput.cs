@@ -45,12 +45,18 @@ internal static class NuGetToolOutput
     public static string Add(NuGetAddReport r)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("Command: " + r.Command);
-        sb.AppendLine(r.TimedOut ? "FAILED: the command timed out and was killed."
-            : r.Succeeded ? "Package added." : $"FAILED (exit code {r.ExitCode}).");
-        if (r.Succeeded && r.Changes.Count == 0) sb.AppendLine("No project file changed (the package may already be referenced at this version).");
+        if (r.Steps.Count + r.NotRun.Count > 1) sb.AppendLine($"{r.Steps.Count(s => s.Succeeded)} of {r.Steps.Count + r.NotRun.Count} packages added.");
+        foreach (var s in r.Steps)
+        {
+            sb.AppendLine("Command: " + s.Command);
+            sb.AppendLine(s.TimedOut ? "FAILED: the command timed out and was killed."
+                : s.Succeeded ? "Package added." : $"FAILED (exit code {s.ExitCode}).");
+        }
+        // Before the diffs and the output: a long text is cut at the end.
+        if (r.NotRun.Count > 0) sb.AppendLine("Not run because of the failure:").AppendLine(string.Join("\n", r.NotRun.Select(c => "  " + c)));
+        if (r.Steps.All(s => s.Succeeded) && r.Changes.Count == 0) sb.AppendLine("No project file changed (the package may already be referenced at this version).");
+        if (r.Steps.LastOrDefault()?.OutputTail is { } tail) sb.AppendLine().AppendLine("End of the output:").AppendLine(tail);
         foreach (var c in r.Changes) sb.AppendLine().AppendLine(c.Diff);
-        if (r.OutputTail is not null) sb.AppendLine().AppendLine("End of the output:").AppendLine(r.OutputTail);
         return ToolOutput.Bound(sb.ToString().TrimEnd());
     }
 

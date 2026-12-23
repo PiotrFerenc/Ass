@@ -224,17 +224,17 @@ public class ParserEdgeCaseTests
     [InlineData("set_property", "Nullable", "en\0able", null, false)]
     [InlineData("add_item", "Compile", "a.cs", "a\0.cs", false)]
     public void Project_edit_operation_validation(string op, string name, string? value, string? include, bool valid) =>
-        Assert.Equal(valid, new PreviewEditProjectFileQuery("a.csproj", [new ProjectEditOperation(op, name, value, include)]).Validate() is null);
+        Assert.Equal(valid, new PreviewEditProjectFilesQuery([new(["a.csproj"], [new ProjectEditOperation(op, name, value, include)])]).Validate() is null);
 
     [Fact]
     public void Project_edit_rejects_missing_null_and_too_many_operations_and_names_the_allowed_ones()
     {
-        Assert.NotNull(new PreviewEditProjectFileQuery("a.csproj", null!).Validate());
-        var unknown = new PreviewEditProjectFileQuery("a.csproj", [null!]).Validate();
+        Assert.NotNull(new PreviewEditProjectFilesQuery([new(["a.csproj"], null!)]).Validate());
+        var unknown = new PreviewEditProjectFilesQuery([new(["a.csproj"], [null!])]).Validate();
         Assert.Contains("Allowed: add_item, add_package_reference, add_project_reference, remove_item", unknown!.Message);
         var op = new ProjectEditOperation("set_property", "A", "b");
-        Assert.Null(new PreviewEditProjectFileQuery("a.csproj", Enumerable.Repeat(op, 50).ToList()).Validate());
-        Assert.Contains("At most 50", new PreviewEditProjectFileQuery("a.csproj", Enumerable.Repeat(op, 51).ToList()).Validate()!.Message);
+        Assert.Null(new PreviewEditProjectFilesQuery([new(["a.csproj"], Enumerable.Repeat(op, 50).ToList())]).Validate());
+        Assert.Contains("At most 50", new PreviewEditProjectFilesQuery([new(["a.csproj"], Enumerable.Repeat(op, 51).ToList())]).Validate()!.Message);
         Assert.NotNull(new GetDependencyGraphQuery("a\0").Validate());
         Assert.NotNull(new GetDependencyGraphQuery(null, "Domain\0,App").Validate());
         Assert.Equal(["Domain", "App", "Cli"], new GetDependencyGraphQuery(null, "Domain > App>Cli,").LayerList);

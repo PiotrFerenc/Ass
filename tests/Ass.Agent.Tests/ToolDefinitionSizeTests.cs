@@ -47,17 +47,18 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         // create_directory, list_directory and preview_move_file another 440, 157 and 581.
         // The budgets were raised to the measured sizes when copy_paths, move_paths, delete_paths and then edit_files were added.
         // preview_edit_members replaced three member tools: 58 description characters more, 52 parameter description and 209 schema characters fewer.
+        // Lists for nuget_add, run_tests, preview_edit_project_files and preview_move_files: 67 description, 54 parameter description and 301 schema characters more.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
-        Assert.True(all.Descriptions <= 13_734, $"descriptions: {all.Descriptions}");
-        Assert.True(all.ParameterDescriptions <= 7_839, $"parameter descriptions: {all.ParameterDescriptions}");
-        Assert.True(all.Schemas <= 23_746, $"schemas: {all.Schemas}");
+        Assert.True(all.Descriptions <= 13_801, $"descriptions: {all.Descriptions}");
+        Assert.True(all.ParameterDescriptions <= 7_893, $"parameter descriptions: {all.ParameterDescriptions}");
+        Assert.True(all.Schemas <= 24_047, $"schemas: {all.Schemas}");
 
         // A workspace without knowledge base and openspec/ gets 6 tools fewer.
         var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false).Select(host.Tools));
         Assert.Equal(all.Count - 6, core.Count);
-        Assert.True(core.Descriptions <= 12_196, $"descriptions: {core.Descriptions}");
-        Assert.True(core.Schemas <= 22_232, $"schemas: {core.Schemas}");
+        Assert.True(core.Descriptions <= 12_263, $"descriptions: {core.Descriptions}");
+        Assert.True(core.Schemas <= 22_533, $"schemas: {core.Schemas}");
     }
 
     [Fact]

@@ -1,10 +1,11 @@
 using System.Text;
+using Ass.Application.Abstractions;
 using Ass.Application.Models;
 using Ass.Domain.Common;
 
 namespace Ass.Infrastructure.Refactoring.Tests;
 
-/// <summary>preview_move_file: every successful move is compiled again from disk, so a wrong using shows up as an error.</summary>
+/// <summary>preview_move_files: every successful move is compiled again from disk, so a wrong using shows up as an error.</summary>
 public class MoveFileTests : IDisposable
 {
     private readonly Fixture _f = new();
@@ -13,19 +14,80 @@ public class MoveFileTests : IDisposable
 
     private Task<Result<RefactoringPreview>> Preview(string from, string to, string? ns = null) => _f.Refactoring.PreviewMoveFileAsync(from, to, ns, default);
 
-    private async Task<string> Move(string from, string to, string? ns = null)
+    private Task<string> Move(string from, string to, string? ns = null) => Move(new FileMove(from, to, ns));
+
+    private async Task<string> Move(params FileMove[] moves)
     {
-        var p = await Preview(from, to, ns);
+        var p = await _f.Refactoring.PreviewMoveFilesAsync(moves, default);
         Assert.True(p.IsSuccess, p.Error?.ToString());
-        Assert.True(File.Exists(Path.Combine(_f.Dir, from)));     // a preview writes nothing
+        Assert.All(moves, m => Assert.True(Path.Exists(Path.Combine(_f.Dir, m.Path))));     // a preview writes nothing
         var applied = await _f.Refactoring.ApplyAsync(p.Value.PreviewId, default);
         Assert.True(applied.IsSuccess, applied.Error?.ToString());
-        Assert.False(File.Exists(Path.Combine(_f.Dir, from)));
+        Assert.All(moves, m => Assert.False(File.Exists(Path.Combine(_f.Dir, m.Path))));
         await using var lease = await _f.Workspace.AcquireAsync(Ass.Infrastructure.Roslyn.Workspace.WorkspaceScope.WholeSolution, default);
         foreach (var project in lease.Solution.Projects)
             Assert.Empty((await project.GetCompilationAsync())!.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).Select(d => d.ToString()));
         return p.Value.Description;
     }
+
+    // ---- several files
+
+    [Fact]
+    public async Task A_folder_moves_with_its_subfolders_and_leaves_no_trace_of_the_steps_between()
+    {
+        _f.Write("Lib/Old/A.cs", "namespace Lib.Old;\n\npublic class A { public B? B; public Sub.C? C; }\n");
+        _f.Write("Lib/Old/B.cs", "namespace Lib.Old;\n\npublic class B { public A? A; }\n");
+        _f.Write("Lib/Old/Sub/C.cs", "namespace Lib.Old.Sub;\n\npublic class C { public A? A; }\n");
+        _f.Write("Lib/Old/data.json", "{}");
+        _f.Write("App/U.cs", "using System;\nusing Lib.Old;\nusing Lib.Old.Sub;\n\nnamespace App;\n\nclass U { A? a; B? b; C? c; Lib.Old.B? d; }\n");
+        _f.Write("App/Globals.cs", "global using Lib.Old;\n");
+        _f.Write("App/V.cs", "namespace App;\n\nclass V { A? a; }\n");
+
+        var description = await Move(new FileMove("Lib/Old", "Lib/New/Deep"));
+
+        Assert.Equal("namespace Lib.New.Deep;\n\npublic class A { public B? B; public Lib.New.Deep.Sub.C? C; }\n", _f.Read("Lib/New/Deep/A.cs"));   // a name relative to the old namespace is written out
+        Assert.Equal("namespace Lib.New.Deep;\n\npublic class B { public A? A; }\n", _f.Read("Lib/New/Deep/B.cs"));
+        Assert.Equal("namespace Lib.New.Deep.Sub;\n\npublic class C { public A? A; }\n", _f.Read("Lib/New/Deep/Sub/C.cs"));
+        Assert.Equal("using System;\nusing Lib.New.Deep.Sub;\n\nnamespace App;\n\nclass U { A? a; B? b; C? c; Lib.New.Deep.B? d; }\n", _f.Read("App/U.cs"));   // Lib.New.Deep is a global using
+        Assert.Equal("global using Lib.New.Deep;\n", _f.Read("App/Globals.cs"));
+        Assert.Equal("namespace App;\n\nclass V { A? a; }\n", _f.Read("App/V.cs"));
+        Assert.Contains("Namespace 'Lib.Old' becomes 'Lib.New.Deep'.", description);
+        Assert.Contains("1 other file(s) in 'Lib/Old' stay there: data.json.", description);
+        Assert.True(File.Exists(Path.Combine(_f.Dir, "Lib/Old/data.json")));
+    }
+
+    [Fact]
+    public async Task Some_files_of_a_folder_move_and_import_only_what_they_still_need()
+    {
+        _f.Write("Lib/Old/A.cs", "// licence\nnamespace Lib.Old;\n\npublic class A { public B? B; }\n");
+        _f.Write("Lib/Old/B.cs", "namespace Lib.Old;\n\npublic class B { public Stay? S; }\n");
+        _f.Write("Lib/Old/Stay.cs", "namespace Lib.Old;\n\npublic class Stay { }\n");
+        await Move(new FileMove("Lib/Old/A.cs", "Lib/New/A.cs"), new FileMove("Lib/Old/B.cs", "Lib/New/B.cs"));
+        Assert.Equal("// licence\nnamespace Lib.New;\n\npublic class A { public B? B; }\n", _f.Read("Lib/New/A.cs"));   // needed Lib.Old only until B followed
+        Assert.Equal("using Lib.Old;\n\nnamespace Lib.New;\n\npublic class B { public Stay? S; }\n", _f.Read("Lib/New/B.cs"));
+        Assert.Equal("namespace Lib.Old;\n\npublic class Stay { }\n", _f.Read("Lib/Old/Stay.cs"));
+    }
+
+    [Fact]
+    public async Task One_refused_file_refuses_all_and_every_refused_one_is_named()
+    {
+        _f.Write("Lib/Old/A.cs", "namespace Lib.Old;\npublic class A { }\n");
+        _f.Write("Lib/Old/B.cs", "namespace Lib.Old;\npublic class B { }\n");
+        _f.Write("Lib/New/B.cs", "namespace Lib.New;\npublic class X { }\n");
+        var folder = await _f.Refactoring.PreviewMoveFilesAsync([new("Lib/Old", "Lib/New")], default);
+        Assert.Equal("refactoring.batch_refused", folder.Error?.Code);
+        Assert.Contains("1 of 2 files", folder.Error!.Message);
+        Assert.Contains("file 2: [refactoring.target_exists] Lib/Old/B.cs:", folder.Error.Message);
+
+        async Task<string?> Code(params FileMove[] moves) => (await _f.Refactoring.PreviewMoveFilesAsync(moves, default)).Error?.Code;
+        Assert.Equal("refactoring.batch_refused", await Code(new("Lib/Old/A.cs", "Lib/N/T.cs"), new("Lib/Old/B.cs", "Lib/N/T.cs")));   // same target
+        Assert.Equal("refactoring.unsupported", await Code(new("Lib/Old", "Lib/N"), new("Lib/Old/A.cs", "Lib/M/A.cs")));                // twice
+        Assert.Equal("refactoring.unsupported", await Code(new FileMove("Lib/Old", "Lib/N", "X")));
+        Directory.CreateDirectory(Path.Combine(_f.Dir, "Lib/Empty"));
+        Assert.Equal("file.not_in_workspace", await Code(new FileMove("Lib/Empty", "Lib/N")));
+    }
+
+    // ---- one file
 
     [Fact]
     public async Task Namespace_usings_and_qualified_names_follow_the_file_across_projects()

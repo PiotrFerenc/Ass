@@ -134,14 +134,18 @@ public class NuGetCommandsTests
     [Fact]
     public void Add_validation_rejects_outside_and_odd_arguments()
     {
-        Assert.Null(new NuGetAddCommand("src/A/A.csproj", "Foo", "1.0.0-beta.1").Validate());
-        Assert.NotNull(new NuGetAddCommand("../A.csproj", "Foo").Validate());
-        Assert.NotNull(new NuGetAddCommand("/etc/A.csproj", "Foo").Validate());
-        Assert.NotNull(new NuGetAddCommand("src/A", "Foo").Validate());
-        Assert.NotNull(new NuGetAddCommand("A.csproj", "Foo; ls").Validate());
-        Assert.NotNull(new NuGetAddCommand("A.csproj", "-Foo").Validate());
-        Assert.NotNull(new NuGetAddCommand("A.csproj", "Foo", "1.0 --source x").Validate());
-        Assert.NotNull(new NuGetAddCommand("A.csproj", "Foo", "1.0.0", true).Validate());
+        Assert.Null(new NuGetAddCommand([new("src/A/A.csproj", "Foo", "1.0.0-beta.1")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("../A.csproj", "Foo")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("/etc/A.csproj", "Foo")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("src/A", "Foo")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("A.csproj", "Foo; ls")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("A.csproj", "-Foo")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("A.csproj", "Foo", "1.0 --source x")]).Validate());
+        Assert.NotNull(new NuGetAddCommand([new("A.csproj", "Foo", "1.0.0", true)]).Validate());
+        Assert.NotNull(new NuGetAddCommand([]).Validate());
+        Assert.StartsWith("Package 2:", new NuGetAddCommand([new("A.csproj", "Foo"), null!]).Validate()!.Message);
+        Assert.Contains("listed twice", new NuGetAddCommand([new("A.csproj", "Foo"), new("A.csproj", "foo", "2.0.0")]).Validate()!.Message);
+        Assert.Null(new NuGetAddCommand([new("A.csproj", "Foo"), new("B.csproj", "Foo")]).Validate());
         Assert.NotNull(new NuGetSearchQuery("x", 0).Validate());
         Assert.NotNull(new NuGetSearchQuery("x", 101).Validate());
     }
