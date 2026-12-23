@@ -9,25 +9,37 @@ namespace Ass.Infrastructure.Refactoring;
 
 internal sealed class SyntaxEditorService(PreviewFactory previews, ChangeApplier applier, IWorkspaceRoot root) : ISyntaxEditor
 {
-    public Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string path, string memberName, string newMemberSource, CancellationToken ct) =>
-        Run($"Replace member '{memberName}' in {path}", path, (d, c) => MemberEdits.ReplaceAsync(d, memberName, newMemberSource, c), ct);
-
-    public Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string path, string typeName, string memberSource, CancellationToken ct) =>
-        Run($"Insert member into '{typeName}' in {path}", path, (d, c) => MemberEdits.InsertAsync(d, typeName, memberSource, c), ct);
-
-    public Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string path, string typeName, string memberName, CancellationToken ct) =>
-        Run($"Remove member '{memberName}' from '{typeName}' in {path}", path, (d, c) => MemberEdits.RemoveAsync(d, typeName, memberName, c), ct);
+    public Task<Result<RefactoringPreview>> PreviewEditMembersAsync(IReadOnlyList<MemberEdit> edits, CancellationToken ct) =>
+        previews.RunAsync(edits.Count == 1 ? Describe(edits[0]) : $"{edits.Count} member edits:\n  {string.Join("\n  ", edits.Select(Describe))}",
+            Batch.ScopeFor(root, edits.Select(e => e.Path)), async ctx =>
+            {
+                var solution = ctx.Lease.Solution;
+                var refusals = new List<(int, Error)>();
+                for (var i = 0; i < edits.Count; i++)
+                {
+                    var doc = ctx.GetDocument(edits[i].Path);
+                    // The document as the edits before this one left it.
+                    var edited = doc.IsFailure ? Result<Solution>.Fail(doc.Error!) : await RunAsync(solution.GetDocument(doc.Value.Id)!, edits[i], ct);
+                    if (edited.IsFailure) refusals.Add((i, edited.Error!));
+                    else solution = edited.Value;
+                }
+                return refusals.Count > 0 ? Result<Solution>.Fail(Batch.Refused(refusals, edits.Count)) : solution;
+            }, ct);
 
     public Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct) => applier.ApplyAsync(previewId, ct);
 
-    private Task<Result<RefactoringPreview>> Run(string description, string path, Func<Document, CancellationToken, Task<Result<Solution>>> op, CancellationToken ct)
+    private static Task<Result<Solution>> RunAsync(Document doc, MemberEdit e, CancellationToken ct) => e.Op switch
     {
-        var r = root.Resolve(path);
-        var scope = r.IsSuccess ? WorkspaceScope.ProjectContaining(r.Value) : WorkspaceScope.WholeSolution;
-        return previews.RunAsync(description, scope, async ctx =>
-        {
-            var doc = ctx.GetDocument(path);
-            return doc.IsFailure ? Result<Solution>.Fail(doc.Error!) : await op(doc.Value, ct);
-        }, ct);
-    }
+        MemberEdit.Replace => MemberEdits.ReplaceAsync(doc, e.Type, e.Member ?? "", e.Source ?? "", ct),
+        MemberEdit.Insert => MemberEdits.InsertAsync(doc, e.Type ?? "", e.Source ?? "", ct),
+        MemberEdit.Remove => MemberEdits.RemoveAsync(doc, e.Type, e.Member ?? "", ct),
+        _ => Task.FromResult(Result<Solution>.Fail("syntax.unsupported", $"Unknown op '{e.Op}'.")),
+    };
+
+    private static string Describe(MemberEdit e) => e.Op switch
+    {
+        MemberEdit.Replace => $"Replace member '{e.Member}' in {e.Path}",
+        MemberEdit.Insert => $"Insert member into '{e.Type}' in {e.Path}",
+        _ => $"Remove member '{e.Member}'{(e.Type is null ? "" : $" from '{e.Type}'")} in {e.Path}",
+    };
 }

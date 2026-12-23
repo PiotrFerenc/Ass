@@ -16,6 +16,14 @@ public static class Guard
     public static Error? Positive(int? value, string name) =>
         value is <= 0 ? Error.Of(InvalidCode, $"'{name}' must be greater than zero.") : null;
 
+    /// <summary>A list argument must be present, not empty and at most <paramref name="max"/> long.</summary>
+    public static Error? List<T>(IReadOnlyList<T>? value, string name, int max) => value switch
+    {
+        null or { Count: 0 } => Error.Of(InvalidCode, $"'{name}' must not be empty."),
+        { Count: var n } when n > max => Error.Of(InvalidCode, $"'{name}' has {n} entries, at most {max} are allowed; split the list."),
+        _ => null,
+    };
+
     /// <summary>Returns the first non-null error.</summary>
     public static Error? First(params Error?[] errors) => errors.FirstOrDefault(e => e is not null);
 

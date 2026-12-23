@@ -103,10 +103,10 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef s, string n, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string p, int a, int b, string m, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef m, string s, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string p, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string p, string d, int l, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> p, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string p, string d, int? l, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef t, string n, IReadOnlyList<string>? m, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string p, string t, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string p, IReadOnlyList<string> t, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string p, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string p, string d, string? n, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef t, CancellationToken ct) => P();
@@ -118,9 +118,7 @@ internal sealed class FakeSyntaxEditor : ISyntaxEditor
 {
     public Error? Fail { get; set; }
     private Task<Result<RefactoringPreview>> P() => Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("p2", "d", [])) : Result<RefactoringPreview>.Fail(Fail));
-    public Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string p, string m, string s, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string p, string t, string s, CancellationToken ct) => P();
-    public Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string p, string t, string m, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewEditMembersAsync(IReadOnlyList<MemberEdit> e, CancellationToken ct) => P();
     public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
         Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
 }

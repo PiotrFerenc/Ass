@@ -308,6 +308,22 @@ public class PreviewPipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Apply_WhenWritingFailsHalfWay_NamesTheFilesAlreadyChanged()
+    {
+        _f.Write("A.cs", "class A { }\n");
+        Directory.CreateDirectory(Abs("Sub"));
+        var p = await Plan(_ => ChangePlan.Of(edits: [new PlannedEdit(Abs("A.cs"), "class A2 { }\n")],
+            creates: [new PlannedCreate(Abs("Sub/New.cs"), "class New { }\n", "\n")]));
+        Assert.True(p.IsSuccess, p.Error?.ToString());
+
+        Directory.Delete(Abs("Sub"));
+        var applied = await Applier().ApplyAsync(p.Value.PreviewId, default);
+        Assert.Equal("refactoring.write_failed", applied.Error?.Code);
+        Assert.Contains("Already changed: A.cs. The other files were not touched.", applied.Error!.Message);
+        Assert.Equal("class A2 { }\n", _f.Read("A.cs"));
+    }
+
+    [Fact]
     public async Task Apply_WhenWritingFails_ReportsWriteFailed_AndKeepsThePreview()
     {
         _f.Write("A.cs", "class A { }\n");

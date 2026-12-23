@@ -337,6 +337,9 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 - `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
 - `preview_move_file` moves a C# file inside its project and updates its namespace, usings and qualified names in the whole solution. It
   refuses when the result would not compile or when a name would silently refer to something else.
+- `preview_edit_members` replaces, inserts and removes several members in one preview, `preview_organize_usings` takes several files,
+  `preview_move_types_to_files` several types, and `preview_apply_code_fix` without a line fixes every occurrence of a diagnostic in a file or
+  project (only with fixes that support it, from analyzers of the project). Each is one approval that shows all diffs.
 - Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
   preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
   it and answer "apply it" in your next message. It is dropped when newer previews push it out (the newest 32 are kept, 16 for

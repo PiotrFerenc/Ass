@@ -111,14 +111,14 @@ public class HandlerTests
         Assert.True((await h.Mediator.Send(new PreviewRenameQuery(Sym, "B"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewExtractMethodQuery("a.cs", 1, 2, "M"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewChangeSignatureQuery(Sym, "void M()"))).IsSuccess);
-        Assert.True((await h.Mediator.Send(new PreviewOrganizeUsingsQuery("a.cs"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewOrganizeUsingsQuery(["a.cs"]))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewApplyCodeFixQuery("a.cs", "CS0", 1))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "IA", ["M"]))).IsSuccess);
-        Assert.True((await h.Mediator.Send(new PreviewMoveTypeToFileQuery("a.cs", "B"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewMoveTypesToFilesQuery("a.cs", ["B"]))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewRenameFileToTypeQuery("a.cs"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewMoveFileQuery("a.cs", "b/a.cs"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewGenerateTestSkeletonQuery(Sym))).IsSuccess);
-        Assert.Equal("validation.invalid", (await h.Mediator.Send(new PreviewMoveTypeToFileQuery("a.cs", " "))).Error!.Code);
+        Assert.Equal("validation.invalid", (await h.Mediator.Send(new PreviewMoveTypesToFilesQuery("a.cs", [" "]))).Error!.Code);
         Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "", null))).IsFailure);
         Assert.True((await h.Mediator.Send(new ApplyRefactoringCommand("p1"))).IsSuccess);
         h.Refactoring.Fail = Error.Of("refactoring.stale", "s");
@@ -127,9 +127,7 @@ public class HandlerTests
     [Fact] public async Task SyntaxEdits_All()
     {
         var h = new TestHost();
-        Assert.True((await h.Mediator.Send(new PreviewReplaceMemberQuery("a.cs", "M", "void M(){}"))).IsSuccess);
-        Assert.True((await h.Mediator.Send(new PreviewInsertMemberQuery("a.cs", "A", "int x;"))).IsSuccess);
-        Assert.True((await h.Mediator.Send(new PreviewRemoveMemberQuery("a.cs", "A", "M"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewEditMembersQuery([new("replace", "a.cs", Member: "M", Source: "void M(){}"), new("insert", "a.cs", "A", Source: "int x;"), new("remove", "a.cs", "A", "M")]))).IsSuccess);
         Assert.True((await h.Mediator.Send(new ApplySyntaxEditCommand("p2"))).IsSuccess);
         h.Syntax.Fail = Boom;
         Assert.True((await h.Mediator.Send(new ApplySyntaxEditCommand("p2"))).IsFailure);

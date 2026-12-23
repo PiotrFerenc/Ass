@@ -25,25 +25,30 @@ internal static class CodeFixes
         var target = await FindDiagnosticAsync(compilation, tree, analyzers, diagnosticId, lineSpan, ct);
         if (target is null) return Result<Solution>.Fail("refactoring.no_diagnostic", $"Diagnostic {diagnosticId} not found on line {line}.");
 
-        var assemblies = analyzers.Select(a => a.GetType().Assembly).Distinct().ToList();
-        foreach (var asm in assemblies)
+        foreach (var provider in ProvidersFor(analyzers, diagnosticId))
         {
-            foreach (var provider in Providers.GetValue(asm, Discover))
-            {
-                if (!provider.FixableDiagnosticIds.Contains(diagnosticId)) continue;
-
-                var actions = new List<CodeAction>();
-                var context = new CodeFixContext(document, target, (a, _) => actions.Add(a), ct);
-                await provider.RegisterCodeFixesAsync(context);
-                var action = actions.FirstOrDefault();
-                while (action is { NestedActions.Length: > 0 }) action = action.NestedActions[0];
-                if (action is null) continue;
-                foreach (var op in await action.GetOperationsAsync(ct))
-                    if (op is ApplyChangesOperation apply) return apply.ChangedSolution;
-            }
+            if (await FirstActionAsync(provider, document, target, ct) is not { } action) continue;
+            if (await ApplyAsync(action, ct) is { } solution) return solution;
         }
         return Result<Solution>.Fail("refactoring.no_codefix", $"No code fix provider available for {diagnosticId}.");
     }
+
+    /// <summary>The providers of the project's analyzer assemblies that fix the diagnostic, in the order they are tried.</summary>
+    public static IEnumerable<CodeFixProvider> ProvidersFor(ImmutableArray<DiagnosticAnalyzer> analyzers, string diagnosticId) =>
+        analyzers.Select(a => a.GetType().Assembly).Distinct().SelectMany(asm => Providers.GetValue(asm, Discover)).Where(p => p.FixableDiagnosticIds.Contains(diagnosticId));
+
+    /// <summary>The first fix a provider offers; of a group of variants the first one.</summary>
+    public static async Task<CodeAction?> FirstActionAsync(CodeFixProvider provider, Document document, Diagnostic target, CancellationToken ct)
+    {
+        var actions = new List<CodeAction>();
+        await provider.RegisterCodeFixesAsync(new CodeFixContext(document, target, (a, _) => actions.Add(a), ct));
+        var action = actions.FirstOrDefault();
+        while (action is { NestedActions.Length: > 0 }) action = action.NestedActions[0];
+        return action;
+    }
+
+    public static async Task<Solution?> ApplyAsync(CodeAction action, CancellationToken ct) =>
+        (await action.GetOperationsAsync(ct)).OfType<ApplyChangesOperation>().FirstOrDefault()?.ChangedSolution;
 
     /// <summary>
     /// Looks for the diagnostic on the line using only that line's part of the semantic model (compiler first, then the

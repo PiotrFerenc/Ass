@@ -147,7 +147,7 @@ public class ToolAdapterTests
     public async Task File_level_preview_tools_are_read_only_and_document_limits()
     {
         using var host = new ToolHost();
-        foreach (var n in new[] { "preview_extract_interface", "preview_move_type_to_file", "preview_rename_file_to_type", "preview_move_file", "preview_generate_test_skeleton" })
+        foreach (var n in new[] { "preview_extract_interface", "preview_move_types_to_files", "preview_rename_file_to_type", "preview_move_file", "preview_generate_test_skeleton" })
         {
             var t = host.Tools.Single(x => x.Name == n);
             Assert.False(t is ApprovalRequiredAIFunction, n);
@@ -158,7 +158,7 @@ public class ToolAdapterTests
         Assert.Contains("interface_name", schema);
         Assert.Contains("members", schema);
         Assert.Contains("Preview id: p5", await host.Call("preview_extract_interface", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("interface_name", "IFoo")));
-        Assert.Contains("Preview id: p6", await host.Call("preview_move_type_to_file", ("path", "Foo.cs"), ("type_name", "Bar")));
+        Assert.Contains("Preview id: p6", await host.Call("preview_move_types_to_files", ("path", "Foo.cs"), ("type_names", new[] { "Bar", "Baz" })));
         Assert.Contains("Preview id: move:Foo.cs:X/Foo.cs:", await host.Call("preview_move_file", ("path", "Foo.cs"), ("destination", "X/Foo.cs"), ("new_namespace", " ")));
         var renameError = await host.Call("preview_rename_file_to_type", ("path", "Foo.cs"));
         Assert.StartsWith("ERROR [refactoring.multiple_types]", renameError);
@@ -216,7 +216,8 @@ public class ApprovalSupportTests
         using var host = new ToolHost();
         var p = host.Services.GetRequiredService<IApprovalPreviewProvider>();
         await host.Call("preview_rename", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("new_name", "Baz"));
-        await host.Call("preview_replace_member", ("path", "Foo.cs"), ("member_name", "Bar"), ("new_member_source", "void Bar(){}"));
+        await host.Call("preview_edit_members",
+            ("edits", System.Text.Json.JsonDocument.Parse("""[{"op":"replace","path":"Foo.cs","member":"Bar","source":"void Bar(){}"}]""").RootElement));
         Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
         Assert.Contains("SYNTAX-DIFF", await p.GetDiffAsync("apply_syntax_edit", new Dictionary<string, object?> { ["preview_id"] = "s1" }, default));
 

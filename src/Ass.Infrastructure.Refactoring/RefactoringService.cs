@@ -31,14 +31,26 @@ internal sealed class RefactoringService(PreviewFactory previews, ChangeApplier 
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct) =>
         previews.RunAsync("Change signature", WorkspaceScope.WholeSolution, ctx => ChangeSignature.RunAsync(ctx, method, newSignature, ct), ct);
 
-    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct) =>
-        previews.RunAsync($"Organize usings in {path}", ScopeFor(path), async ctx =>
-        {
-            var doc = ctx.GetDocument(path);
-            return doc.IsFailure ? Result<Solution>.Fail(doc.Error!) : await OrganizeUsings.RunAsync(doc.Value, ct);
-        }, ct);
+    public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> paths, CancellationToken ct) =>
+        previews.RunAsync(paths.Count == 1 ? $"Organize usings in {paths[0]}" : $"Organize usings in {paths.Count} files", Batch.ScopeFor(root, paths),
+            ctx => OrganizeUsings.RunAsync(ctx, paths, ct), ct);
 
-    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct) =>
+    public Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int? line, CancellationToken ct) =>
+        line is { } single ? PreviewSingleFixAsync(path, diagnosticId, single, ct) : PreviewFixAllAsync(path, diagnosticId, ct);
+
+    private Task<Result<RefactoringPreview>> PreviewFixAllAsync(string path, string diagnosticId, CancellationToken ct)
+    {
+        var found = 0;
+        return previews.RunAsync($"Code fix {diagnosticId} everywhere in {path}", ScopeFor(path), async ctx =>
+        {
+            var fix = await FixAll.RunAsync(ctx, path, diagnosticId, ct);
+            if (fix.IsFailure) return Result<Solution>.Fail(fix.Error!);
+            found = fix.Value.Found;
+            return fix.Value.Solution;
+        }, ct, () => $"{found} occurrence(s) found; run get_diagnostics after applying to see any the fix left out");
+    }
+
+    private Task<Result<RefactoringPreview>> PreviewSingleFixAsync(string path, string diagnosticId, int line, CancellationToken ct) =>
         previews.RunAsync($"Code fix {diagnosticId} in {path}:{line}", ScopeFor(path), async ctx =>
         {
             var doc = ctx.GetDocument(path);
@@ -48,8 +60,8 @@ internal sealed class RefactoringService(PreviewFactory previews, ChangeApplier 
     public Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct) =>
         previews.PlanAsync($"Extract interface '{interfaceName}'", WorkspaceScope.WholeSolution, ctx => FileRefactorings.ExtractInterfaceAsync(ctx, type, interfaceName, members, ct), ct);
 
-    public Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct) =>
-        previews.PlanAsync($"Move type '{typeName}' out of {path}", ScopeFor(path), ctx => FileRefactorings.MoveTypeToFileAsync(ctx, path, typeName, ct), ct);
+    public Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string path, IReadOnlyList<string> typeNames, CancellationToken ct) =>
+        previews.PlanAsync($"Move {(typeNames.Count == 1 ? "type" : "types")} {string.Join(", ", typeNames.Select(t => $"'{t}'"))} out of {path}", ScopeFor(path), ctx => FileRefactorings.MoveTypesToFilesAsync(ctx, path, typeNames, ct), ct);
 
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct) =>
         previews.PlanAsync($"Rename file {path} to match its type", ScopeFor(path), ctx => FileRefactorings.RenameFileToTypeAsync(ctx, path, ct), ct);

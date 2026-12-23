@@ -33,8 +33,11 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
     public Microsoft.CodeAnalysis.CSharp.CSharpParseOptions? ParseOptions { get; set; }
     public List<(string From, string To)> References { get; } = [];
 
+    public WorkspaceScope? LastScope { get; private set; }
+
     public Task<IWorkspaceLease> AcquireAsync(WorkspaceScope scope, CancellationToken ct)
     {
+        LastScope = scope;
         var ws = new AdhocWorkspace(MefHostServices.DefaultHost);
         var trusted = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         var refs = trusted.Where(p => Path.GetFileNameWithoutExtension(p) is "System.Private.CoreLib" or "System.Runtime" or "System.Console" or "System.Collections" or "System.Linq")
@@ -82,7 +85,7 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
     {
         public Solution Solution => ws.CurrentSolution;
         public Document? FindDocument(string absolutePath) => Solution.Projects.SelectMany(p => p.Documents).FirstOrDefault(d => d.FilePath == absolutePath);
-        public Project? FindProject(string absolutePath) => FindDocument(absolutePath)?.Project;
+        public Project? FindProject(string absolutePath) => FindDocument(absolutePath)?.Project ?? Solution.Projects.FirstOrDefault(p => p.FilePath == absolutePath);
         public ValueTask DisposeAsync() { ws.Dispose(); return ValueTask.CompletedTask; }
     }
 
@@ -94,6 +97,19 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
             return Encoding.UTF8.GetString(b, skip, b.Length - skip);
         }
     }
+}
+
+/// <summary>The one-entry forms, for the many tests that are about a single edit.</summary>
+internal static class SingleEntry
+{
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewReplaceMemberAsync(this ISyntaxEditor ed, string path, string member, string source, CancellationToken ct) =>
+        ed.PreviewEditMembersAsync([new(MemberEdit.Replace, path, null, member, source)], ct);
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewInsertMemberAsync(this ISyntaxEditor ed, string path, string type, string source, CancellationToken ct) =>
+        ed.PreviewEditMembersAsync([new(MemberEdit.Insert, path, type, null, source)], ct);
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewRemoveMemberAsync(this ISyntaxEditor ed, string path, string type, string member, CancellationToken ct) =>
+        ed.PreviewEditMembersAsync([new(MemberEdit.Remove, path, type, member)], ct);
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewOrganizeUsingsAsync(this IRefactoringService svc, string path, CancellationToken ct) => svc.PreviewOrganizeUsingsAsync([path], ct);
+    public static Task<Result<Application.Models.RefactoringPreview>> PreviewMoveTypeToFileAsync(this IRefactoringService svc, string path, string type, CancellationToken ct) => svc.PreviewMoveTypesToFilesAsync(path, [type], ct);
 }
 
 internal sealed class Fixture : IDisposable

@@ -24,12 +24,12 @@ public sealed record PreviewChangeSignatureQuery(SymbolRef Method, string NewSig
     public Error? Validate() => Guard.First(SymbolRefValidation.Validate(Method), Guard.NotBlank(NewSignature, nameof(NewSignature)));
 }
 
-public sealed record PreviewOrganizeUsingsQuery(string Path) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+public sealed record PreviewOrganizeUsingsQuery(IReadOnlyList<string> Paths) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
-    public Error? Validate() => Guard.Path(Path, nameof(Path));
+    public Error? Validate() => Guard.List(Paths, nameof(Paths), 100) ?? Guard.First([.. Paths.Select(p => Guard.Path(p, nameof(Paths)))]);
 }
 
-public sealed record PreviewApplyCodeFixQuery(string Path, string DiagnosticId, int Line) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+public sealed record PreviewApplyCodeFixQuery(string Path, string DiagnosticId, int? Line = null) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
     public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.NotBlank(DiagnosticId, nameof(DiagnosticId)), Guard.Positive(Line, nameof(Line)));
 }
@@ -39,9 +39,11 @@ public sealed record PreviewExtractInterfaceQuery(SymbolRef Type, string Interfa
     public Error? Validate() => Guard.First(SymbolRefValidation.Validate(Type), Guard.NotBlank(InterfaceName, nameof(InterfaceName)), Guard.NoNul(InterfaceName, nameof(InterfaceName)));
 }
 
-public sealed record PreviewMoveTypeToFileQuery(string Path, string TypeName) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+public sealed record PreviewMoveTypesToFilesQuery(string Path, IReadOnlyList<string> TypeNames) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
-    public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.NotBlank(TypeName, nameof(TypeName)), Guard.NoNul(TypeName, nameof(TypeName)));
+    public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.List(TypeNames, nameof(TypeNames), 100))
+        ?? Guard.First([.. TypeNames.Select(t => Guard.Path(t, nameof(TypeNames)))])
+        ?? (TypeNames.Distinct(StringComparer.Ordinal).Count() < TypeNames.Count ? Error.Of(Guard.InvalidCode, "'TypeNames' names a type twice.") : null);
 }
 
 public sealed record PreviewRenameFileToTypeQuery(string Path) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
@@ -83,7 +85,7 @@ internal sealed class PreviewChangeSignatureHandler(IRefactoringService svc) : I
 
 internal sealed class PreviewOrganizeUsingsHandler(IRefactoringService svc) : IRequestHandler<PreviewOrganizeUsingsQuery, Result<RefactoringPreview>>
 {
-    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewOrganizeUsingsQuery r, CancellationToken ct) => await svc.PreviewOrganizeUsingsAsync(r.Path, ct);
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewOrganizeUsingsQuery r, CancellationToken ct) => await svc.PreviewOrganizeUsingsAsync(r.Paths, ct);
 }
 
 internal sealed class PreviewApplyCodeFixHandler(IRefactoringService svc) : IRequestHandler<PreviewApplyCodeFixQuery, Result<RefactoringPreview>>
@@ -103,9 +105,9 @@ internal sealed class PreviewExtractInterfaceHandler(IRefactoringService svc) : 
         await svc.PreviewExtractInterfaceAsync(r.Type, r.InterfaceName, r.Members, ct);
 }
 
-internal sealed class PreviewMoveTypeToFileHandler(IRefactoringService svc) : IRequestHandler<PreviewMoveTypeToFileQuery, Result<RefactoringPreview>>
+internal sealed class PreviewMoveTypesToFilesHandler(IRefactoringService svc) : IRequestHandler<PreviewMoveTypesToFilesQuery, Result<RefactoringPreview>>
 {
-    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewMoveTypeToFileQuery r, CancellationToken ct) => await svc.PreviewMoveTypeToFileAsync(r.Path, r.TypeName, ct);
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewMoveTypesToFilesQuery r, CancellationToken ct) => await svc.PreviewMoveTypesToFilesAsync(r.Path, r.TypeNames, ct);
 }
 
 internal sealed class PreviewRenameFileToTypeHandler(IRefactoringService svc) : IRequestHandler<PreviewRenameFileToTypeQuery, Result<RefactoringPreview>>

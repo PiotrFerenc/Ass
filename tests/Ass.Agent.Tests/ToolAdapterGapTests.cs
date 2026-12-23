@@ -48,8 +48,9 @@ public class CoreToolAdapterTests
         var cache = host.Services.GetRequiredService<PreviewCache>();
         var signature = await host.Call("preview_change_signature", ("path", null), ("line", null), ("column", null), ("qualified_name", "Ns.Foo.Bar"), ("new_signature", "int Bar(int a = 0)"));
         Assert.StartsWith("Preview id: p2", signature);
-        Assert.StartsWith("Preview id: p3", await host.Call("preview_organize_usings", ("path", "Foo.cs")));
+        Assert.StartsWith("Preview id: p3", await host.Call("preview_organize_usings", ("paths", new[] { "Foo.cs" })));
         Assert.StartsWith("Preview id: p4", await host.Call("preview_apply_code_fix", ("path", "Foo.cs"), ("diagnostic_id", "CS8019"), ("line", 1)));
+        Assert.StartsWith("Preview id: p4", await host.Call("preview_apply_code_fix", ("path", "P.csproj"), ("diagnostic_id", "CS8019")));
         foreach (var id in new[] { "p2", "p3", "p4" }) Assert.Contains("+Baz", cache.Get(id));
     }
 
@@ -57,9 +58,9 @@ public class CoreToolAdapterTests
     public async Task A_failed_member_edit_preview_is_an_error_without_a_limits_line_and_stores_nothing()
     {
         using var host = new ToolHost();
-        var insert = await host.Call("preview_insert_member", ("path", "Foo.cs"), ("type_name", "Nope"), ("member_source", "void M(){}"));
+        var insert = await host.Call("preview_edit_members", ("edits", new[] { new MemberEdit("insert", "Foo.cs", "Nope", Source: "void M(){}") }));
         Assert.Equal("ERROR [syntax.type_not_found]: x", insert);
-        var remove = await host.Call("preview_remove_member", ("path", "Foo.cs"), ("type_name", "Nope"), ("member_name", "M"));
+        var remove = await host.Call("preview_edit_members", ("edits", new[] { new MemberEdit("remove", "Foo.cs", "Nope", "M") }));
         Assert.Equal("ERROR [syntax.type_not_found]: x", remove);
         Assert.Null(host.Services.GetRequiredService<PreviewCache>().Get("s1"));
     }
@@ -78,8 +79,8 @@ public class CoreToolAdapterTests
         var error = Error.Of("refactoring.unsupported", "no");
         Assert.Equal("ERROR [refactoring.unsupported]: no", ToolCatalog.ErrorWithLimits(error, null));
         Assert.Equal("ERROR [refactoring.unsupported]: no", ToolCatalog.ErrorWithLimits(error, ToolNames.PreviewRename));
-        Assert.Equal("ERROR [refactoring.unsupported]: no\nLimits of preview_move_type_to_file: " + ToolCatalog.Limits[ToolNames.PreviewMoveTypeToFile],
-            ToolCatalog.ErrorWithLimits(error, ToolNames.PreviewMoveTypeToFile));
+        Assert.Equal("ERROR [refactoring.unsupported]: no\nLimits of preview_move_types_to_files: " + ToolCatalog.Limits[ToolNames.PreviewMoveTypesToFiles],
+            ToolCatalog.ErrorWithLimits(error, ToolNames.PreviewMoveTypesToFiles));
         Assert.All(ToolCatalog.Limits.Keys, k => Assert.Contains(k, ToolNames.All));
     }
 

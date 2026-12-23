@@ -22,6 +22,34 @@ internal sealed record OperationContext(IWorkspaceLease Lease, IWorkspaceRoot Ro
     }
 }
 
+/// <summary>Helpers of operations that take a list.</summary>
+internal static class Batch
+{
+    /// <summary>A single refusal keeps its own code; of several entries the error names every refused one, and none is applied.</summary>
+    public static Error Refused(IReadOnlyList<(int Index, Error Error)> refusals, int count) => count == 1
+        ? refusals[0].Error
+        : Error.Of("refactoring.batch_refused", $"No preview was made; {refusals.Count} of {count} entries are refused:"
+            + string.Concat(refusals.Take(20).Select(r => $"\n  entry {r.Index + 1}: [{r.Error.Code}] {r.Error.Message}"))
+            + (refusals.Count > 20 ? $"\n  ... and {refusals.Count - 20} more" : ""));
+
+    /// <summary>One project when all files belong to it (which also works without a solution file), otherwise the whole solution.</summary>
+    public static WorkspaceScope ScopeFor(IWorkspaceRoot root, IEnumerable<string> paths)
+    {
+        var files = paths.Select(root.Resolve).Where(r => r.IsSuccess).Select(r => r.Value).Distinct(StringComparer.Ordinal).ToList();
+        if (files.Count == 0) return WorkspaceScope.WholeSolution;
+        var one = files.Count == 1 || (ProjectDirectory(root, files[0]) is { } first && files.TrueForAll(f => ProjectDirectory(root, f) == first));
+        return one ? WorkspaceScope.ProjectContaining(files[0]) : WorkspaceScope.WholeSolution;
+    }
+
+    /// <summary>The nearest directory above the file that holds a project file, the way the workspace picks the project of a file.</summary>
+    private static string? ProjectDirectory(IWorkspaceRoot root, string file)
+    {
+        for (var dir = Path.GetDirectoryName(file); dir is not null && root.Resolve(dir).IsSuccess; dir = Path.GetDirectoryName(dir))
+            if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.csproj").Any()) return dir;
+        return null;
+    }
+}
+
 internal sealed record PlannedEdit(string AbsolutePath, string NewText);
 internal sealed record PlannedCreate(string AbsolutePath, string Text, string LineEnding);
 /// <param name="NewText">New content of the renamed file; null when only the path changes.</param>
@@ -45,7 +73,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
 {
     public async Task<Result<RefactoringPreview>> RunAsync(
         string description, WorkspaceScope scope,
-        Func<OperationContext, Task<Result<Solution>>> operation, CancellationToken ct)
+        Func<OperationContext, Task<Result<Solution>>> operation, CancellationToken ct, Func<string>? note = null)
     {
         IWorkspaceLease lease;
         try { lease = await workspace.AcquireAsync(scope, ct); }
@@ -60,6 +88,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { return Result<RefactoringPreview>.Fail("refactoring.failed", ex.Message); }
             if (produced.IsFailure) return Result<RefactoringPreview>.Fail(produced.Error!);
+            if (note is not null) description += ". " + note();   // something only the finished operation knows
             return await BuildAsync(description, lease.Solution, produced.Value, ct);
         }
     }

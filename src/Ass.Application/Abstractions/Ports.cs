@@ -126,10 +126,14 @@ public interface IRefactoringService
     Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct);
-    Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(string path, CancellationToken ct);
-    Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int line, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> paths, CancellationToken ct);
+    /// <summary>
+    /// The fix for the diagnostic on one line, or, without a line, for every occurrence in the file (or in the project when the path is a
+    /// .csproj). The latter needs a fix that supports being applied everywhere ("refactoring.no_fix_all" otherwise).
+    /// </summary>
+    Task<Result<RefactoringPreview>> PreviewApplyCodeFixAsync(string path, string diagnosticId, int? line, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct);
-    Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct);
+    Task<Result<RefactoringPreview>> PreviewMoveTypesToFilesAsync(string path, IReadOnlyList<string> typeNames, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct);
     /// <summary>Moves a C# file inside its project; the namespace follows the folders (or is <paramref name="newNamespace"/>) and all references are updated.</summary>
     Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct);
@@ -138,12 +142,20 @@ public interface IRefactoringService
     Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
 }
 
+/// <summary>One edit of a type member.</summary>
+/// <param name="Op">replace (needs member and source), insert (type and source; added at the end of the type) or remove (member).</param>
+/// <param name="Type">Type name, qualified by its outer types when needed ("Outer.Inner"); optional for replace and remove.</param>
+/// <param name="Member">"Name" or "Type.Name"; one overload is picked by its parameter types: "Name(int, string)".</param>
+public sealed record MemberEdit(string Op, string Path, string? Type = null, string? Member = null, string? Source = null)
+{
+    public const string Replace = "replace", Insert = "insert", Remove = "remove";
+}
+
 /// <summary>Syntax-tree based edits (FR-R4) that preserve formatting. Same preview/apply contract.</summary>
 public interface ISyntaxEditor
 {
-    Task<Result<RefactoringPreview>> PreviewReplaceMemberAsync(string path, string memberName, string newMemberSource, CancellationToken ct);
-    Task<Result<RefactoringPreview>> PreviewInsertMemberAsync(string path, string typeName, string memberSource, CancellationToken ct);
-    Task<Result<RefactoringPreview>> PreviewRemoveMemberAsync(string path, string typeName, string memberName, CancellationToken ct);
+    /// <summary>One preview for all edits. They apply in order, each to the result of the one before; nothing is previewed when one does not apply.</summary>
+    Task<Result<RefactoringPreview>> PreviewEditMembersAsync(IReadOnlyList<MemberEdit> edits, CancellationToken ct);
     Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
 }
 

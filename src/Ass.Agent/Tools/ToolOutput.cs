@@ -232,5 +232,6 @@ internal static partial class ToolOutput
     /// </summary>
     public static string Applied(AppliedRefactoring a) => AppliedPrefix + string.Join(", ", a.ChangedFiles);
 
-    public static string PreviewDiffText(RefactoringPreview p) => Bound(string.Join("\n\n", p.Diffs.Select(Diff)));
+    /// <summary>The approval prompt of an apply tool: all diffs, uncut, so that no change is approved unseen (the prompt folds long diffs).</summary>
+    public static string PreviewDiffText(RefactoringPreview p) => string.Join("\n\n", p.Diffs.Select(Diff));
 }
