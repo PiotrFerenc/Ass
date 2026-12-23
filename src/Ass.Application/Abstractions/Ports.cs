@@ -85,20 +85,6 @@ public interface IGitService
     }
     Task<Result<string>> CommitAsync(string message, IReadOnlyList<string>? paths, CancellationToken ct);
     Task<Result> CreateBranchAsync(string name, CancellationToken ct);
-
-    /// <summary>All worktrees of the repository; the ones lying directly in the directory Ass manages are marked.</summary>
-    Task<Result<GitWorktreeList>> ListWorktreesAsync(CancellationToken ct);
-    /// <summary>
-    /// Creates a worktree named <paramref name="name"/> in the directory Ass manages (always outside the workspace; the caller never
-    /// chooses the location). Checks out the existing local <paramref name="branch"/>, or creates a branch called <paramref name="name"/>
-    /// at <paramref name="baseRef"/> (default HEAD). Nothing in the current working tree changes.
-    /// </summary>
-    Task<Result<GitWorktreeAdded>> AddWorktreeAsync(string name, string? branch, string? baseRef, CancellationToken ct);
-    /// <summary>
-    /// Removes a worktree Ass manages; its branch stays. Fails when it has uncommitted or untracked changes, unless
-    /// <paramref name="discardChanges"/> is true: then they are deleted for good.
-    /// </summary>
-    Task<Result<GitWorktreeRemoved>> RemoveWorktreeAsync(string name, bool discardChanges, CancellationToken ct);
 }
 
 public interface ICheckpointService
@@ -106,19 +92,6 @@ public interface ICheckpointService
     Task<Result<Checkpoint>> CreateAsync(string label, CancellationToken ct);   // hidden ref, does not touch the user's branch
     Task<Result<IReadOnlyList<Checkpoint>>> ListAsync(CancellationToken ct);
     Task<Result<RestoreReport>> RestoreAsync(string checkpointId, CancellationToken ct);       // used by /undo
-
-    /// <summary>
-    /// What changed from the commit <paramref name="baseRef"/> ("HEAD", a branch, a commit id) to the working tree as it is now, as a
-    /// unified diff without context lines: staged and unstaged changes of tracked files, untracked files as new files, ignored files
-    /// left out, renames detected, paths relative to the workspace. <paramref name="pathPattern"/> ("*" and a file-name ending, such as "*.cs")
-    /// limits the files. Nothing in the repository the user sees changes. The default says the operation is not available.
-    /// </summary>
-    Task<Result<string>> DiffWorkingTreeAsync(string baseRef, string? pathPattern, CancellationToken ct) =>
-        Task.FromResult(Result<string>.Fail("checkpoint.diff_unsupported", "This checkpoint service cannot diff the working tree."));
-
-    /// <summary>Like <see cref="DiffWorkingTreeAsync"/>, from the state a checkpoint recorded (untracked files of that moment included).</summary>
-    Task<Result<string>> DiffSinceCheckpointAsync(string checkpointId, string? pathPattern, CancellationToken ct) =>
-        Task.FromResult(Result<string>.Fail("checkpoint.diff_unsupported", "This checkpoint service cannot diff the working tree."));
 }
 
 public interface ICodeNavigation
@@ -151,6 +124,8 @@ public interface IRefactoringService
     Task<Result<RefactoringPreview>> PreviewExtractInterfaceAsync(SymbolRef type, string interfaceName, IReadOnlyList<string>? members, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewMoveTypeToFileAsync(string path, string typeName, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string path, CancellationToken ct);
+    /// <summary>Moves a C# file inside its project; the namespace follows the folders (or is <paramref name="newNamespace"/>) and all references are updated.</summary>
+    Task<Result<RefactoringPreview>> PreviewMoveFileAsync(string path, string destination, string? newNamespace, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct);
     /// <summary>Rejects with "refactoring.stale" when files changed after the preview.</summary>
     Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);

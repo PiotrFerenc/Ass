@@ -101,6 +101,19 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     var r = await mediator.Send(new PreviewEditFileQuery(path, oldText, newText, ToolArgs.Bool(arguments, "replace_all")), ct).ConfigureAwait(false);
                     return r.IsSuccess ? ToolOutput.Bound(r.Value.UnifiedDiff) : ToolOutput.Error(r.Error!);
                 }
+                case ToolNames.CopyPath:
+                case ToolNames.MovePath:
+                case ToolNames.DeletePath:
+                case ToolNames.CreateDirectory:
+                {
+                    var source = ToolArgs.Str(arguments, toolName is ToolNames.DeletePath or ToolNames.CreateDirectory ? "path" : "source");
+                    if (source is null) return null;
+                    var kind = toolName switch { ToolNames.CopyPath => PathOperationKind.Copy, ToolNames.MovePath => PathOperationKind.Move,
+                        ToolNames.CreateDirectory => PathOperationKind.CreateDirectory, _ => PathOperationKind.Delete };
+                    var operation = new PathOperation(kind, source, ToolArgs.Str(arguments, "destination"), ToolArgs.Bool(arguments, "overwrite"), ToolArgs.Bool(arguments, "recursive"));
+                    var r = await mediator.Send(new PreviewPathOperationQuery(operation), ct).ConfigureAwait(false);
+                    return r.IsSuccess ? ToolOutput.PathPreview(r.Value) : ToolOutput.Error(r.Error!);
+                }
                 case ToolNames.ApplyRefactoring:
                 case ToolNames.ApplySyntaxEdit:
                 case ToolNames.ApplyProjectEdit:
@@ -112,10 +125,6 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     return await GitSummaryAsync(ToolArgs.Str(arguments, "message"), ct).ConfigureAwait(false);
                 case ToolNames.GitCreateBranch:
                     return $"Create branch '{ToolArgs.Str(arguments, "name")}' and switch to it.";
-                case ToolNames.GitWorktreeAdd:
-                    return WorktreeAddText(ToolArgs.Str(arguments, "name"), Blank(ToolArgs.Str(arguments, "branch")), Blank(ToolArgs.Str(arguments, "base")));
-                case ToolNames.GitWorktreeRemove:
-                    return WorktreeRemoveText(ToolArgs.Str(arguments, "name"), ToolArgs.Bool(arguments, "discard_changes"));
                 case ToolNames.RunShell:
                     return ToolArgs.Str(arguments, "command");
                 default:
@@ -128,19 +137,6 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
             return $"(preview unavailable: {ex.Message})";
         }
     }
-
-    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
-
-    /// <summary>The location is not an argument, so the preview says where Ass puts worktrees instead of echoing a path the model chose.</summary>
-    private static string WorktreeAddText(string? name, string? branch, string? start) =>
-        $"Create git worktree '{name}' outside the workspace (in '<repository>.worktrees' beside the repository, or in Ass:WorktreesDirectory), " +
-        (branch is not null ? $"checking out the existing branch '{branch}'." : $"on a NEW branch '{name}' starting at {start ?? "HEAD"}.") +
-        "\nThe current working tree and branch are not changed.";
-
-    private static string WorktreeRemoveText(string? name, bool discardChanges) => discardChanges
-        ? $"Remove git worktree '{name}' and DISCARD ITS CHANGES: every uncommitted and untracked file in that worktree will be lost. " +
-          "They cannot be restored (/undo does not cover other worktrees).\nThe branch and its commits are kept. This call is asked for every time; \"always allow\" does not remember it."
-        : $"Remove git worktree '{name}' (its directory is deleted; the branch and its commits are kept).\nGit refuses when the worktree has uncommitted or untracked changes, so nothing is lost.";
 
     private async Task<string> GitSummaryAsync(string? message, CancellationToken ct)
     {
@@ -158,41 +154,12 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
     }
 }
 
-/// <summary>
-/// Calls whose approval is never turned into a standing rule, whatever the user picks: a rule keyed by the exact arguments would still
-/// approve the next identical call silently, and for these every single call destroys something that cannot be brought back.
-/// </summary>
-public static class OneTimeApproval
+/// <summary>Tools whose approval never becomes a rule for the whole tool.</summary>
+public static class StandingApproval
 {
-    /// <summary>
-    /// True for git_worktree_remove that discards changes (uncommitted work in that worktree is deleted). Read defensively: anything
-    /// but an absent or plainly false discard_changes counts, so an oddly typed value can never slip past as "harmless".
-    /// </summary>
-    public static bool IsRequired(string toolName, IReadOnlyDictionary<string, object?>? arguments)
-    {
-        if (toolName != ToolNames.GitWorktreeRemove || arguments is null || !arguments.TryGetValue("discard_changes", out var value)) return false;
-        return value switch
-        {
-            null or false => false,
-            JsonElement { ValueKind: JsonValueKind.False or JsonValueKind.Null or JsonValueKind.Undefined } => false,
-            string s => NotFalse(s),
-            JsonElement { ValueKind: JsonValueKind.String } e => NotFalse(e.GetString()),
-            _ => true,
-        };
-    }
-
-    private static bool NotFalse(string? text) => !bool.TryParse(text, out var value) || value;
-
-    /// <summary>
-    /// "Always allow" becomes a single approval for such a call, and a rule for the whole tool becomes one for the exact arguments
-    /// (so a remembered plain removal never covers a later one that discards changes). Every other decision is returned unchanged.
-    /// </summary>
-    public static ApprovalDecision Narrow(ApprovalDecision decision, string toolName, IReadOnlyDictionary<string, object?>? arguments)
-    {
-        if (decision is not (ApprovalDecision.AlwaysApproveTool or ApprovalDecision.AlwaysApproveToolWithArguments)) return decision;
-        if (IsRequired(toolName, arguments)) return ApprovalDecision.Approve;
-        return toolName == ToolNames.GitWorktreeRemove ? ApprovalDecision.AlwaysApproveToolWithArguments : decision;
-    }
+    /// <summary>A rule for deletions covers the exact arguments only, so one approved deletion never covers another path. Every other decision is returned unchanged.</summary>
+    public static ApprovalDecision Narrow(ApprovalDecision decision, string toolName) =>
+        decision == ApprovalDecision.AlwaysApproveTool && toolName == ToolNames.DeletePath ? ApprovalDecision.AlwaysApproveToolWithArguments : decision;
 }
 
 /// <summary>

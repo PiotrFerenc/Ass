@@ -14,6 +14,7 @@ public static class EnvironmentInfrastructureExtensions
         services.TryAddSingleton<WorkspaceRoot>();
         services.TryAddSingleton<IWorkspaceRoot>(sp => sp.GetRequiredService<WorkspaceRoot>());
         services.TryAddSingleton<IFileSystem, FileSystemService>();
+        services.TryAddSingleton<IPathOperations, PathOperationsService>();
         services.TryAddSingleton<IShellRunner, ShellRunner>();
         services.TryAddSingleton<IKnowledgeBase>(sp =>
         {

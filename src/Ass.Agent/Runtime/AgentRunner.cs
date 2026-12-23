@@ -65,15 +65,14 @@ internal sealed class AgentRunner(
     // Tools that change the workspace (files, project files, packages, migrations) and the tools that verify the result.
     private static readonly HashSet<string> MutatingTools = new(StringComparer.Ordinal)
     {
-        Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
+        Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.CopyPath, Tools.ToolNames.MovePath, Tools.ToolNames.DeletePath,
+        Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
         Tools.ToolNames.ApplyProjectEdit, Tools.ToolNames.ApplyFormatCode, Tools.ToolNames.NuGetAdd,
         Tools.ToolNames.EfAddMigration, Tools.ToolNames.EfRemoveMigration,
     };
     private static readonly HashSet<string> VerifyingTools = new(StringComparer.Ordinal)
     {
         Tools.ToolNames.BuildProject, Tools.ToolNames.RunTests, Tools.ToolNames.RunAffectedTests,
-        // coverage_run runs the tests too and starts its answer with the same outcome line as run_tests.
-        Tools.ToolNames.CoverageRun,
     };
     internal const string VerificationReminder = "[Note from the application: You changed files but did not build. Run build_project (and the relevant tests) before finishing, or state explicitly why that is not possible.]";
 
@@ -285,7 +284,7 @@ internal sealed class AgentRunner(
                     var request = new ToolApprovalRequest(req.RequestId, toolName, args, diff);
                     await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
                     // Enforced here, where standing rules are created, not only in the prompt: no approval handler can make a destructive call permanent.
-                    var decision = Tools.OneTimeApproval.Narrow(await approvals.DecideAsync(request, ct).ConfigureAwait(false), toolName, args);
+                    var decision = Tools.StandingApproval.Narrow(await approvals.DecideAsync(request, ct).ConfigureAwait(false), toolName);
                     await writer.WriteAsync(new ApprovalResolved(req.RequestId, toolName, decision), CancellationToken.None).ConfigureAwait(false);
                     if (decision == ApprovalDecision.Reject) rejected.Add(req.ToolCall.CallId);
                     responses.Add(decision switch

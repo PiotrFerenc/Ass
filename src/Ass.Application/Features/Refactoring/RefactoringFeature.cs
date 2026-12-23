@@ -49,6 +49,11 @@ public sealed record PreviewRenameFileToTypeQuery(string Path) : IRequest<Result
     public Error? Validate() => Guard.Path(Path, nameof(Path));
 }
 
+public sealed record PreviewMoveFileQuery(string Path, string Destination, string? NewNamespace = null) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+{
+    public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.Path(Destination, nameof(Destination)), Guard.NoNul(NewNamespace, nameof(NewNamespace)));
+}
+
 public sealed record PreviewGenerateTestSkeletonQuery(SymbolRef Target) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
     public Error? Validate() => SymbolRefValidation.Validate(Target);
@@ -106,6 +111,11 @@ internal sealed class PreviewMoveTypeToFileHandler(IRefactoringService svc) : IR
 internal sealed class PreviewRenameFileToTypeHandler(IRefactoringService svc) : IRequestHandler<PreviewRenameFileToTypeQuery, Result<RefactoringPreview>>
 {
     public async ValueTask<Result<RefactoringPreview>> Handle(PreviewRenameFileToTypeQuery r, CancellationToken ct) => await svc.PreviewRenameFileToTypeAsync(r.Path, ct);
+}
+
+internal sealed class PreviewMoveFileHandler(IRefactoringService svc) : IRequestHandler<PreviewMoveFileQuery, Result<RefactoringPreview>>
+{
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewMoveFileQuery r, CancellationToken ct) => await svc.PreviewMoveFileAsync(r.Path, r.Destination, r.NewNamespace, ct);
 }
 
 internal sealed class PreviewGenerateTestSkeletonHandler(IRefactoringService svc) : IRequestHandler<PreviewGenerateTestSkeletonQuery, Result<RefactoringPreview>>

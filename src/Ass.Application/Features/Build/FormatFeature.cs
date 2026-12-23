@@ -137,28 +137,8 @@ public static class FormatOutputParser
     }
 }
 
-internal static class FormatRunner
+internal static class FormatFiles
 {
-    private const int MaxOutputBytes = 1024 * 1024;
-
-    /// <summary>Runs a format command. Allow always runs; RequireApproval only when <paramref name="approved"/> (the caller is an approved tool); Deny never.</summary>
-    public static async Task<Result<(ShellResult Shell, string? Root)>> Run(string command, string? project, bool approved, IShellRunner runner, ICommandPolicy policy,
-        ISettingsProvider settingsProvider, IWorkspaceRoot? workspace, CancellationToken ct)
-    {
-        if (!string.IsNullOrWhiteSpace(project) && workspace is not null)
-        {
-            var resolved = workspace.Resolve(project.Trim());
-            if (resolved.IsFailure) return Result<(ShellResult, string?)>.Fail(resolved.Error!);
-        }
-        var evaluation = policy.Evaluate(command);
-        if (evaluation.Decision == CommandDecision.Deny || (evaluation.Decision == CommandDecision.RequireApproval && !approved))
-            return Result<(ShellResult, string?)>.Fail("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
-        var settings = await settingsProvider.LoadAsync(ct);
-        var timeout = settings.ShellTimeout > BuildRunner.MaxTimeout ? BuildRunner.MaxTimeout : settings.ShellTimeout;
-        var r = await runner.RunAsync(new ShellRequest(command, null, timeout, MaxOutputBytes), ct);
-        return r.IsFailure ? Result<(ShellResult, string?)>.Fail(r.Error!) : Result<(ShellResult, string?)>.Ok((r.Value, workspace?.RootPath));
-    }
-
     /// <summary>Reads the whole file. Without an explicit line count the port returns only the first 2000 lines, and a hash of
     /// that would miss changes further down.</summary>
     public static Task<Result<FileContent>> ReadWhole(IFileSystem files, string path, CancellationToken ct) => files.ReadAsync(path, 1, int.MaxValue, ct);
@@ -177,7 +157,7 @@ internal static class FormatRunner
     }
 }
 
-internal sealed class PreviewFormatHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IFileSystem files, IWorkspaceRoot? workspace = null)
+internal sealed class PreviewFormatHandler(CommandExecutor commands, IFileSystem files)
     : IRequestHandler<PreviewFormatQuery, Result<FormatPreview>>
 {
     public async ValueTask<Result<FormatPreview>> Handle(PreviewFormatQuery r, CancellationToken ct)
@@ -187,15 +167,15 @@ internal sealed class PreviewFormatHandler(IShellRunner runner, ICommandPolicy p
         var read = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var f in list)
         {
-            var content = await FormatRunner.ReadWhole(files, f, ct);
+            var content = await FormatFiles.ReadWhole(files, f, ct);
             if (content.IsFailure) return Result<FormatPreview>.Fail(content.Error!);
-            read[f] = FormatRunner.Hash(content.Value);
+            read[f] = FormatFiles.Hash(content.Value);
         }
-        var run = await FormatRunner.Run(FormatCommands.Verify(r.Project, list), r.Project, approved: false, runner, policy, settings, workspace, ct);
+        var run = await commands.RunAsync(new CommandSpec(FormatCommands.Verify(r.Project, list)) { Paths = [r.Project] }, ct);
         if (run.IsFailure) return Result<FormatPreview>.Fail(run.Error!);
         var (shell, root) = run.Value;
         var (issues, total) = FormatOutputParser.Parse(shell.Output, root);
-        var clean = shell.ExitCode == 0 && !shell.TimedOut;
+        var clean = run.Value.Succeeded;
         // dotnet format --verify-no-changes exits with 2 when files would change; other non-zero codes are real failures.
         var needs = !shell.TimedOut && total > 0 && shell.ExitCode != 0;
         var failed = !clean && !needs;
@@ -207,26 +187,26 @@ internal sealed class PreviewFormatHandler(IShellRunner runner, ICommandPolicy p
             hashes = read;
         }
         return Result<FormatPreview>.Ok(new FormatPreview(id, r.Project?.Trim(), list, issues, total, total - issues.Count, !failed, shell.ExitCode, shell.TimedOut,
-            failed ? BuildRunner.Tail(shell.Output) : null, hashes));
+            failed ? run.Value.Tail() : null, hashes));
     }
 }
 
-internal sealed class ApplyFormatHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IFileSystem files, IGitService git, IWorkspaceRoot? workspace = null)
+internal sealed class ApplyFormatHandler(CommandExecutor commands, IFileSystem files, IGitService git)
     : IRequestHandler<ApplyFormatCommand, Result<FormatApplied>>
 {
     public async ValueTask<Result<FormatApplied>> Handle(ApplyFormatCommand c, CancellationToken ct)
     {
         var p = c.Preview;
-        var now = await FormatRunner.Hashes(files, p.Files, ct);
+        var now = await FormatFiles.Hashes(files, p.Files, ct);
         foreach (var f in p.Files)
             if (!p.Hashes.TryGetValue(f, out var h) || h != now[f])
                 return Result<FormatApplied>.Fail("format.stale", $"'{f}' changed since the preview. Call the format preview again.");
 
-        var run = await FormatRunner.Run(FormatCommands.Apply(p.Project, p.Files), p.Project, approved: true, runner, policy, settings, workspace, ct);
+        var run = await commands.RunAsync(new CommandSpec(FormatCommands.Apply(p.Project, p.Files)) { Paths = [p.Project], Approved = true }, ct);
         if (run.IsFailure) return Result<FormatApplied>.Fail(run.Error!);
         var shell = run.Value.Shell;
         if (shell.TimedOut) return Result<FormatApplied>.Fail("format.timeout", "dotnet format timed out and was killed.");
-        if (shell.ExitCode != 0) return Result<FormatApplied>.Fail("format.failed", $"dotnet format failed (exit code {shell.ExitCode}): {BuildRunner.Tail(shell.Output) ?? "no output"}");
+        if (shell.ExitCode != 0) return Result<FormatApplied>.Fail("format.failed", $"dotnet format failed (exit code {shell.ExitCode}): {run.Value.Tail() ?? "no output"}");
 
         // One git process for all files; the hunks come in git's order, not in the order of p.Files.
         var d = await git.DiffPathsAsync(p.Files, false, ct);

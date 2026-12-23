@@ -1,4 +1,3 @@
-using Ass.Application.Abstractions;
 using Ass.Application.Common;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -15,22 +14,15 @@ public sealed record RunShellCommand(string Command, string? WorkingDirectory = 
         Timeout is { } t && t <= TimeSpan.Zero ? Error.Of(Guard.InvalidCode, "'Timeout' must be positive.") : null);
 }
 
-internal sealed class RunShellCommandHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settingsProvider) : IRequestHandler<RunShellCommand, Result<ShellResult>>
+internal sealed class RunShellCommandHandler(CommandExecutor commands) : IRequestHandler<RunShellCommand, Result<ShellResult>>
 {
-    internal static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(30);
-
     public async ValueTask<Result<ShellResult>> Handle(RunShellCommand r, CancellationToken ct)
     {
-        // Defence in depth: the behavior already checks, but the handler must never run a denied command.
-        var evaluation = policy.Evaluate(r.Command);
-        if (evaluation.Decision == CommandDecision.Deny)
-            return Result<ShellResult>.Fail("command.denied", evaluation.Reason ?? "Command is denied by policy.");
-
-        // Ass:ShellTimeout / Ass:ShellMaxOutputBytes are the defaults; the model may ask for another timeout, but never an unbounded one.
-        var settings = await settingsProvider.LoadAsync(ct);
-        var timeout = r.Timeout ?? settings.ShellTimeout;
-        if (timeout > MaxTimeout) timeout = MaxTimeout;
-        var cap = r.MaxOutputBytes ?? settings.ShellMaxOutputBytes;
-        return await runner.RunAsync(new ShellRequest(r.Command, r.WorkingDirectory, timeout, cap), ct);
+        // The model may ask for another timeout or output cap; without one the user's settings apply.
+        var run = await commands.RunAsync(new CommandSpec(r.Command)
+        {
+            Approved = true, WorkingDirectory = r.WorkingDirectory, Timeout = r.Timeout, MaxOutputBytes = r.MaxOutputBytes,
+        }, ct);
+        return run.IsFailure ? Result<ShellResult>.Fail(run.Error!) : run.Value.Shell;
     }
 }

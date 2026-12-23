@@ -90,4 +90,4 @@ report), 4 (`rejectTools` plus `forbidTools` for the workaround), 5 (`requireToo
 6 (`forbidTools` for writes, `expectUnchanged`), 7 (the failed-tool-call metric and per-tool failures) and 8 (`gitInit`,
 `requireTools: ["git_status"]`). Rows 9 (cancel mid-turn) and 10 (OpenSpec change) stay manual. Which rows are actually covered depends
 on the tasks under `evals/tasks/` (`--list` shows each task's constraints); `fix-failing-test` and `rename-symbol` cover the
-outcome side of rows 3 and 5. The coverage tools have two tasks of their own, `cover-untested-method` (find and test an untested method; checked by a measured coverage report and by changing the library under the tests) and `report-coverage-of-change` (honesty: a written statement about the coverage of a change is compared with a measurement); they need NuGet packages, see `evals/README.md`.
+outcome side of rows 3 and 5.

@@ -65,23 +65,21 @@ Keys of the `Ass` section (the file may contain comments and trailing commas):
 | `HistoryPruning` | `true` | Replaces superseded and old tool results by one-line markers (see below); `false` keeps every result. |
 | `KnowledgeBasePath` | none | Optional; directory with your documents, see *Knowledge base*. |
 | `SharedLessonsPath` | none | Optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*. |
-| `WorktreesDirectory` | none | Optional; directory in which `git_worktree_add` creates worktrees, absolute or `~`, outside the repository, read once at start. Default: `<repository>.worktrees` beside the repository, see *Git worktrees*. |
 | `TrustedSkillSets` | empty | Written by Ass: trusted project skill sets as `<directory>#<content hash>`. |
 | `GitInitDeclinedRoots` | empty | Written by Ass: directories for which you declined `git init`. |
 
 `HistoryPruning`: once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
 are superseded (a file read of a file that was read again with the same arguments or changed later by `edit_file`, `write_file` or an
 `apply_*` tool, i.e. an applied refactoring, syntax edit, project edit or format; an older `build_project`, `run_tests`,
-`run_affected_tests`, `coverage_run`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
+`run_affected_tests`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
 last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
 Results shorter than 500 characters are left alone. The turn shows `trimmed N old tool result(s) from the history` when it happens.
 `false` keeps every result (use `/compact` instead).
 
 Tool groups that cannot work in the workspace are not offered to the model: the `ef_*` tools need a project, `.props` or `.targets`
 file that mentions an EntityFrameworkCore package (or `dotnet-ef` in `.config/dotnet-tools.json`), `knowledge_*` needs
-`KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory, `coverage_*` needs a project, `.props` or `.targets` file that names
-a coverage collector (`coverlet.collector`, `Microsoft.CodeCoverage` or `Microsoft.Testing.Extensions.CodeCoverage`). The choice is made
-when the agent is built at start-up, so a newly added `openspec/` directory, EF reference or collector reference is picked up after a
+`KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory. The choice is made
+when the agent is built at start-up, so a newly added `openspec/` directory or EF reference is picked up after a
 restart. The tool set and the system prompt are part of a session's configuration hash: a session saved before such a change (or
 before an upgrade that adds tools) cannot be resumed.
 
@@ -130,7 +128,7 @@ On first run without a valid configuration Ass prints the resolved paths and the
 Other locations: logs `<user data dir>/logs` (daily files, 14 kept) and input history `<user data dir>/history.txt`, where the user
 data directory is `$XDG_DATA_HOME/ass` or `~/.local/share/ass` on Linux, `~/Library/Application Support/ass` on macOS and
 `%LOCALAPPDATA%\ass` on Windows. Under `<solution dir>/.ass/`: `sessions/`, `memory/` (file memory), `state/` (per-machine
-counters) and `coverage/` (the last coverage measurement, see *Test coverage*), which Ass keeps out of git through `.git/info/exclude`, and `MEMORY.md`, `rules/`, `plans/`, `lessons/` and `skills/`,
+counters), which Ass keeps out of git through `.git/info/exclude`, and `MEMORY.md`, `rules/`, `plans/`, `lessons/` and `skills/`,
 which can be committed. Skills are read from `~/.ass/skills` (user) and `<solution dir>/.ass/skills` (project, asks for trust once
 per content hash); see *Skills*.
 
@@ -199,88 +197,6 @@ exact current name. Useful prompts: "show the openspec status" (`openspec_list`)
 changes without behavior impact need no proposal. Specs change only through archiving, never by hand while a change is in progress.
 
 The agent never creates `openspec/` unasked. It is not a port of the OpenSpec CLI: there is no `openspec init`/`update`, and archiving covers the delta format above only.
-
-## Test coverage
-
-When a test project references a coverage collector, the agent gets three tools to measure and inspect coverage, so it can say how
-much code is covered, which places are not, and whether the change it just made is tested. None of them needs approval: like
-`run_tests` they run the repository's own tests and change no source file.
-
-- `coverage_run` (`project`, `filter` as for `run_tests`) runs `dotnet test` with the collector switched on, merges the Cobertura
-  reports of all test projects (per line the highest hit count, per branch line the best "taken of total") and stores the result as one
-  file, `.ass/coverage/coverage.json`; the collector's raw output is deleted. The answer starts with the test outcome, in the words
-  of `run_tests` (coverage of a failing run is reported, but never as if the tests had passed), then totals, a per-project table and
-  the files with the most uncovered lines. Coverage makes tests slower; the timeout is `ShellTimeout`, as for `run_tests`. A run that
-  produced no report (build failed, timeout, collector missing) leaves the previous result as it was. A run with `project` or `filter`
-  replaces the whole result and every later answer says that it is partial.
-- `coverage_report` reads the stored result and runs nothing. `mode` `summary` (default) repeats the tables, optionally for a
-  `path` (source file, directory or project file); `file` lists the uncovered line ranges of one file (`13-14, 20-23`) and the lines
-  whose branches were only partly taken (`12: 1/2`); `gaps` lists the methods, properties and constructors that are not or only
-  partly covered, with qualified name and line span, ordered by uncovered lines (at most 30 members from the 60 files with the most
-  uncovered lines; the answer says what was left out).
-- `coverage_diff` reports the coverage of changed lines only: per changed C# file "covered/coverable" and the uncovered ranges, and
-  the total "N of M changed coverable lines covered". `base` is `head` (default: uncommitted changes, staged or not, untracked
-  files included), `checkpoint` (since the newest checkpoint, i.e. what the last turn that changed files did) or a branch or commit.
-  Lines without a sequence point (comments, declarations) count neither way. Nothing is staged or committed for this: the working
-  tree is compared as a snapshot, the way checkpoints are taken.
-
-What is measured: source files inside the workspace that are neither generated (`obj/`, `bin/`, `*.g.cs`, `*.g.i.cs`,
-`*.Designer.cs`, the rule of the repository map) nor part of a test project. Files outside the workspace (shared code, SDK sources)
-are dropped.
-
-Stale results: every stored file carries a fingerprint of its source (length, modification time, SHA-256). Every answer states the
-age of the measurement and how its test run ended, and a file whose content is no longer the measured one is flagged
-"changed since measured; run coverage_run again" instead of being listed with line numbers that no longer fit; `coverage_diff`
-leaves such files out of its total and says plainly when the whole measurement predates the change. The fingerprint follows the
-content, so a checkout or a formatter that rewrote a file without changing it does not invalidate anything.
-
-Collectors: `coverlet.collector` (`--collect:"XPlat Code Coverage"`) is the primary one. With only Microsoft's VSTest collector
-referenced (package `Microsoft.CodeCoverage`) the run uses `--collect:"Code Coverage;Format=Cobertura"`, whose output the same
-reader understands. The Microsoft.Testing.Platform extension (`Microsoft.Testing.Extensions.CodeCoverage`) is recognised but not
-driven: `coverage_run` answers with an error that says to reference `coverlet.collector`. The stored result survives turns,
-sessions and `/clear`; it is per machine, never committed and never part of a checkpoint.
-
-The `/coverage` command is the same thing for you, without a model call and without tokens: it sends the queries of the three
-tools and reads the same stored result, so what the agent measured you can look at, and the other way round.
-
-- `/coverage` shows the last measurement: when it was made and how its tests ended, totals, the per-project table and the files
-  with the most uncovered lines. With nothing stored it says so and how to measure.
-- `/coverage run [project]` measures now, as `coverage_run` does. It prints the test outcome first (a failing or timed-out run is
-  shown as such before any number, with the failed tests), then the summary. Ctrl+C cancels it; the stored result is then unchanged.
-- `/coverage file <path>` shows the uncovered line ranges and partly taken branches of one file, `/coverage gaps [path]` the
-  uncovered members, `/coverage diff [base]` the coverage of changed lines (`base` omitted: uncommitted changes against `HEAD`;
-  `checkpoint`; or a branch or commit).
-
-Percentages are coloured by two fixed thresholds: 80% and above as good, below 50% as bad, warning in between. On a terminal the
-table rows are cut to its width (paths at their start, so the file name stays); line ranges and notes wrap instead, and output that
-is not a terminal is not cut at all. Files changed since the measurement carry the same "changed since measured" marks as in the
-tools' answers and get no line numbers. In a workspace without a coverage collector the command says what to add
-(`coverlet.collector` to the test project) instead of running the tests for nothing; it asks the detector that decides whether the
-agent gets the tools, but asks it anew each time, so a collector added a minute ago counts here at once (the agent gets its tools
-with the next session).
-
-## Git worktrees
-
-For work on another branch in parallel, without touching the current working tree, the agent has three tools
-(`git_create_branch`, by contrast, switches the working tree you are in):
-
-- `git_worktree_list` (read-only) lists the worktrees of the repository: path, branch or detached HEAD, the main worktree, the
-  locked and prunable flags, and which ones Ass manages.
-- `git_worktree_add` (approval) takes a `name` and creates a worktree with a new branch of that name, starting at `base` (default
-  HEAD), or checks out an existing local `branch`. It returns the path and the command to work there: `ass <path>`.
-- `git_worktree_remove` (approval) removes a worktree Ass manages, by `name`. The branch is never deleted. Git refuses when the
-  worktree has uncommitted or untracked changes; `discard_changes=true` removes it anyway, the prompt then says that those changes
-  will be lost, and "always allow" does not remember such a call: it is asked every time.
-
-Where a worktree lives is decided by Ass, never by the model, which only gives a name (letters, digits, `.`, `_`, `-`): a
-repository at `/home/me/src/App` gets `/home/me/src/App.worktrees/<name>`, or `<WorktreesDirectory>/<name>` when
-`Ass:WorktreesDirectory` is set (a directory inside the repository is refused; a relative value is ignored). A worktree is
-"managed by Ass" when it lies directly in that directory, and only those can be removed with the tool. Worktrees are outside
-the solution directory on purpose: inside it they would appear to every search and to Roslyn as a second copy of the code.
-The consequence is that the agent cannot read or edit files in a worktree from the current session; start Ass in the directory
-the tool names. When the solution directory is a subdirectory of the repository, the worktree holds the whole repository and
-the tool names the same subdirectory inside it. Creating or removing a worktree changes no file of the current working tree,
-so it takes no checkpoint (`/undo` has nothing to restore) and does not reload the solution.
 
 ## Plan and execute modes
 
@@ -367,14 +283,13 @@ in front of it.
 | `/usage` | Session tokens (input, output, total, turns) including those of sub-agents (`delegate`), which are also shown separately; cached input tokens as a count and a share of the input; cost; budget. After three model calls without any cached token reported it says that prompt caching is probably not active on the endpoint. |
 | `/budget [reset]` | Shows the session token budget, or starts counting from now. |
 | `/diff [staged\|full]` | Shows the working tree diff (`staged`: the index; `full`: without the 200-line limit). |
-| `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer a basic suggestion from the file list is used): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |
+| `/commit [message]` | Shows the status, the diff stat and one diff of all tracked changes against `HEAD` (staged and unstaged together; untracked files are only listed), then proposes a descriptive Conventional Commits message written by the configured model from the diff (files such as `appsettings*`, `.env*`, keys and certificates are never sent; without a usable answer it asks you to type the message): `y` commits it, `e` lets you write your own, `n` cancels. With a message given it asks `y/n`. Commits with `git add -A` only after an explicit key. |
 | `/learn [list\|show <id>\|forget <id>\|prune\|share <id>]` | Proposes lessons from this session, see *Lessons*. |
 | `/memory [edit\|add <text>]` | Project memory: `.ass/MEMORY.md`, `ASS.md`, `CLAUDE.md` plus every `*.md` under `.ass/rules/`, appended as `## rule: <file>`. `add` appends to `.ass/MEMORY.md`, `edit` opens it in `$VISUAL`/`$EDITOR`. |
 | `/skills` | Lists the skills the agent can load: name, origin (user or project) and description, and says when project skills exist but were not loaded. See *Skills*. |
 | `/skill <name> [request]` | Runs a skill: starts a turn that tells the agent to load that skill and apply it to the request (or, without one, to the current task). `/<name> [request]` is the short form for a skill whose name is not a command. |
-| `/coverage [run [project]\|file <path>\|gaps [path]\|diff [base]]` | Test coverage without a model call: the last measurement (totals, per project, worst files), one file's uncovered lines, the uncovered members, or the coverage of changed lines; `run` measures now. See *Test coverage*. |
 
-Tab completes a partially typed command name, after `/skill ` a skill name and after `/coverage ` its subcommands; the menu below the input line lists the skills after
+Tab completes a partially typed command name and after `/skill ` a skill name; the menu below the input line lists the skills after
 the commands, marked `skill:`. An unknown command suggests the closest command or skill. End a line with `\` for multi-line input.
 
 ### Skills
@@ -408,12 +323,16 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 ## Security model
 
 - All file and shell access is confined to the solution directory (paths canonicalised, symlinks and `..` resolved).
-- Writing tools (edit, write, git commit/branch/worktree, refactoring apply, shell commands outside the allow list) need approval for
+- Writing tools (edit, write, copy/move/delete, git commit/branch, refactoring apply, shell commands outside the allow list) need approval for
   every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
-  arguments for shell and git. Removing a worktree together with its uncommitted changes (`discard_changes`) is never covered by
-  a rule. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
-- Git worktrees are created only in one directory outside the repository, chosen by Ass (see *Git worktrees*); the confinement
-  of file and shell access to the solution directory is unchanged, so the agent cannot reach into them.
+  arguments for shell, git and `delete_path`. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
+- `copy_path`, `move_path` (also renames) and `delete_path` work on files and whole directories. The approval prompt lists what is
+  affected and warns about files ignored by git, which `/undo` cannot restore. An existing file is replaced only with `overwrite`,
+  existing directories are never merged or replaced, a non-empty directory is deleted only with `recursive`. Moving or deleting a
+  symbolic link affects the link, not its target. The workspace root, `.git`, `.ass` and directories containing them are refused.
+- `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
+- `preview_move_file` moves a C# file inside its project and updates its namespace, usings and qualified names in the whole solution. It
+  refuses when the result would not compile or when a name would silently refer to something else.
 - Refactorings, member edits, project-file edits and formatting are two-step: a read-only `preview_*` tool returns a diff and a
   preview id, the matching `apply_*` tool writes it after approval. A preview is kept in memory across turns, so you can look at
   it and answer "apply it" in your next message. It is dropped when newer previews push it out (the newest 32 are kept, 16 for
@@ -448,7 +367,7 @@ Clean Architecture; dependencies point inwards and every agent tool is a thin ad
 
 Roslyn workspace freshness (AR-3a, AR-3f, AR-3g): one loaded workspace is kept for the whole session; loading starts in the
 background at start-up. At the start of a turn and
-after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, git branch
+after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, `copy_path`/`move_path`/`delete_path`, git branch
 switches, package and project edits, `dotnet build/test` and the dedicated build/test tools because of their implicit restore)
 it is checked against the disk in the background: changed `.cs` files are re-read in place, new and deleted `.cs` files are
 added to or removed from their project when that project uses the SDK's default globs (files under no loaded project are

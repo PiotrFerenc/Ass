@@ -43,7 +43,9 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                         var cur = await File.ReadAllBytesAsync(source, ct);
                         if (PreviewFactory.Fingerprint(source, cur).Hash != file.Fingerprint!.Hash)
                             return Result<AppliedRefactoring>.Fail("refactoring.stale", $"File '{file.SourceRelativePath}' changed after the preview; run the preview again.");
-                        prepared.Add((file, []));
+                        // No bytes: the content stays as it is and only the path changes.
+                        var text = TextFormat.Decode(cur);
+                        prepared.Add((file, text.Text == file.NewText ? [] : TextFormat.Encode(file.NewText, text.Encoding)));
                         break;
                     }
                     default:
@@ -74,9 +76,12 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
                             workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
                             break;
                         case FileChangeKind.Rename:
+                            Directory.CreateDirectory(Path.GetDirectoryName(change.AbsolutePath)!);
                             File.Move(change.SourceAbsolutePath!, change.AbsolutePath, overwrite: false);
-                            // content is unchanged: the workspace renames the document in place when it can
+                            if (bytes.Length > 0) await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct);
+                            // the workspace renames the document in place when it can
                             workspace.NotifyFileRenamed(change.SourceAbsolutePath!, change.AbsolutePath);
+                            if (bytes.Length > 0) workspace.NotifyFileWritten(change.AbsolutePath, change.NewText);
                             break;
                         default:
                             await File.WriteAllBytesAsync(change.AbsolutePath, bytes, ct);

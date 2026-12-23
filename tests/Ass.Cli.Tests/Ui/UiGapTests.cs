@@ -200,6 +200,9 @@ public class UiGapTests
     // ---- workspace invalidation ----
 
     [Theory]
+    [InlineData(ToolNames.CopyPath)]
+    [InlineData(ToolNames.MovePath)]
+    [InlineData(ToolNames.DeletePath)]
     [InlineData(ToolNames.NuGetAdd)]
     [InlineData(ToolNames.ApplyProjectEdit)]
     [InlineData(ToolNames.ApplyFormatCode)]

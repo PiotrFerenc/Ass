@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
 using Ass.Application.Common;
@@ -89,23 +88,23 @@ public static class NuGetCommands
     private static string Target(string? project) => string.IsNullOrWhiteSpace(project) ? "" : " " + project.Trim();
 }
 
-internal sealed class NuGetSearchHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings)
+internal sealed class NuGetSearchHandler(CommandExecutor commands)
     : IRequestHandler<NuGetSearchQuery, Result<SearchReport>>
 {
     public async ValueTask<Result<SearchReport>> Handle(NuGetSearchQuery r, CancellationToken ct)
     {
-        var run = await BuildRunner.Run(NuGetCommands.Search(r.Query, r.Take, r.Prerelease), null, runner, policy, settings, null, ct);
+        var run = await commands.RunAsync(new CommandSpec(NuGetCommands.Search(r.Query, r.Take, r.Prerelease)), ct);
         if (run.IsFailure) return Result<SearchReport>.Fail(run.Error!);
         var shell = run.Value.Shell;
         if (shell.TimedOut) return Result<SearchReport>.Fail("nuget.timeout", "The package search timed out.");
         var parsed = NuGetOutputParser.ParseSearch(shell.Output);
         if (parsed is null || (shell.ExitCode != 0 && parsed.Hits.Count == 0 && parsed.Problems.Count == 0))
-            return Result<SearchReport>.Fail("nuget.failed", $"dotnet package search failed (exit code {shell.ExitCode}): {BuildRunner.Tail(shell.Output) ?? "no output"}");
+            return Result<SearchReport>.Fail("nuget.failed", $"dotnet package search failed (exit code {shell.ExitCode}): {run.Value.Tail() ?? "no output"}");
         return Result<SearchReport>.Ok(new SearchReport(parsed.Hits, parsed.Problems));
     }
 }
 
-internal sealed class NuGetListOutdatedHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settings, IWorkspaceRoot? workspace = null)
+internal sealed class NuGetListOutdatedHandler(CommandExecutor commands)
     : IRequestHandler<NuGetListOutdatedQuery, Result<PackageListReport>>
 {
     public async ValueTask<Result<PackageListReport>> Handle(NuGetListOutdatedQuery r, CancellationToken ct)
@@ -129,18 +128,18 @@ internal sealed class NuGetListOutdatedHandler(IShellRunner runner, ICommandPoli
 
     private async Task<Result<PackageListOutput>> Run(string command, string? project, CancellationToken ct)
     {
-        var run = await BuildRunner.Run(command, project, runner, policy, settings, workspace, ct);
+        var run = await commands.RunAsync(new CommandSpec(command) { Paths = [project] }, ct);
         if (run.IsFailure) return Result<PackageListOutput>.Fail(run.Error!);
         var (shell, root) = run.Value;
         if (shell.TimedOut) return Result<PackageListOutput>.Fail("nuget.timeout", "The package query timed out.");
         var parsed = NuGetOutputParser.ParseList(shell.Output, root);
         if (parsed is null || (shell.ExitCode != 0 && parsed.Problems.Count == 0 && parsed.Outdated.Count == 0 && parsed.Vulnerable.Count == 0))
-            return Result<PackageListOutput>.Fail("nuget.failed", $"dotnet list package failed (exit code {shell.ExitCode}): {BuildRunner.Tail(shell.Output) ?? "no output"}");
+            return Result<PackageListOutput>.Fail("nuget.failed", $"dotnet list package failed (exit code {shell.ExitCode}): {run.Value.Tail() ?? "no output"}");
         return Result<PackageListOutput>.Ok(parsed);
     }
 }
 
-internal sealed class NuGetAddHandler(IShellRunner runner, ICommandPolicy policy, ISettingsProvider settingsProvider, IFileSystem files, IWorkspaceRoot? workspace = null)
+internal sealed class NuGetAddHandler(CommandExecutor commands, IFileSystem files, IWorkspaceRoot? workspace = null)
     : IRequestHandler<NuGetAddCommand, Result<NuGetAddReport>>
 {
     private static readonly string[] PropsFiles = ["Directory.Packages.props", "Directory.Build.props"];
@@ -155,30 +154,24 @@ internal sealed class NuGetAddHandler(IShellRunner runner, ICommandPolicy policy
             project = workspace.ToRelative(resolved.Value).Replace('\\', '/');
         }
         var command = NuGetCommands.Add(project, r.PackageId, r.Version, r.Prerelease);
-        // The user approved this exact tool call, so "requires approval" is fine here; only a hard deny stops it.
-        var evaluation = policy.Evaluate(command);
-        if (evaluation.Decision == CommandDecision.Deny)
-            return Result<NuGetAddReport>.Fail("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
-
         var before = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var path in CandidateFiles(project)) await Snapshot(path, before, ct);
         if (!before.ContainsKey(project)) return Result<NuGetAddReport>.Fail("path.not_found", $"Project file not found: {project}");
 
-        var settings = await settingsProvider.LoadAsync(ct);
-        var timeout = settings.ShellTimeout > BuildRunner.MaxTimeout ? BuildRunner.MaxTimeout : settings.ShellTimeout;
-        var run = await runner.RunAsync(new ShellRequest(command, null, timeout, 256 * 1024), ct);
+        // The user approved this exact tool call, so "requires approval" is fine here; only a hard deny stops it.
+        var run = await commands.RunAsync(new CommandSpec(command) { Approved = true, MaxOutputBytes = 256 * 1024 }, ct);
         if (run.IsFailure) return Result<NuGetAddReport>.Fail(run.Error!);
-        var shell = run.Value;
+        var shell = run.Value.Shell;
 
         var changes = new List<FileChange>();
         foreach (var (path, text) in before)
         {
             var after = new Dictionary<string, string>(StringComparer.Ordinal);
             await Snapshot(path, after, ct);
-            if (after.TryGetValue(path, out var now) && now != text) changes.Add(new FileChange(path, LineDiff.Unified(path, text, now)));
+            if (after.TryGetValue(path, out var now) && now != text) changes.Add(new FileChange(path, UnifiedDiff.Create(path, text, now).Diff.TrimEnd()));
         }
-        var ok = shell.ExitCode == 0 && !shell.TimedOut;
-        return Result<NuGetAddReport>.Ok(new NuGetAddReport(ok, shell.ExitCode, shell.TimedOut, command, changes, ok ? null : BuildRunner.Tail(shell.Output)));
+        var ok = run.Value.Succeeded;
+        return Result<NuGetAddReport>.Ok(new NuGetAddReport(ok, shell.ExitCode, shell.TimedOut, command, changes, ok ? null : run.Value.Tail()));
     }
 
     private async Task Snapshot(string path, Dictionary<string, string> into, CancellationToken ct)
@@ -194,40 +187,5 @@ internal sealed class NuGetAddHandler(IShellRunner runner, ICommandPolicy policy
         var parts = project.Split('/');
         for (var depth = parts.Length - 1; depth >= 0; depth--)
             foreach (var props in PropsFiles) yield return string.Join('/', parts.Take(depth).Append(props));
-    }
-}
-
-/// <summary>Minimal line diff (LCS) for small XML files; prints changed lines only.</summary>
-internal static class LineDiff
-{
-    private const int MaxLines = 3000;
-
-    public static string Unified(string path, string before, string after)
-    {
-        var a = before.Replace("\r\n", "\n").Split('\n');
-        var b = after.Replace("\r\n", "\n").Split('\n');
-        var sb = new StringBuilder().AppendLine($"--- {path}").AppendLine($"+++ {path}");
-        if (a.Length > MaxLines || b.Length > MaxLines) return sb.Append("(file too large to diff)").ToString();
-
-        // Only changed lines are printed, so the common head and tail can be cut off first. A one-line change in a
-        // 3000-line file then needs a 2x2 table instead of 3001x3001.
-        var head = 0;
-        while (head < a.Length && head < b.Length && a[head] == b[head]) head++;
-        var tail = 0;
-        while (tail < a.Length - head && tail < b.Length - head && a[a.Length - 1 - tail] == b[b.Length - 1 - tail]) tail++;
-        int n = a.Length - head - tail, m = b.Length - head - tail;
-
-        var lcs = new int[n + 1, m + 1];
-        for (var i = n - 1; i >= 0; i--)
-            for (var j = m - 1; j >= 0; j--)
-                lcs[i, j] = a[head + i] == b[head + j] ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
-        int x = 0, y = 0;
-        while (x < n || y < m)
-        {
-            if (x < n && y < m && a[head + x] == b[head + y]) { x++; y++; }
-            else if (y < m && (x == n || lcs[x, y + 1] >= lcs[x + 1, y])) sb.Append("+ ").AppendLine(b[head + y++].TrimEnd('\r'));
-            else sb.Append("- ").AppendLine(a[head + x++].TrimEnd('\r'));
-        }
-        return sb.ToString().TrimEnd();
     }
 }

@@ -125,19 +125,19 @@ public class HandlerEdgeCaseTests
     public async Task Outdated_listing_that_times_out_or_prints_no_json_is_a_failure_with_the_exit_code()
     {
         var policy = new FakePolicy();
-        var timedOut = await new NuGetListOutdatedHandler(new Shell(_ => Out(0, "{}", timedOut: true)), policy, Settings).Handle(new NuGetListOutdatedQuery(), default);
+        var timedOut = await new NuGetListOutdatedHandler(new CommandExecutor(new Shell(_ => Out(0, "{}", timedOut: true)), policy, Settings)).Handle(new NuGetListOutdatedQuery(), default);
         Assert.Equal("nuget.timeout", timedOut.Error!.Code);
 
-        var noJson = await new NuGetListOutdatedHandler(new Shell(_ => Out(1, "error: No assets file was found.\n")), policy, Settings).Handle(new NuGetListOutdatedQuery(), default);
+        var noJson = await new NuGetListOutdatedHandler(new CommandExecutor(new Shell(_ => Out(1, "error: No assets file was found.\n")), policy, Settings)).Handle(new NuGetListOutdatedQuery(), default);
         Assert.Equal("nuget.failed", noJson.Error!.Code);
         Assert.Contains("exit code 1", noJson.Error.Message);
         Assert.Contains("No assets file was found", noJson.Error.Message);
 
-        var silent = await new NuGetListOutdatedHandler(new Shell(_ => Out(3, "  \n")), policy, Settings).Handle(new NuGetListOutdatedQuery(), default);
+        var silent = await new NuGetListOutdatedHandler(new CommandExecutor(new Shell(_ => Out(3, "  \n")), policy, Settings)).Handle(new NuGetListOutdatedQuery(), default);
         Assert.Contains("exit code 3", silent.Error!.Message);
         Assert.EndsWith("no output", silent.Error.Message);
 
-        var emptyJsonFailed = await new NuGetListOutdatedHandler(new Shell(_ => Out(1, "{ \"version\": 1, \"projects\": [] }")), policy, Settings).Handle(new NuGetListOutdatedQuery(), default);
+        var emptyJsonFailed = await new NuGetListOutdatedHandler(new CommandExecutor(new Shell(_ => Out(1, "{ \"version\": 1, \"projects\": [] }")), policy, Settings)).Handle(new NuGetListOutdatedQuery(), default);
         Assert.Equal("nuget.failed", emptyJsonFailed.Error!.Code);
     }
 
@@ -146,13 +146,13 @@ public class HandlerEdgeCaseTests
     {
         const string empty = "{ \"version\": 1, \"projects\": [] }";
         var shell = new Shell(_ => Out(0, empty));
-        var without = await new NuGetListOutdatedHandler(shell, new FakePolicy(), Settings).Handle(new NuGetListOutdatedQuery("src/A.csproj", true, IncludeVulnerable: false), default);
+        var without = await new NuGetListOutdatedHandler(new CommandExecutor(shell, new FakePolicy(), Settings)).Handle(new NuGetListOutdatedQuery("src/A.csproj", true, IncludeVulnerable: false), default);
         Assert.Equal(["dotnet list src/A.csproj package --outdated --include-prerelease --format json"], shell.Requests.Select(r => r.Command));
         Assert.False(without.Value.VulnerabilitiesChecked);
         Assert.Empty(without.Value.Vulnerable);
 
         var failing = new Shell(c => c.Contains("--vulnerable") ? Result<ShellResult>.Fail("shell.failed", "cannot start") : Out(0, empty));
-        var with = await new NuGetListOutdatedHandler(failing, new FakePolicy(), Settings).Handle(new NuGetListOutdatedQuery(null, false, true, true), default);
+        var with = await new NuGetListOutdatedHandler(new CommandExecutor(failing, new FakePolicy(), Settings)).Handle(new NuGetListOutdatedQuery(null, false, true, true), default);
         Assert.Equal("shell.failed", with.Error!.Code);
         Assert.Equal("dotnet list package --vulnerable --include-transitive --format json", failing.Requests[^1].Command);
     }
@@ -161,7 +161,7 @@ public class HandlerEdgeCaseTests
     public async Task Outdated_listing_of_a_project_outside_the_workspace_runs_nothing()
     {
         var shell = new Shell(_ => Out(0, "{}"));
-        var r = await new NuGetListOutdatedHandler(shell, new FakePolicy(), Settings, new Root()).Handle(new NuGetListOutdatedQuery("outside/A.csproj"), default);
+        var r = await new NuGetListOutdatedHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root())).Handle(new NuGetListOutdatedQuery("outside/A.csproj"), default);
         Assert.Equal("path.outside_root", r.Error!.Code);
         Assert.Empty(shell.Requests);
     }
@@ -175,14 +175,14 @@ public class HandlerEdgeCaseTests
             fs.Files["Directory.Packages.props"] = "<Project>\n  <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />\n</Project>";
             return Out(0, "info : PackageReference for package 'Serilog' added");
         });
-        var r = (await new NuGetAddHandler(shell, new FakePolicy(CommandDecision.RequireApproval), Settings, fs, new Root()).Handle(new NuGetAddCommand(" ./src/A/A.csproj ", "Serilog", "4.0.0"), default)).Value;
+        var r = (await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.RequireApproval), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand(" ./src/A/A.csproj ", "Serilog", "4.0.0"), default)).Value;
         Assert.Equal("dotnet add src/A/A.csproj package Serilog --version 4.0.0", r.Command);
         Assert.Equal(r.Command, shell.Requests.Single().Command);
         Assert.True(r.Succeeded);
         Assert.Null(r.OutputTail);
         var change = Assert.Single(r.Changes);   // only the file that actually changed, although three were watched
         Assert.Equal("Directory.Packages.props", change.Path);
-        Assert.Contains("+   <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />", change.Diff);
+        Assert.Contains("+  <PackageVersion Include=\"Serilog\" Version=\"4.0.0\" />", change.Diff);
     }
 
     [Fact]
@@ -190,14 +190,14 @@ public class HandlerEdgeCaseTests
     {
         var fs = new MapFs(files: new() { ["src/A/A.csproj"] = "<Project/>" });
         var shell = new Shell(_ => Out(0, ""));
-        var outside = await new NuGetAddHandler(shell, new FakePolicy(), Settings, fs, new Root()).Handle(new NuGetAddCommand("outside/A.csproj", "Serilog"), default);
+        var outside = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand("outside/A.csproj", "Serilog"), default);
         Assert.Equal("path.outside_root", outside.Error!.Code);
 
-        var missing = await new NuGetAddHandler(shell, new FakePolicy(), Settings, fs, new Root()).Handle(new NuGetAddCommand("src/B/B.csproj", "Serilog"), default);
+        var missing = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(), Settings, new Root()), fs, new Root()).Handle(new NuGetAddCommand("src/B/B.csproj", "Serilog"), default);
         Assert.Equal("path.not_found", missing.Error!.Code);
         Assert.Contains("src/B/B.csproj", missing.Error.Message);
 
-        var denied = await new NuGetAddHandler(shell, new FakePolicy(CommandDecision.Deny), Settings, fs).Handle(new NuGetAddCommand("src/A/A.csproj", "Serilog"), default);
+        var denied = await new NuGetAddHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.Deny), Settings), fs).Handle(new NuGetAddCommand("src/A/A.csproj", "Serilog"), default);
         Assert.Equal("command.denied", denied.Error!.Code);
         Assert.Equal("nope", denied.Error.Message);
         Assert.Empty(shell.Requests);
@@ -207,44 +207,15 @@ public class HandlerEdgeCaseTests
     public async Task Add_package_that_fails_reports_the_output_tail_and_no_changes()
     {
         var fs = new MapFs(files: new() { ["A.csproj"] = "<Project/>" });
-        var failed = (await new NuGetAddHandler(new Shell(_ => Out(1, "error: NU1101: Unable to find package Nope.")), new FakePolicy(), Settings, fs).Handle(new NuGetAddCommand("A.csproj", "Nope", null, true), default)).Value;
+        var failed = (await new NuGetAddHandler(new CommandExecutor(new Shell(_ => Out(1, "error: NU1101: Unable to find package Nope.")), new FakePolicy(), Settings), fs).Handle(new NuGetAddCommand("A.csproj", "Nope", null, true), default)).Value;
         Assert.Equal("dotnet add A.csproj package Nope --prerelease", failed.Command);
         Assert.False(failed.Succeeded);
         Assert.Equal(1, failed.ExitCode);
         Assert.Contains("NU1101", failed.OutputTail);
         Assert.Empty(failed.Changes);
 
-        var down = await new NuGetAddHandler(new Shell(_ => Result<ShellResult>.Fail("shell.failed", "cannot start")), new FakePolicy(), Settings, fs).Handle(new NuGetAddCommand("A.csproj", "Nope"), default);
+        var down = await new NuGetAddHandler(new CommandExecutor(new Shell(_ => Result<ShellResult>.Fail("shell.failed", "cannot start")), new FakePolicy(), Settings), fs).Handle(new NuGetAddCommand("A.csproj", "Nope"), default);
         Assert.Equal("shell.failed", down.Error!.Code);
-    }
-
-    // ---- format ----
-
-    [Fact]
-    public async Task Format_of_a_project_outside_the_workspace_runs_nothing()
-    {
-        var shell = new Shell(_ => Out(0, ""));
-        var r = await FormatRunner.Run("dotnet format --verify-no-changes outside/A.csproj", "outside/A.csproj", false, shell, new FakePolicy(), Settings, new Root(), default);
-        Assert.Equal("path.outside_root", r.Error!.Code);
-        Assert.Empty(shell.Requests);
-
-        var inside = await FormatRunner.Run("dotnet format --verify-no-changes src/A.csproj", " src/A.csproj ", false, shell, new FakePolicy(), Settings, new Root(), default);
-        Assert.Equal("/ws", inside.Value.Root);
-        Assert.Single(shell.Requests);
-    }
-
-    [Fact]
-    public async Task Format_needing_approval_runs_only_for_an_approved_caller_and_never_when_denied()
-    {
-        var shell = new Shell(_ => Out(0, ""));
-        var ask = new FakePolicy(CommandDecision.RequireApproval);
-        Assert.Equal("command.denied", (await FormatRunner.Run("dotnet format", null, approved: false, shell, ask, Settings, null, default)).Error!.Code);
-        Assert.Empty(shell.Requests);
-        var approved = await FormatRunner.Run("dotnet format", null, approved: true, shell, ask, Settings, null, default);
-        Assert.True(approved.IsSuccess);
-        Assert.Null(approved.Value.Root);
-        Assert.Equal("command.denied", (await FormatRunner.Run("dotnet format", null, approved: true, shell, new FakePolicy(CommandDecision.Deny), Settings, null, default)).Error!.Code);
-        Assert.Single(shell.Requests);
     }
 
     // ---- shell ----
@@ -254,7 +225,7 @@ public class HandlerEdgeCaseTests
     {
         // the policy behavior normally stops it first; the handler must not rely on that
         var shell = new FakeShell();
-        var r = await new RunShellCommandHandler(shell, new FakePolicy(CommandDecision.Deny), Settings).Handle(new RunShellCommand("rm -rf /"), default);
+        var r = await new RunShellCommandHandler(new CommandExecutor(shell, new FakePolicy(CommandDecision.Deny), Settings)).Handle(new RunShellCommand("rm -rf /"), default);
         Assert.Equal("command.denied", r.Error!.Code);
         Assert.Equal("nope", r.Error.Message);
         Assert.Equal(0, shell.Runs);

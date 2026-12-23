@@ -15,7 +15,6 @@ internal sealed class TestHost
     public FakeGit Git { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public FakeNav Nav { get; } = new();
-    public FakeCoverageStore Coverage { get; } = new();
     public FakeDiagnostics Diagnostics { get; } = new();
     public FakeRefactoring Refactoring { get; } = new();
     public FakeSyntaxEditor Syntax { get; } = new();
@@ -31,6 +30,7 @@ internal sealed class TestHost
         s.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IFileSystem>(Fs);
+        s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<ICommandPolicy>(new FakePolicy(decision));
         s.AddSingleton<IShellRunner>(Shell);
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
@@ -48,7 +48,6 @@ internal sealed class TestHost
         s.AddSingleton<ISessionStore>(new FakeSessions());
         s.AddSingleton<ISettingsProvider>(new FakeSettings(Settings));
         s.AddSingleton<ILessonStore>(Lessons);
-        s.AddSingleton<ICoverageStore>(Coverage);
         s.AddApplication();
         Provider = s.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }

@@ -11,7 +11,7 @@ namespace Ass.Agent.Tests;
 public class ToolArgumentValidationTests
 {
     /// <summary>Tools that take no argument that could be invalid.</summary>
-    private static readonly string[] NothingToValidate = [ToolNames.GitStatus, ToolNames.GitWorktreeList, ToolNames.OpenSpecList];
+    private static readonly string[] NothingToValidate = [ToolNames.GitStatus, ToolNames.OpenSpecList];
 
     public static TheoryData<string, string> InvalidCalls => new()
     {
@@ -22,6 +22,14 @@ public class ToolArgumentValidationTests
         { "write_file", """{"path":"  ","content":"x"}""" },
         { "edit_file", """{"path":"a.txt","old_text":"same","new_text":"same"}""" },
         { "edit_file", """{"path":"a.txt","old_text":"","new_text":"x"}""" },
+        { "copy_path", """{"source":"","destination":"b"}""" },
+        { "copy_path", """{"source":"a","destination":" "}""" },
+        { "move_path", """{"source":"a","destination":"b\u0000"}""" },
+        { "delete_path", """{"path":" "}""" },
+        { "create_directory", """{"path":""}""" },
+        { "list_directory", """{"path":"a\u0000"}""" },
+        { "preview_move_file", """{"path":"","destination":"b.cs"}""" },
+        { "preview_move_file", """{"path":"a.cs","destination":" "}""" },
         { "glob", """{"pattern":""}""" },
         { "grep", """{"pattern":" "}""" },
         { "grep", """{"pattern":"x","max_results":0}""" },
@@ -29,15 +37,6 @@ public class ToolArgumentValidationTests
         { "git_diff", """{"path":"a\u0000b"}""" },
         { "git_commit", """{"message":"  "}""" },
         { "git_create_branch", """{"name":"--force"}""" },
-        { "git_worktree_add", """{"name":"--force"}""" },
-        { "git_worktree_add", """{"name":"../x"}""" },
-        { "git_worktree_add", """{"name":"a b"}""" },
-        { "git_worktree_add", """{"name":"a\nb"}""" },
-        { "git_worktree_add", """{"name":"feat","branch":"-b"}""" },
-        { "git_worktree_add", """{"name":"feat","base":"--detach"}""" },
-        { "git_worktree_add", """{"name":"feat","branch":"main","base":"HEAD"}""" },
-        { "git_worktree_remove", """{"name":"-f"}""" },
-        { "git_worktree_remove", """{"name":"a/b","discard_changes":true}""" },
         // code intelligence
         { "find_symbols", """{"query":""}""" },
         { "go_to_definition", "{}" },
@@ -115,15 +114,6 @@ public class ToolArgumentValidationTests
         { "repo_map", """{"max_chars":10}""" },
         { "delegate", """{"task":" "}""" },
         { "delegate", """{"task":"q","profile":"edit"}""" },
-        // coverage
-        { "coverage_run", """{"project":"../outside"}""" },
-        { "coverage_run", """{"filter":"Name=A|B"}""" },
-        { "coverage_run", """{"project":"--collect"}""" },
-        { "coverage_report", """{"mode":"everything"}""" },
-        { "coverage_report", """{"mode":"file"}""" },
-        { "coverage_report", """{"path":"a\u0000.cs"}""" },
-        { "coverage_diff", """{"base":"--output=x"}""" },
-        { "coverage_diff", """{"base":"main..other"}""" },
     };
 
     private static async Task<string> CallJson(ToolHost host, string name, string json)
