@@ -30,6 +30,8 @@ public class PlanVerifyToolTests
         public Task<Result> WriteAsync(string path, string text, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<FileDiff>> PreviewEditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<FileDiff>> EditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct) => throw new NotSupportedException();
     }
 

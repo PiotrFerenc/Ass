@@ -12,20 +12,53 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
 {
     private const int MaxSample = 20;
     private const int MaxListed = 500;
+    private const int MaxRefusals = 20;
 
-    private sealed record Plan(string Source, string? Destination, bool SourceIsLink, PathChange Change);
+    private sealed record Plan(string Source, string? Destination, bool SourceIsLink, PathChange Change)
+    {
+        /// <summary>Files that are lost or moved, before asking whether a checkpoint holds them.</summary>
+        public IReadOnlyList<string> AtRisk { get; init; } = [];
+    }
 
     public Task<Result<PathChange>> PreviewAsync(PathOperation operation, CancellationToken ct) => Task.Run(() =>
     {
         var plan = Prepare(operation, ct);
-        return plan.IsFailure ? Result<PathChange>.Fail(plan.Error!) : plan.Value.Change;
+        return plan.IsFailure ? Result<PathChange>.Fail(plan.Error!) : WithRisk(plan.Value, ct);
     }, ct);
 
     public Task<Result<PathChange>> ApplyAsync(PathOperation operation, CancellationToken ct) => Task.Run(() =>
     {
         var prepared = Prepare(operation, ct);
         if (prepared.IsFailure) return Result<PathChange>.Fail(prepared.Error!);
-        var plan = prepared.Value;
+        var change = WithRisk(prepared.Value, ct);
+        return Execute(operation, prepared.Value, ct) is { } error ? Result<PathChange>.Fail(error) : change;
+    }, ct);
+
+    public Task<Result<PathBatchChange>> PreviewBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => Task.Run(() =>
+    {
+        var plans = PrepareBatch(operations, ct);
+        return plans.IsFailure ? Result<PathBatchChange>.Fail(plans.Error!) : Summarize(plans.Value, ct);
+    }, ct);
+
+    public Task<Result<PathBatchChange>> ApplyBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => Task.Run(() =>
+    {
+        var prepared = PrepareBatch(operations, ct);
+        if (prepared.IsFailure) return Result<PathBatchChange>.Fail(prepared.Error!);
+        var plans = prepared.Value;
+        var summary = Summarize(plans, ct);
+        for (var i = 0; i < plans.Count; i++)
+        {
+            // Not cancelled between two operations: a cancelled call reports nothing, and half a batch would go unnoticed.
+            if (Execute(operations[i], plans[i], CancellationToken.None) is { } error)
+                return Result<PathBatchChange>.Fail(error.Code,
+                    $"Stopped at '{plans[i].Change.Source}' (entry {i + 1} of {plans.Count}): {error.Message} The {i} entries before it are done, the {plans.Count - i - 1} after it were not touched.");
+        }
+        return Result<PathBatchChange>.Ok(summary);
+    }, ct);
+
+    /// <summary>Carries out a prepared operation; null when it succeeded.</summary>
+    private static Error? Execute(PathOperation operation, Plan plan, CancellationToken ct)
+    {
         try
         {
             switch (operation.Kind)
@@ -35,14 +68,14 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
                 case PathOperationKind.CreateDirectory: Directory.CreateDirectory(plan.Source); break;
                 default: Delete(plan); break;
             }
-            return Result<PathChange>.Ok(plan.Change);
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             var partial = operation.Kind == PathOperationKind.Delete && plan.Change.IsDirectory ? " Part of the directory may already be deleted." : "";
-            return Result<PathChange>.Fail(operation.Kind == PathOperationKind.CreateDirectory ? "file.create_failed" : $"file.{operation.Kind.ToString().ToLowerInvariant()}_failed", ex.Message + partial);
+            return Error.Of(operation.Kind == PathOperationKind.CreateDirectory ? "file.create_failed" : $"file.{operation.Kind.ToString().ToLowerInvariant()}_failed", ex.Message + partial);
         }
-    }, ct);
+    }
 
     public Task<Result<DirectoryListing>> ListAsync(string? path, CancellationToken ct) => Task.Run(() =>
     {
@@ -80,6 +113,62 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
 
     // ---- checks --------------------------------------------------------------------------
 
+    private PathChange WithRisk(Plan plan, CancellationToken ct) => plan.Change with { NotInCheckpoint = CountIgnored(plan.AtRisk, ct) };
+
+    /// <summary>The ignore rules are asked once for the whole batch, because every question walks a part of the workspace.</summary>
+    private PathBatchChange Summarize(List<Plan> plans, CancellationToken ct) =>
+        new(plans.Select(p => p.Change).ToList(), CountIgnored(plans.SelectMany(p => p.AtRisk).ToList(), ct));
+
+    /// <summary>Checks all operations against the current state; one refusal refuses the batch, and the error names every refused entry.</summary>
+    private Result<List<Plan>> PrepareBatch(IReadOnlyList<PathOperation> operations, CancellationToken ct)
+    {
+        var plans = new List<Plan>();
+        var refusals = new List<Error>();
+        foreach (var operation in operations)
+        {
+            ct.ThrowIfCancellationRequested();
+            var plan = Prepare(operation, ct);
+            if (plan.IsFailure) refusals.Add(plan.Error!);
+            else plans.Add(plan.Value);
+        }
+        if (refusals.Count == 0) refusals.AddRange(Overlaps(plans));
+        if (refusals.Count == 0) return plans;
+        var lines = refusals.Take(MaxRefusals).Select(e => $"\n  [{e.Code}] {e.Message}");
+        var more = refusals.Count > MaxRefusals ? $"\n  ... and {refusals.Count - MaxRefusals} more" : "";
+        return Result<List<Plan>>.Fail("path.batch_refused", $"Nothing was changed; {refusals.Count} problem(s) in {operations.Count} entries:{string.Concat(lines)}{more}");
+    }
+
+    /// <summary>
+    /// Every operation was checked against the state before the batch, which only holds when no operation changes a path another one uses.
+    /// Copying one source to several destinations is fine: a copy does not change its source.
+    /// </summary>
+    private IEnumerable<Error> Overlaps(List<Plan> plans)
+    {
+        for (var i = 0; i < plans.Count; i++)
+        {
+            for (var j = i + 1; j < plans.Count; j++)
+            {
+                if (Clash(plans[i], plans[j]) is { } clash)
+                    yield return Error.Of("path.overlap", $"Entries {i + 1} and {j + 1} depend on each other: '{root.ToRelative(clash.A)}' and '{root.ToRelative(clash.B)}' are the same path or one contains the other.");
+            }
+        }
+    }
+
+    private (string A, string B)? Clash(Plan a, Plan b)
+    {
+        foreach (var (x, xChanges) in Uses(a))
+            foreach (var (y, yChanges) in Uses(b))
+                if ((xChanges || yChanges) && (root.IsSame(x, y) || root.IsUnder(x, y) || root.IsUnder(y, x))) return (x, y);
+        return null;
+
+        static IEnumerable<(string Path, bool Changes)> Uses(Plan p)
+        {
+            yield return (p.Source, p.Change.Kind != PathOperationKind.Copy);
+            if (p.Destination is not null) yield return (p.Destination, true);
+        }
+    }
+
+    /// <summary>All checks of one operation. The change is complete except for <see cref="PathChange.NotInCheckpoint"/>, see <see cref="WithRisk"/>.</summary>
     private Result<Plan> Prepare(PathOperation o, CancellationToken ct)
     {
         // A copy reads through links (and must stay inside the workspace); a move or deletion works on the entry itself.
@@ -148,7 +237,7 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
             if (overwrites) atRisk.Add(toRel!);
 
             return new Plan(from, to, isLink, new PathChange(o.Kind, fromRel, toRel, isDirectory, isDirectory ? files.Count : 1, bytes, overwrites,
-                CountIgnored(atRisk, ct), files.Take(MaxSample).ToList()));
+                0, files.Take(MaxSample).ToList())) { AtRisk = atRisk };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -157,7 +246,7 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
     }
 
     /// <summary>How many of the files the ignore rules exclude (checkpoints hold tracked and untracked files, but not ignored ones).</summary>
-    private int CountIgnored(List<string> files, CancellationToken ct)
+    private int CountIgnored(IReadOnlyList<string> files, CancellationToken ct)
     {
         var left = files.ToHashSet(StringComparer.Ordinal);
         foreach (var top in files.Select(f => f.Split('/')).GroupBy(p => p.Length > 1 ? p[0] : null).ToList())

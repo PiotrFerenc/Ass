@@ -69,7 +69,7 @@ Keys of the `Ass` section (the file may contain comments and trailing commas):
 | `GitInitDeclinedRoots` | empty | Written by Ass: directories for which you declined `git init`. |
 
 `HistoryPruning`: once the tool results kept in the conversation exceed about 120 000 characters, results of earlier turns that
-are superseded (a file read of a file that was read again with the same arguments or changed later by `edit_file`, `write_file` or an
+are superseded (a file read of a file that was read again with the same arguments or changed later by `edit_file`, `edit_files`, `write_file` or an
 `apply_*` tool, i.e. an applied refactoring, syntax edit, project edit or format; an older `build_project`, `run_tests`,
 `run_affected_tests`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
 last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
@@ -324,11 +324,16 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 - All file and shell access is confined to the solution directory (paths canonicalised, symlinks and `..` resolved).
 - Writing tools (edit, write, copy/move/delete, git commit/branch, refactoring apply, shell commands outside the allow list) need approval for
   every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
-  arguments for shell, git and `delete_path`. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
+  arguments for shell, git, `delete_path` and `delete_paths`. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
 - `copy_path`, `move_path` (also renames) and `delete_path` work on files and whole directories. The approval prompt lists what is
   affected and warns about files ignored by git, which `/undo` cannot restore. An existing file is replaced only with `overwrite`,
   existing directories are never merged or replaced, a non-empty directory is deleted only with `recursive`. Moving or deleting a
   symbolic link affects the link, not its target. The workspace root, `.git`, `.ass` and directories containing them are refused.
+- `edit_files` makes up to 100 exact replacements in one or more files with one approval, which shows the diffs of all files. Edits of the same
+  file apply in order. If one edit does not apply nothing is written; if a write fails half-way the error names the files already changed.
+- `copy_paths`, `move_paths` and `delete_paths` do the same for a list of up to 100 entries with one approval, and the prompt names every
+  entry. All entries are checked first; if one is refused, or two of them depend on each other (one path contains the other), nothing is changed.
+  If the file system fails half-way the batch stops there, the error says how many entries were done, and `/undo` restores the turn.
 - `create_directory` needs approval too; `list_directory` only reads (also ignored files and empty directories, which `glob` leaves out).
 - `preview_move_file` moves a C# file inside its project and updates its namespace, usings and qualified names in the whole solution. It
   refuses when the result would not compile or when a name would silently refer to something else.
@@ -366,12 +371,12 @@ Clean Architecture; dependencies point inwards and every agent tool is a thin ad
 
 Roslyn workspace freshness (AR-3a, AR-3f, AR-3g): one loaded workspace is kept for the whole session; loading starts in the
 background at start-up. At the start of a turn and
-after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, `copy_path`/`move_path`/`delete_path`, git branch
+after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, `copy_path`/`move_path`/`delete_path` and their list forms, git branch
 switches, package and project edits, `dotnet build/test` and the dedicated build/test tools because of their implicit restore)
 it is checked against the disk in the background: changed `.cs` files are re-read in place, new and deleted `.cs` files are
 added to or removed from their project when that project uses the SDK's default globs (files under no loaded project are
 ignored), and only a changed build input (`.csproj`, `.sln[x]`, `Directory.Build.*`, `project.assets.json`...) or a file whose
-owner is unclear (explicit `Compile` items, nested projects) causes a full reload. `write_file`/`edit_file` are applied in
+owner is unclear (explicit `Compile` items, nested projects) causes a full reload. `write_file`/`edit_file`/`edit_files` are applied in
 memory at once. A workspace not used for 30 minutes (`Ass:WorkspaceIdleUnloadMinutes`, `0` disables) is unloaded and loaded again
 on next use.
 

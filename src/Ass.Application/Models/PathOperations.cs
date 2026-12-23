@@ -16,6 +16,10 @@ public sealed record PathOperation(PathOperationKind Kind, string Source, string
 public sealed record PathChange(PathOperationKind Kind, string Source, string? Destination, bool IsDirectory, int Files, long Bytes,
     bool Overwrites, int NotInCheckpoint, IReadOnlyList<string> Sample);
 
+/// <summary>What a batch of <see cref="PathOperation"/>s does (preview) or did (result), in the order of the request.</summary>
+/// <param name="NotInCheckpoint">The same as <see cref="PathChange.NotInCheckpoint"/> for the whole batch; the single changes leave it 0.</param>
+public sealed record PathBatchChange(IReadOnlyList<PathChange> Changes, int NotInCheckpoint);
+
 /// <summary>One entry of a directory. <paramref name="Size"/> is null for directories, <paramref name="LinkTarget"/> is set for symbolic links.</summary>
 public sealed record DirectoryEntry(string Name, bool IsDirectory, long? Size, bool IsEmptyDirectory, bool Ignored, string? LinkTarget);
 

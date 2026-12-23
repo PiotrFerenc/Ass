@@ -23,6 +23,13 @@ public interface IFileSystem
     /// <summary>Exact single-occurrence replacement unless replaceAll.</summary>
     Task<Result<FileDiff>> PreviewEditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct);
     Task<Result<FileDiff>> EditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct);
+    /// <summary>Makes every check of <see cref="EditManyAsync"/> and returns one diff per file, without writing.</summary>
+    Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct);
+    /// <summary>
+    /// Several edits in one or more files. Edits of the same file apply in order, each to the result of the one before. Nothing is written when
+    /// one of them does not apply. When a write fails half-way the call stops there, and the error says which files were written.
+    /// </summary>
+    Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct);
     Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct);   // respects .gitignore
     Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct);
 }

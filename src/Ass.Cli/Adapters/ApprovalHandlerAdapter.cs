@@ -30,5 +30,5 @@ public sealed class ApprovalHandlerAdapter(IApprovalPresenter presenter, Console
     /// exact-arguments rule so one approval never blanket-allows arbitrary commands.
     /// </summary>
     public static bool IsNarrowRuleTool(string toolName) =>
-        toolName == Ass.Agent.Tools.ToolNames.DeletePath || toolName.Contains("shell", StringComparison.OrdinalIgnoreCase) || toolName.StartsWith("git", StringComparison.OrdinalIgnoreCase);
+        toolName is Ass.Agent.Tools.ToolNames.DeletePath or Ass.Agent.Tools.ToolNames.DeletePaths || toolName.Contains("shell", StringComparison.OrdinalIgnoreCase) || toolName.StartsWith("git", StringComparison.OrdinalIgnoreCase);
 }

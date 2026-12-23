@@ -24,6 +24,15 @@ internal sealed class FakePathOperations : IPathOperations
     public DirectoryListing Listing { get; set; } = new(".", [], 0);
     public Task<Result<DirectoryListing>> ListAsync(string? path, CancellationToken ct) => Task.FromResult(Result<DirectoryListing>.Ok(Listing));
     public Task<Result<PathChange>> ApplyAsync(PathOperation operation, CancellationToken ct) => Run("apply", operation);
+
+    public int BatchNotInCheckpoint { get; set; }
+    private Task<Result<PathBatchChange>> RunBatch(string call, IReadOnlyList<PathOperation> operations)
+    {
+        foreach (var o in operations) Calls.Add($"{call} {o}");
+        return Task.FromResult(Fail is null ? Result<PathBatchChange>.Ok(new(operations.Select(Change).ToList(), BatchNotInCheckpoint)) : Result<PathBatchChange>.Fail(Fail));
+    }
+    public Task<Result<PathBatchChange>> PreviewBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => RunBatch("preview", operations);
+    public Task<Result<PathBatchChange>> ApplyBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => RunBatch("apply", operations);
 }
 
 public class PathToolTests
@@ -75,11 +84,56 @@ public class PathToolTests
         Assert.Null(await p.GetDiffAsync("delete_path", null, default));
     }
 
+    [Theory]
+    [InlineData("delete_paths", """{"paths":["a","b"],"recursive":true}""", "Deleted 2 entries (2 files, 6 B).",
+        "Delete 2 entries (2 files, 6 B)\nWARNING: 1 of the affected files are ignored by git; /undo cannot restore them.\n  file a\n  file b")]
+    [InlineData("move_paths", """{"items":[{"source":"a","destination":"c"},{"source":"b","destination":"d"}]}""", "Moved 2 entries (2 files, 6 B).",
+        "Move 2 entries (2 files, 6 B)\nWARNING: 1 of the affected files are ignored by git; /undo cannot restore them.\n  file a to c\n  file b to d")]
+    [InlineData("copy_paths", """{"items":[{"Source":"a","Destination":"c"}],"overwrite":true}""", "Copied 1 entry (1 file, 3 B); 1 existing files were replaced.",
+        "Copy 1 entry (1 file, 3 B)\nWARNING: 1 of the affected files are ignored by git; /undo cannot restore them.\n  file a to c  (existing file is REPLACED)")]
+    public async Task A_batch_shows_every_entry_for_approval_and_then_does_exactly_that(string tool, string json, string result, string preview)
+    {
+        using var host = new ToolHost();
+        host.Paths.BatchNotInCheckpoint = 1;
+        var p = (IApprovalPreviewProvider)host.Services.GetService(typeof(IApprovalPreviewProvider))!;
+        Assert.Equal(preview, await p.GetDiffAsync(tool, Json(json), default));
+        var previewed = host.Paths.Calls.Select(c => c["preview ".Length..]).ToList();
+        host.Paths.Calls.Clear();
+
+        Assert.Equal(result, await host.Call(tool, Json(json).Select(a => (a.Key, a.Value)).ToArray()));
+        Assert.Equal(previewed, host.Paths.Calls.Select(c => c["apply ".Length..]));
+        Assert.Equal(1, host.Checkpoints.Created);
+        Assert.True(host.Tools.Single(t => t.Name == tool) is ApprovalRequiredAIFunction);
+        Assert.Null(await p.GetDiffAsync(tool, Json("""{"paths":5,"items":"x"}"""), default));
+    }
+
+    [Theory]
+    [InlineData("delete_paths", """{"paths":["x","./src/A.cs"]}""", "Deleted 2 entries (2 files, 6 B).", true)]
+    [InlineData("move_paths", """{"items":[{"source":"src/A.cs","destination":"y"}]}""", "Moved 1 entry (1 file, 3 B).", true)]
+    [InlineData("copy_paths", """{"items":[{"source":"x","destination":"src/A.cs"}]}""", "Copied 1 entry (1 file, 3 B).", true)]
+    [InlineData("copy_paths", """{"items":[{"source":"src/A.cs","destination":"y"}]}""", "Copied 1 entry (1 file, 3 B).", false)]
+    [InlineData("delete_paths", """{"paths":["src/A.cs"]}""", "ERROR [path.batch_refused]: no", false)]
+    public void An_earlier_read_is_superseded_by_a_batch(string tool, string json, string result, bool superseded)
+    {
+        List<ChatMessage> history =
+        [
+            new(ChatRole.User, "go"),
+            new(ChatRole.Assistant, [new FunctionCallContent("1", "read_file", new Dictionary<string, object?> { ["path"] = "src/A.cs" })]),
+            new(ChatRole.Tool, [new FunctionResultContent("1", new string('x', 20_000))]),
+            new(ChatRole.Assistant, [new FunctionCallContent("2", tool, Json(json))]),
+            new(ChatRole.Tool, [new FunctionResultContent("2", result)]),
+            new(ChatRole.User, "next"),
+        ];
+        var pruned = HistoryPruner.Prune(history, new() { TriggerChars = 10_000, MinBatchChars = 10_000, KeepRecentTurns = 1 });
+        Assert.Equal(superseded ? 1 : 0, pruned.Results);
+    }
+
     [Fact]
     public void Always_allowing_a_deletion_covers_only_that_exact_call()
     {
         const ApprovalDecision always = ApprovalDecision.AlwaysApproveTool;
         Assert.Equal(ApprovalDecision.AlwaysApproveToolWithArguments, StandingApproval.Narrow(always, "delete_path"));
+        Assert.Equal(ApprovalDecision.AlwaysApproveToolWithArguments, StandingApproval.Narrow(always, "delete_paths"));
         Assert.Equal(always, StandingApproval.Narrow(always, "move_path"));
     }
 

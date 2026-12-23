@@ -143,6 +143,32 @@ public class AdapterTests
     }
 
     [Fact]
+    public void Every_file_of_a_batch_edit_is_pushed_into_the_loaded_workspace()
+    {
+        using var dir = new DisposableDir();
+        File.WriteAllText(Path.Combine(dir.Path, "A.cs"), "class A;");
+        File.WriteAllText(Path.Combine(dir.Path, "B.cs"), "class B;");
+        var ws = new FakeWorkspace();
+        using var sut = new WorkspaceInvalidator(ws, new DirRoot(dir.Path)) { PrefetchDelay = TimeSpan.Zero };
+        using var json = System.Text.Json.JsonDocument.Parse("""[{"path":"A.cs","old_text":"a","new_text":"b"},{"path":"B.cs","old_text":"a","new_text":"b"},{"path":"A.cs","old_text":"c","new_text":"d"}]""");
+
+        sut.OnToolStarted("1", new Dictionary<string, object?> { ["edits"] = json.RootElement });
+        Assert.False(sut.OnToolCompleted("1", ToolNames.EditFiles));
+        Assert.Equal(["class A;", "class B;"], ws.Written.Select(w => w.Text));
+        Assert.Equal(0, ws.Invalidations);
+
+        sut.OnToolStarted("2", null);   // unknown files: reload instead of keeping stale text
+        sut.OnToolCompleted("2", ToolNames.EditFiles);
+        Assert.Equal(1, ws.Invalidations);
+    }
+
+    private sealed class DisposableDir : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("ass-inv-").FullName;
+        public void Dispose() => Directory.Delete(Path, true);
+    }
+
+    [Fact]
     public void Invalidator_only_after_mutating_calls()
     {
         var ws = new FakeWorkspace();

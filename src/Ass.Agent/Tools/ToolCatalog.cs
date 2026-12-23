@@ -17,7 +17,7 @@ namespace Ass.Agent.Tools;
 /// <summary>Names of agent-facing tools (stable API towards the model).</summary>
 public static partial class ToolNames
 {
-    public const string ReadFile = "read_file", WriteFile = "write_file", EditFile = "edit_file", Glob = "glob", Grep = "grep", RunShell = "run_shell";
+    public const string ReadFile = "read_file", WriteFile = "write_file", EditFile = "edit_file", EditFiles = "edit_files", Glob = "glob", Grep = "grep", RunShell = "run_shell";
     public const string GitStatus = "git_status", GitDiff = "git_diff", GitCommit = "git_commit", GitCreateBranch = "git_create_branch";
     public const string FindSymbols = "find_symbols", GoToDefinition = "go_to_definition", FindReferences = "find_references",
         GetOutline = "get_outline", GetTypeHierarchy = "get_type_hierarchy", GetDiagnostics = "get_diagnostics";
@@ -35,7 +35,7 @@ public static partial class ToolNames
 
     private static readonly string[] CoreNames =
     [
-        ReadFile, WriteFile, EditFile, Glob, Grep, RunShell, GitStatus, GitDiff, GitCommit, GitCreateBranch,
+        ReadFile, WriteFile, EditFile, EditFiles, Glob, Grep, RunShell, GitStatus, GitDiff, GitCommit, GitCreateBranch,
         FindSymbols, GoToDefinition, FindReferences, GetOutline, GetTypeHierarchy, GetDiagnostics,
         PreviewRename, PreviewExtractMethod, PreviewChangeSignature, PreviewOrganizeUsings, PreviewApplyCodeFix, ApplyRefactoring,
         PreviewExtractInterface, PreviewMoveTypeToFile, PreviewRenameFileToType, PreviewMoveFile, PreviewGenerateTestSkeleton,
@@ -51,7 +51,7 @@ public static partial class ToolNames
 
     /// <summary>Tools that always require user approval.</summary>
     public static IReadOnlySet<string> AlwaysApproval => _approval ??= new HashSet<string>(StringComparer.Ordinal)
-        { WriteFile, EditFile, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
+        { WriteFile, EditFile, EditFiles, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
         .Concat(NavigationApproval).Concat(TestingApproval).Concat(ProjectApproval).Concat(NuGetApproval)
         .Concat(GeneratorsApproval).Concat(OpenSpecApproval).Concat(PlanVerifyApproval).Concat(PathsApproval).ToHashSet(StringComparer.Ordinal);
 }
@@ -115,6 +115,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
             Fn(ToolNames.ReadFile, "Reads a text file inside the workspace as numbered lines (the numbers are not part of the file). Long files come in pages: the result ends with the offset_line to continue from.", ReadFile),
             Fn(ToolNames.WriteFile, "Creates or overwrites a whole file inside the workspace. Requires user approval. Prefer edit_file for small changes; never write under .ass/ (except .ass/plans/ for saved plans and notes).", WriteFile),
             Fn(ToolNames.EditFile, "Replaces exact text in a file. old_text must match exactly once (including whitespace) unless replace_all is true. Requires user approval. Returns a one-line summary, not the diff (a short diff with replace_all).", EditFile),
+            Fn(ToolNames.EditFiles, "edit_file for several edits, in one or more files, with one approval. Edits of the same file apply in order. All are checked first; if one does not apply nothing is written.", EditFiles),
             Fn(ToolNames.Glob, "Lists files matching a glob pattern (e.g. 'src/**/*.cs'). Respects .gitignore.", Glob),
             Fn(ToolNames.Grep, "Searches file contents with a regular expression. Optional glob filter limits the files searched. Returns 'path:line: text' (line is 1-based).", Grep),
             Fn(ToolNames.RunShell, "Runs a shell command in the workspace. Safe, allow-listed commands run immediately; others need user approval; denied commands fail. Output is capped and the command is killed on timeout.", RunShell),
@@ -195,6 +196,12 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description("Exact text to find.")] string old_text, [Description("Replacement text.")] string new_text,
         [Description("Replace every occurrence instead of requiring exactly one.")] bool replace_all = false, CancellationToken ct = default) =>
         Render(await mediator.Send(new EditFileCommand(path, old_text, new_text, replace_all), ct), d => ToolOutput.Edited(d, replace_all));
+
+    private async Task<string> EditFiles([Description("At most 100 edits; old_text must match exactly once unless replace_all is true.")] EditItem[] edits, CancellationToken ct = default)
+    {
+        var list = EditBatch.Edits(edits);
+        return Render(await mediator.Send(new EditFilesCommand(list), ct), d => ToolOutput.EditedFiles(d, list.Count, list.Any(e => e.ReplaceAll)));
+    }
 
     private async Task<string> Glob([Description("Glob pattern, e.g. 'src/**/*.cs'.")] string pattern, CancellationToken ct = default) =>
         Render(await mediator.Send(new GlobFilesQuery(pattern), ct), m => ToolOutput.Lines(m.Select(x => x.Path), "No files matched."));

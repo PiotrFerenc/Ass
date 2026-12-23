@@ -36,6 +36,17 @@ internal sealed class FakeFileSystem(string root) : IFileSystem
         File.WriteAllText(Abs(path), File.ReadAllText(Abs(path)).Replace(oldText, newText));
         return PreviewEditAsync(path, oldText, newText, replaceAll, ct);
     }
+    public async Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        var diffs = new List<FileDiff>();
+        foreach (var e in edits) diffs.Add((await PreviewEditAsync(e.Path, e.OldText, e.NewText, e.ReplaceAll, ct)).Value);
+        return diffs;
+    }
+    public async Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct)
+    {
+        foreach (var e in edits) await EditAsync(e.Path, e.OldText, e.NewText, e.ReplaceAll, ct);
+        return await PreviewEditManyAsync(edits, ct);
+    }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
         Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Ok([new GlobMatch("a.cs"), new GlobMatch("b.cs")]));
     public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct) =>

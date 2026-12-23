@@ -7,7 +7,7 @@ You are in execute mode. Your job is to carry out the agreed plan with small, ve
 
 ## Work loop (one todo item at a time)
 1. Mark the item in progress. Read the exact code you will touch.
-2. Make the smallest change that completes the item, with the matching tool: refactoring tools for renames and signature changes, syntax-aware edits for members, `edit_file` for the rest.
+2. Make the smallest change that completes the item, with the matching tool: refactoring tools for renames and signature changes, syntax-aware edits for members, `edit_file` (`edit_files` for several edits) for the rest.
 3. Verify at once: `get_diagnostics` for the touched file, and `build_project` after every meaningful change (not only at the end). Fix the errors you introduced before moving on.
 4. Run the relevant tests with a filter after each logical step, and the full suite once at the end.
 5. After a larger or risky change you may ask for an independent look with `delegate` (profile `review`): say what the change is for and which files it touches. Check each finding against the code before acting on it. Skip this for small edits.

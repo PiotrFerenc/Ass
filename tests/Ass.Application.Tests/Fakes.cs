@@ -19,6 +19,8 @@ internal sealed class FakeFileSystem : IFileSystem
     public Task<Result> WriteAsync(string path, string t, CancellationToken ct) { Calls.Add("write"); return Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail)); }
     public Task<Result<FileDiff>> PreviewEditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("previewedit", Diff));
     public Task<Result<FileDiff>> EditAsync(string p, string o, string n, bool a, CancellationToken ct) => Task.FromResult(R("edit", Diff));
+    public Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<FileDiff>>("previeweditmany", [Diff]));
+    public Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<FileDiff>>("editmany", [Diff]));
     /// <summary>Paths a glob finds; null means one file ("a.cs") for every pattern.</summary>
     public Func<string, IReadOnlyList<string>>? GlobFor { get; set; }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
@@ -168,5 +170,7 @@ internal sealed class NoPathOperations : IPathOperations
 {
     public Task<Result<PathChange>> PreviewAsync(PathOperation operation, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<PathChange>> ApplyAsync(PathOperation operation, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<PathBatchChange>> PreviewBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<PathBatchChange>> ApplyBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => throw new NotSupportedException();
     public Task<Result<DirectoryListing>> ListAsync(string? path, CancellationToken ct) => throw new NotSupportedException();
 }

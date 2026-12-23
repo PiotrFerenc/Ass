@@ -7,6 +7,7 @@ using Ass.Application.Features.Files;
 using Ass.Application.Features.Git;
 using Ass.Application.Models;
 using Mediator;
+using Microsoft.Extensions.AI;
 
 namespace Ass.Agent.Tools;
 
@@ -76,6 +77,19 @@ internal static class ToolArgs
         string s => bool.TryParse(s, out var b) && b,
         _ => false,
     };
+
+    /// <summary>Read with the options the function invocation uses, so both see the same entries.</summary>
+    public static T[]? List<T>(IReadOnlyDictionary<string, object?>? arguments, string key)
+    {
+        if (arguments is null || !arguments.TryGetValue(key, out var value) || value is null) return null;
+        if (value is T[] typed) return typed;
+        try
+        {
+            var json = value as JsonElement? ?? JsonSerializer.SerializeToElement(value, AIJsonUtilities.DefaultOptions);
+            return json.Deserialize<T[]>(AIJsonUtilities.DefaultOptions);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return null; }
+    }
 }
 
 /// <summary>Shows the user what will happen before they approve (FR-A2): file diffs, stored refactoring diffs, git summary, shell command.</summary>
@@ -101,6 +115,12 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     var r = await mediator.Send(new PreviewEditFileQuery(path, oldText, newText, ToolArgs.Bool(arguments, "replace_all")), ct).ConfigureAwait(false);
                     return r.IsSuccess ? ToolOutput.Bound(r.Value.UnifiedDiff) : ToolOutput.Error(r.Error!);
                 }
+                case ToolNames.EditFiles:
+                {
+                    if (EditBatch.FromArguments(arguments) is not { } edits) return null;
+                    var r = await mediator.Send(new PreviewEditFilesQuery(edits), ct).ConfigureAwait(false);
+                    return r.IsSuccess ? ToolOutput.EditsPreview(r.Value) : ToolOutput.Error(r.Error!);
+                }
                 case ToolNames.CopyPath:
                 case ToolNames.MovePath:
                 case ToolNames.DeletePath:
@@ -113,6 +133,14 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     var operation = new PathOperation(kind, source, ToolArgs.Str(arguments, "destination"), ToolArgs.Bool(arguments, "overwrite"), ToolArgs.Bool(arguments, "recursive"));
                     var r = await mediator.Send(new PreviewPathOperationQuery(operation), ct).ConfigureAwait(false);
                     return r.IsSuccess ? ToolOutput.PathPreview(r.Value) : ToolOutput.Error(r.Error!);
+                }
+                case ToolNames.CopyPaths:
+                case ToolNames.MovePaths:
+                case ToolNames.DeletePaths:
+                {
+                    if (PathBatch.FromArguments(toolName, arguments) is not { } operations) return null;
+                    var r = await mediator.Send(new PreviewPathBatchQuery(operations), ct).ConfigureAwait(false);
+                    return r.IsSuccess ? ToolOutput.PathsPreview(r.Value) : ToolOutput.Error(r.Error!);
                 }
                 case ToolNames.ApplyRefactoring:
                 case ToolNames.ApplySyntaxEdit:
@@ -159,7 +187,7 @@ public static class StandingApproval
 {
     /// <summary>A rule for deletions covers the exact arguments only, so one approved deletion never covers another path. Every other decision is returned unchanged.</summary>
     public static ApprovalDecision Narrow(ApprovalDecision decision, string toolName) =>
-        decision == ApprovalDecision.AlwaysApproveTool && toolName == ToolNames.DeletePath ? ApprovalDecision.AlwaysApproveToolWithArguments : decision;
+        decision == ApprovalDecision.AlwaysApproveTool && toolName is ToolNames.DeletePath or ToolNames.DeletePaths ? ApprovalDecision.AlwaysApproveToolWithArguments : decision;
 }
 
 /// <summary>
@@ -217,6 +245,7 @@ internal sealed class PlanModeGuard(IWorkspaceRoot root) : IPlanModeGuard
     public string? Reject(string toolName, IReadOnlyDictionary<string, object?>? arguments)
     {
         if (toolName is ToolNames.WriteFile or ToolNames.EditFile && IsPlanningFile(ToolArgs.Str(arguments, "path"))) return null;
+        if (toolName == ToolNames.EditFiles && EditBatch.FromArguments(arguments) is { Count: > 0 } edits && edits.All(e => IsPlanningFile(e?.Path))) return null;
         return $"Blocked: '{toolName}' changes the workspace and plan mode is read-only. In plan mode you may only write the OpenSpec change files under " +
                "openspec/changes/<id>/ (not archive/), a saved plan or notes under .ass/plans/, and file memory. Put this action in the plan instead; " +
                "after the user approves the plan, switch to execute mode (mode_set) and do it there.";
