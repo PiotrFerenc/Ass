@@ -20,8 +20,11 @@ public class BuildCommandPolicyTests
     [InlineData("tests/T/T.csproj", "FullyQualifiedName~Shop.Orders")]
     [InlineData(null, "Name!=Foo,Bar")]
     [InlineData(null, "Category=Unit")]
-    public void Generated_test_commands_are_allowed(string? project, string? filter) =>
+    public void Generated_test_commands_are_allowed(string? project, string? filter)
+    {
+        Assert.Equal(CommandDecision.Allow, Policy.Evaluate(BuildCommands.ListBuiltTests(project)).Decision);
         Assert.Equal(CommandDecision.Allow, Policy.Evaluate(BuildCommands.Test(project, filter is null ? null : [filter, "Name=Other"])).Decision);
+    }
 }
 
 public class NuGetCommandPolicyTests

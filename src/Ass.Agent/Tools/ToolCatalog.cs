@@ -91,7 +91,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [ToolNames.PreviewExtractInterface] = "top-level, non-static, non-partial types only; events and operators are not extracted; fails if the target file or a type of that name exists or the result would not compile.",
         [ToolNames.PreviewMoveTypesToFiles] = "fails if no type would stay in the file, a type is partial, or a target file already exists; the result must compile.",
         [ToolNames.PreviewRenameFileToType] = "fails if the file declares zero or several top-level types (use preview_move_types_to_files first) or the target name already exists; files are never overwritten.",
-        [ToolNames.PreviewMoveFiles] = "each file inside its own project only; one namespace per file; no partial types with parts in other files, even if all parts move; a target must not exist; the result must compile and no name may change its meaning. Names in strings, XAML or Razor are not updated. move_path moves a file without touching any code.",
+        [ToolNames.PreviewMoveFiles] = "each file inside its own project only; one namespace per file; all parts of a partial type must move in the same call, to one namespace; a target must not exist; the result must compile and no name may change its meaning. Names in strings, XAML or Razor are not updated. move_path moves a file without touching any code.",
         [ToolNames.PreviewGenerateTestSkeleton] = "public top-level classes/structs only; needs an xunit test project that references the source project (project name contains 'Test' or uses xunit); fails when the test file already exists; existing files are never modified.",
         [ToolNames.PreviewImplementInterface] = "not for partial types, records or static abstract members; the result must compile.",
         [ToolNames.PreviewGenerateConstructor] = "not for partial types, records or types with a primary constructor; the result must compile (e.g. an existing constructor with the same signature is rejected).",
@@ -130,7 +130,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
             Fn(ToolNames.GetOutline, "Lists the declarations (types, members) of a C# file as an indented outline with 1-based line numbers.", GetOutline),
             Fn(ToolNames.GetTypeHierarchy, "Shows base types and derived/implementing types of a type (path+line+column or qualified_name).", GetTypeHierarchy),
             Fn(ToolNames.GetDiagnostics, "Returns compiler and analyzer diagnostics for a file, a project (.csproj) or, when path is omitted, the whole solution.", GetDiagnostics),
-            Fn(ToolNames.PreviewRename, "Previews a Roslyn rename of a symbol across the solution. Read-only; returns a diff and a preview_id to pass to apply_refactoring.", PreviewRename),
+            Fn(ToolNames.PreviewRename, "Previews a Roslyn rename of one or more symbols across the solution. Positions and names are those of the current code. Read-only; returns a diff and a preview_id to pass to apply_refactoring.", PreviewRename),
             Fn(ToolNames.PreviewExtractMethod, "Previews extracting the statements in lines start_line..end_line (1-based, inclusive) into a new method. Read-only; apply with apply_refactoring.", PreviewExtractMethod),
             Fn(ToolNames.PreviewChangeSignature, "Previews changing a method signature (path+line+column or qualified_name) to new_signature, updating call sites. Keep the method name; every added parameter needs a default value. Read-only; apply with apply_refactoring.", PreviewChangeSignature),
             Fn(ToolNames.PreviewOrganizeUsings, "Previews sorting and removing unused using directives in one or more files. Read-only; apply with apply_refactoring.", PreviewOrganizeUsings),
@@ -140,7 +140,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
             Fn(ToolNames.PreviewRenameFileToType, "Previews renaming a C# file so its name matches the single top-level type it declares. Read-only; apply with apply_refactoring.", PreviewRenameFileToType),
             Fn(ToolNames.PreviewMoveFiles, "Previews moving C# files, or whole folders of them, to another folder of their project: namespaces follow the folders, and usings and qualified names are updated across the solution. Read-only; apply with apply_refactoring.", PreviewMoveFiles),
             Fn(ToolNames.PreviewGenerateTestSkeleton, "Previews a NEW xunit test class '<Type>Tests' in the test project that references the source project, with one failing placeholder [Fact] per public method (or only for the given method). Target: path+line+column or qualified_name. Read-only; apply with apply_refactoring.", PreviewGenerateTestSkeleton),
-            Fn(ToolNames.ApplyRefactoring, "Applies a previewed refactoring (any preview_* tool whose result says to apply it with apply_refactoring), by preview_id. Requires user approval; fails with refactoring.stale if files changed since the preview.", ApplyRefactoring),
+            Fn(ToolNames.ApplyRefactoring, "Applies one or more previewed refactorings (any preview_* tool whose result says to apply it with apply_refactoring) with one approval. Two that change the same file cannot be applied together; build after applying several. Fails with refactoring.stale if files changed since the preview.", ApplyRefactoring),
             Fn(ToolNames.PreviewEditMembers, "Previews replacing, inserting and removing members of C# types, several at once and across files, preserving the formatting of the rest. Each edit has op, path and: replace: member, source; insert: type, source (added at the end of the type); remove: member. member is 'Name' or 'Type.Name', for an overload 'Name(int, string)'. Edits apply in order. Read-only; apply with apply_syntax_edit.", PreviewEditMembers),
             Fn(ToolNames.ApplySyntaxEdit, "Applies a syntax edit previewed by preview_edit_members, by preview_id. Requires user approval.", ApplySyntaxEdit),
             Fn(ToolNames.BuildProject, "Runs 'dotnet build' (read-only, no approval) on the whole workspace or on one project/solution and returns 'Build succeeded' or the error/warning counts plus the MSBuild diagnostics (code, file(line,col), message), errors first, capped at 50.", BuildProject),
@@ -264,10 +264,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         Render(await mediator.Send(new GetDiagnosticsQuery(Blank(path)), ct), ToolOutput.Diagnostics);
 
     // ---- refactorings ----
-    private Task<string> PreviewRename([Description(SymPath)] string? path, [Description(SymLine)] int? line,
-        [Description(SymColumn)] int? column, [Description("New symbol name.")] string new_name,
-        [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
-        Preview(new PreviewRenameQuery(Sym(path, line, column, qualified_name), new_name), ct, ToolNames.PreviewRename);
+    private Task<string> PreviewRename([Description("At most 50. Symbol: path+line+column or qualified_name.")] RenameItem[] renames, CancellationToken ct = default) =>
+        Preview(new PreviewRenameQuery((renames ?? []).Select(r => r is null ? null! : new SymbolRename(Sym(r.Path, r.Line, r.Column, r.QualifiedName), r.NewName)).ToList()), ct, ToolNames.PreviewRename);
 
     private Task<string> PreviewExtractMethod([Description(CsPath)] string path, [Description("First line of the selection (1-based).")] int start_line,
         [Description("Last line of the selection (1-based, inclusive).")] int end_line, [Description("Name of the new method.")] string method_name, CancellationToken ct = default) =>
@@ -304,8 +302,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         [Description(SymColumn)] int? column = null, [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Preview(new PreviewGenerateTestSkeletonQuery(Sym(path, line, column, qualified_name)), ct, ToolNames.PreviewGenerateTestSkeleton);
 
-    private async Task<string> ApplyRefactoring([Description("Id returned by a preview_* refactoring tool.")] string preview_id, CancellationToken ct = default) =>
-        Render(await mediator.Send(new ApplyRefactoringCommand(preview_id), ct), ToolOutput.Applied);
+    private async Task<string> ApplyRefactoring([Description("Ids returned by preview_* refactoring tools.")] string[] preview_ids, CancellationToken ct = default) =>
+        Render(await mediator.Send(new ApplyRefactoringCommand(preview_ids ?? []), ct), ToolOutput.Applied);
 
     private Task<string> PreviewEditMembers([Description("At most 100: [{\"op\":\"replace\",\"path\":\"src/A.cs\",\"member\":\"A.Run\",\"source\":\"public void Run() { }\"}].")] MemberEdit[] edits, CancellationToken ct = default) =>
         Preview(new PreviewEditMembersQuery(edits ?? []), ct, ToolNames.PreviewEditMembers);
@@ -328,3 +326,11 @@ internal sealed record FileMoveItem(
     [property: JsonPropertyName("path")] string Path,
     [property: JsonPropertyName("destination")] string Destination,
     [property: JsonPropertyName("new_namespace")] string? NewNamespace = null);
+
+/// <summary>One entry of preview_rename.</summary>
+internal sealed record RenameItem(
+    [property: JsonPropertyName("new_name")] string NewName,
+    [property: JsonPropertyName("path")] string? Path = null,
+    [property: JsonPropertyName("line")] int? Line = null,
+    [property: JsonPropertyName("column")] int? Column = null,
+    [property: JsonPropertyName("qualified_name")] string? QualifiedName = null);

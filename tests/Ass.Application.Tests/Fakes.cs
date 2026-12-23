@@ -100,7 +100,7 @@ internal sealed class FakeRefactoring : IRefactoringService
 {
     public Error? Fail { get; set; }
     private Task<Result<RefactoringPreview>> P() => Task.FromResult(Fail is null ? Result<RefactoringPreview>.Ok(new RefactoringPreview("p1", "d", [])) : Result<RefactoringPreview>.Fail(Fail));
-    public Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef s, string n, CancellationToken ct) => P();
+    public Task<Result<RefactoringPreview>> PreviewRenameAsync(IReadOnlyList<SymbolRename> renames, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string p, int a, int b, string m, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef m, string s, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> p, CancellationToken ct) => P();
@@ -110,8 +110,8 @@ internal sealed class FakeRefactoring : IRefactoringService
     public Task<Result<RefactoringPreview>> PreviewRenameFileToTypeAsync(string p, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewMoveFilesAsync(IReadOnlyList<FileMove> m, CancellationToken ct) => P();
     public Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef t, CancellationToken ct) => P();
-    public Task<Result<AppliedRefactoring>> ApplyAsync(string id, CancellationToken ct) =>
-        Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(id, ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
+    public Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
+        Task.FromResult(Fail is null ? Result<AppliedRefactoring>.Ok(new AppliedRefactoring(ids[0], ["a.cs"])) : Result<AppliedRefactoring>.Fail(Fail));
 }
 
 internal sealed class FakeSyntaxEditor : ISyntaxEditor

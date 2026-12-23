@@ -31,8 +31,14 @@ internal static class MoveFiles
     /// <summary>One file of the call. From and To are absolute.</summary>
     private sealed record Item(DocumentId Id, string From, string To, string? Namespace);
 
-    /// <summary>The solution after one file moved. Moved is null when its namespace stays; Scanned and Projects are what the move may have affected.</summary>
-    private sealed record Step(Solution Solution, string Note, Moved? Moved, IReadOnlyList<DocumentId> Scanned, IReadOnlyList<ProjectId> Projects);
+    /// <summary>
+    /// The solution after one file moved, or several that hold the parts of a partial type. Moved is null when the namespace stays; Scanned and
+    /// Projects are what the move may have affected.
+    /// </summary>
+    private sealed record Step(IReadOnlyList<Item> Items, Solution Solution, string Note, Moved? Moved, IReadOnlyList<DocumentId> Scanned, IReadOnlyList<ProjectId> Projects);
+
+    /// <summary>What a file declares. New is null or equal to Old when only the path changes; Note says why.</summary>
+    private sealed record Source(Item Item, SemanticModel Model, IReadOnlyList<Project> Owners, string Old, string? New, IReadOnlyList<INamedTypeSymbol> Types, string? Note);
 
     private const int MaxFiles = 100;
 
@@ -56,9 +62,11 @@ internal static class MoveFiles
         var moved = new List<Moved>();
         var scanned = new HashSet<DocumentId>();
         var projects = new HashSet<ProjectId>();
+        var waiting = items.ToDictionary(f => f.From, StringComparer.Ordinal);
         foreach (var i in Enumerable.Range(0, items.Count).OrderByDescending(n => items[n].From.Count(c => c == Path.DirectorySeparatorChar)))
         {
-            var step = await MoveAsync(ctx, after, items[i], ct);
+            if (!waiting.ContainsKey(items[i].From)) continue;   // moved with another part of its type
+            var step = await MoveAsync(ctx, after, items[i], waiting, ct);
             if (step.IsFailure)
             {
                 var error = step.Error!;
@@ -66,6 +74,7 @@ internal static class MoveFiles
                 continue;
             }
             after = step.Value.Solution;
+            foreach (var item in step.Value.Items) waiting.Remove(item.From);
             if (step.Value.Moved is { } m) moved.Add(m);
             if (!notes.Contains(step.Value.Note)) notes.Add(step.Value.Note);
             scanned.UnionWith(step.Value.Scanned);
@@ -126,44 +135,76 @@ internal static class MoveFiles
         return files;
     }
 
-    private static async Task<Result<Step>> MoveAsync(OperationContext ctx, Solution solution, Item item, CancellationToken ct)
+    private static async Task<Result<Source>> ReadAsync(OperationContext ctx, Solution solution, Item item, CancellationToken ct)
     {
+        static Result<Source> No(string message) => Result<Source>.Fail("refactoring.unsupported", message);
         var doc = solution.GetDocument(item.Id)!;
-        var (from, to, explicitNamespace) = (item.From, item.To, item.Namespace);
-        if (Check(ctx, doc.Project, from, to) is { } refused) return Result<Step>.Fail(refused);
+        if (Check(ctx, doc.Project, item.From, item.To) is { } refused) return Result<Source>.Fail(refused);
 
-        var owners = solution.GetDocumentIdsWithFilePath(from).Select(id => solution.GetProject(id.ProjectId)!).ToList();
+        var owners = solution.GetDocumentIdsWithFilePath(item.From).Select(id => solution.GetProject(id.ProjectId)!).ToList();
         if (owners.Any(p => p.FilePath != doc.Project.FilePath))
-            return Refuse($"'{ctx.Root.ToRelative(from)}' is compiled into more than one project.");
-        Step OnlyPath(string note) => new(WithPath(solution, from, to), note, null, [], []);
+            return No($"'{ctx.Root.ToRelative(item.From)}' is compiled into more than one project.");
 
         var root = (CompilationUnitSyntax)(await doc.GetSyntaxRootAsync(ct))!;
+        var model = (await doc.GetSemanticModelAsync(ct))!;
         var namespaces = root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<BaseNamespaceDeclarationSyntax>().ToList();
-        if (namespaces.Count > 1) return Refuse("The file declares several namespaces.");
+        if (namespaces.Count > 1) return No("The file declares several namespaces.");
         if (namespaces.Count == 0)
-            return explicitNamespace is null
-                ? OnlyPath("The file declares no namespace; only the file moves.")
-                : Refuse("The file declares no namespace that could be changed.");
+            return item.Namespace is null
+                ? new Source(item, model, owners, "", null, [], "The file declares no namespace; only the file moves.")
+                : No("The file declares no namespace that could be changed.");
 
         var declaration = namespaces[0];
-        var model = (await doc.GetSemanticModelAsync(ct))!;
         var oldNs = Name((INamespaceSymbol)model.GetDeclaredSymbol(declaration, ct)!);
-        var newNs = explicitNamespace ?? Derive(doc.Project, oldNs, from, to);
+        var newNs = item.Namespace ?? Derive(doc.Project, oldNs, item.From, item.To);
         if (newNs is null || newNs == oldNs)
-            return OnlyPath(newNs is null ? $"Namespace '{oldNs}' does not follow the folders and is kept; pass new_namespace to change it." : $"Namespace '{oldNs}' is kept.");
+            return new Source(item, model, owners, oldNs, newNs, [],
+                newNs is null ? $"Namespace '{oldNs}' does not follow the folders and is kept; pass new_namespace to change it." : $"Namespace '{oldNs}' is kept.");
         if (!newNs.Split('.').All(IsPlainIdentifier))
-            return Result<Step>.Fail("refactoring.invalid_name", $"'{newNs}' is not a valid namespace.");
-
+            return Result<Source>.Fail("refactoring.invalid_name", $"'{newNs}' is not a valid namespace.");
         var types = declaration.Members.Where(m => m is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
             .Select(m => model.GetDeclaredSymbol(m, ct)).OfType<INamedTypeSymbol>().ToList();
+        return new Source(item, model, owners, oldNs, newNs, types, null);
+    }
+
+    /// <summary>The file and, when it declares a partial type, the files of the other parts: they can only change their namespace together.</summary>
+    private static async Task<Result<List<Source>>> WithPartsAsync(OperationContext ctx, Solution solution, Source first, IReadOnlyDictionary<string, Item> waiting, CancellationToken ct)
+    {
+        static Result<List<Source>> No(string message) => Result<List<Source>>.Fail("refactoring.unsupported", message);
+        var group = new List<Source> { first };
+        for (var n = 0; n < group.Count; n++)
+            foreach (var type in group[n].Types)
+                foreach (var reference in type.DeclaringSyntaxReferences)
+                {
+                    // Parts written by a source generator are generated again for the new namespace; hand-written ones would be torn apart.
+                    if (solution.GetDocument(reference.SyntaxTree) is not { FilePath: { } path } document || document is SourceGeneratedDocument || group.Any(g => g.Item.From == path)) continue;
+                    if (!waiting.TryGetValue(path, out var item))
+                        return No($"'{type.Name}' is a partial type with a part in '{ctx.Root.ToRelative(path)}'; its namespace can only change when all parts move in the same call.");
+                    var part = await ReadAsync(ctx, solution, item, ct);
+                    if (part.IsFailure) return Result<List<Source>>.Fail(part.Error!);
+                    if (part.Value.New != first.New)
+                        return No($"The parts of the partial type '{type.Name}' would end up in different namespaces ('{first.New}' and '{part.Value.New ?? part.Value.Old}').");
+                    group.Add(part.Value);
+                }
+        return group;
+    }
+
+    private static async Task<Result<Step>> MoveAsync(OperationContext ctx, Solution solution, Item item, IReadOnlyDictionary<string, Item> waiting, CancellationToken ct)
+    {
+        var first = await ReadAsync(ctx, solution, item, ct);
+        if (first.IsFailure) return Result<Step>.Fail(first.Error!);
+        if (first.Value is { Note: { } note }) return new Step([item], WithPath(solution, item.From, item.To), note, null, [], []);
+        var read = await WithPartsAsync(ctx, solution, first.Value, waiting, ct);
+        if (read.IsFailure) return Result<Step>.Fail(read.Error!);
+        var group = read.Value;
+
+        var (oldNs, newNs, model) = (first.Value.Old, first.Value.New!, first.Value.Model);
+        var types = group.SelectMany(g => g.Types).DistinctBy(t => t.MetadataName).ToList();
         foreach (var type in types)
-        {
-            // Parts written by a source generator are generated again for the new namespace; hand-written ones would be torn apart.
-            if (type.DeclaringSyntaxReferences.Any(r => r.SyntaxTree != root.SyntaxTree && solution.GetDocument(r.SyntaxTree) is { } other and not SourceGeneratedDocument && other.FilePath != from))
-                return Refuse($"'{type.Name}' is a partial type with parts in other files; its namespace cannot change for one part only.");
             if (Find(model.Compilation, newNs)?.GetTypeMembers(type.Name, type.Arity).Any() == true)
                 return Result<Step>.Fail("refactoring.name_conflict", $"A type named '{type.Name}' already exists in namespace '{newNs}'.");
-        }
+        var from = group.Select(g => g.Item.From).ToHashSet(StringComparer.Ordinal);
+        var owners = group.SelectMany(g => g.Owners).DistinctBy(p => p.Id).ToList();
         var moved = new Moved(oldNs, newNs, model.Compilation.AssemblyName ?? "", types.Select(t => t.MetadataName).ToHashSet(StringComparer.Ordinal));
         var words = types.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>().Where(m => m.IsExtensionMethod).Select(m => m.Name).Append(TrimAttribute(t.Name)))
             .Append(oldNs.Split('.')[^1]).ToHashSet(StringComparer.Ordinal);
@@ -199,9 +240,9 @@ internal static class MoveFiles
                 if (d.FilePath is null || seen.Contains(d.FilePath) || IsBuildOutput(project, d.FilePath)) continue;
                 var text = await d.GetTextAsync(ct);
                 var content = text.ToString();
-                if (d.FilePath != from && !projectWords.Any(w => content.Contains(w, StringComparison.Ordinal))) continue;
+                if (!from.Contains(d.FilePath) && !projectWords.Any(w => content.Contains(w, StringComparison.Ordinal))) continue;
                 seen.Add(d.FilePath);
-                var changes = await EditsAsync(d, d.FilePath == from, moved, dead, globals, newIsGlobal, TextFormat.DetectLineEnding(content), ct);
+                var changes = await EditsAsync(d, from.Contains(d.FilePath), moved, dead, globals, newIsGlobal, TextFormat.DetectLineEnding(content), ct);
                 scanned.Add((d.Id, d.FilePath, changes.Count == 0 ? text : text.WithChanges(changes)));
             }
         }
@@ -209,7 +250,8 @@ internal static class MoveFiles
         var after = solution;
         foreach (var (_, path, text) in scanned)
             foreach (var id in solution.GetDocumentIdsWithFilePath(path)) after = after.WithDocumentText(id, text);
-        return new Step(WithPath(after, from, to), $"Namespace '{oldNs}' becomes '{newNs}'.", moved, scanned.Select(s => s.Id).ToList(), projects.Select(p => p.Id).ToList());
+        foreach (var g in group) after = WithPath(after, g.Item.From, g.Item.To);
+        return new Step(group.Select(g => g.Item).ToList(), after, $"Namespace '{oldNs}' becomes '{newNs}'.", moved, scanned.Select(s => s.Id).ToList(), projects.Select(p => p.Id).ToList());
     }
 
     private static Solution WithPath(Solution solution, string from, string to)
@@ -273,7 +315,6 @@ internal static class MoveFiles
 
     // ------------------------------------------------------------------ checks and naming
     private static Result<ChangePlan> Unsupported(string message) => Result<ChangePlan>.Fail("refactoring.unsupported", message);
-    private static Result<Step> Refuse(string message) => Result<Step>.Fail("refactoring.unsupported", message);
 
     private static Error? Check(OperationContext ctx, Project project, string from, string to)
     {

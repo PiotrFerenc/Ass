@@ -132,7 +132,7 @@ public class ToolAdapterTests
     public async Task Preview_tools_return_id_and_diff_and_errors_are_clear()
     {
         using var host = new ToolHost();
-        var r = await host.Call("preview_rename", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("new_name", "Baz"));
+        var r = await host.Call("preview_rename", ("renames", new[] { new RenameItem("Baz", "Foo.cs", 3, 14) }));
         Assert.Contains("Preview id: p1", r);
         Assert.Contains("+Baz", r);
         Assert.Contains("apply_refactoring", r);
@@ -140,7 +140,7 @@ public class ToolAdapterTests
         Assert.StartsWith("ERROR [refactoring.unsupported]", ex);
         Assert.Contains("Limits of preview_extract_method:", ex);
         Assert.Contains("yield", ex);
-        Assert.Contains("Applied", await host.Call("apply_refactoring", ("preview_id", "p1")));
+        Assert.Contains("Applied", await host.Call("apply_refactoring", ("preview_ids", new[] { "p1" })));
     }
 
     [Fact]
@@ -216,23 +216,27 @@ public class ApprovalSupportTests
     {
         using var host = new ToolHost();
         var p = host.Services.GetRequiredService<IApprovalPreviewProvider>();
-        await host.Call("preview_rename", ("path", "Foo.cs"), ("line", 3), ("column", 14), ("new_name", "Baz"));
+        await host.Call("preview_rename", ("renames", new[] { new RenameItem("Baz", "Foo.cs", 3, 14) }));
         await host.Call("preview_edit_members",
             ("edits", System.Text.Json.JsonDocument.Parse("""[{"op":"replace","path":"Foo.cs","member":"Bar","source":"void Bar(){}"}]""").RootElement));
-        Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
+        Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_ids"] = new[] { "p1" } }, default));
         Assert.Contains("SYNTAX-DIFF", await p.GetDiffAsync("apply_syntax_edit", new Dictionary<string, object?> { ["preview_id"] = "s1" }, default));
 
         // The user approves in the turn after the preview: the diff must still be there for the approval prompt.
         await host.Services.GetRequiredService<IAgentTurnHooks>().BeginTurnAsync(default);
-        Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
+        Assert.Contains("+Baz", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_ids"] = new[] { "p1" } }, default));
         Assert.Contains("SYNTAX-DIFF", await p.GetDiffAsync("apply_syntax_edit", new Dictionary<string, object?> { ["preview_id"] = "s1" }, default));
 
-        var unknown = await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "nope" }, default);
+        var unknown = await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_ids"] = new[] { "nope" } }, default);
         Assert.Contains("unknown or has expired", unknown);
         Assert.DoesNotContain("turn", unknown);
+        var both = await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_ids"] = System.Text.Json.JsonDocument.Parse("""["p1","s1","nope"]""").RootElement }, default);
+        Assert.StartsWith("=== preview p1\n", both);
+        Assert.Contains("SYNTAX-DIFF", both);
+        Assert.Contains("=== preview nope\n(no stored diff", both);
 
         host.Services.GetRequiredService<PreviewCache>().Clear();   // what a new session would do
-        Assert.Contains("no stored diff", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_id"] = "p1" }, default));
+        Assert.Contains("no stored diff", await p.GetDiffAsync("apply_refactoring", new Dictionary<string, object?> { ["preview_ids"] = new[] { "p1" } }, default));
     }
 
     [Fact]

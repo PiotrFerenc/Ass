@@ -312,9 +312,11 @@ public class BuildHandlerTests
     {
         var (m, shell) = Create(0, "Passed!  - Failed:     0, Passed:     3, Skipped:     0, Total:     3, Duration: 1 ms - T.dll (net10.0)");
         var r = await m.Send(new RunTestsQuery("tests/T/T.csproj", ["FullyQualifiedName~Shop.Orders", "Name=B"]));
-        Assert.Equal("dotnet test tests/T/T.csproj --nologo --filter \"FullyQualifiedName~Shop.Orders|Name=B\"", shell.Requests.Single().Command);
+        Assert.Equal("dotnet test tests/T/T.csproj --nologo --filter \"FullyQualifiedName~Shop.Orders|Name=B\"", shell.Requests[0].Command);
+        Assert.Equal("dotnet test tests/T/T.csproj --no-build --list-tests --nologo", shell.Requests[1].Command);
         Assert.True(r.Value.Succeeded);
         Assert.Equal(3, r.Value.Tests.Passed);
+        Assert.Empty(r.Value.UnmatchedFilters);   // no list, no claim
     }
 
     [Theory]
@@ -334,6 +336,34 @@ public class BuildHandlerTests
         Assert.True((await m.Send(new RunTestsQuery(null, [filter]))).IsFailure);
         Assert.True((await m.Send(new RunTestsQuery(null, ["Name=Ok", filter]))).IsFailure);
         Assert.Empty(shell.Requests);
+    }
+
+    [Theory]
+    [InlineData("FullyQualifiedName~ATests", false)]
+    [InlineData("fullyqualifiedname~atests", false)]
+    [InlineData("ATests", false)]
+    [InlineData("Ns.ATests.X", false)]
+    [InlineData("FullyQualifiedName=Ns.ATests.X", false)]
+    [InlineData("FullyQualifiedName=Ns.ATests", true)]
+    [InlineData("FullyQualifiedName~Typo", true)]
+    [InlineData("Name=Typo", false)]                       // the list does not show what 'Name' is
+    [InlineData("FullyQualifiedName!=Typo", false)]
+    public void A_filter_that_matches_no_listed_test_is_found(string filter, bool unmatched) =>
+        Assert.Equal(unmatched ? [filter] : [], FilterCheck.Unmatched([filter, "BTests"], ["Ns.ATests.X", "Ns.BTests.Y(text: \"a b.c\")"]));
+
+    [Fact]
+    public void Test_names_that_are_not_full_names_allow_no_claim()
+    {
+        Assert.Empty(FilterCheck.Unmatched(["Typo"], ["Ns.ATests.X", "adds 1.5 and 2"]));
+        Assert.Empty(FilterCheck.Unmatched(["Typo"], ["X"]));
+        Assert.Empty(FilterCheck.Unmatched(["Typo"], []));
+    }
+
+    [Fact]
+    public async Task A_filter_without_any_match_is_not_a_passed_run()
+    {
+        var (m, _) = Create(0, "No test matches the given testcase filter `Typo` in /x/T.dll");
+        Assert.True((await m.Send(new RunTestsQuery(null, ["Typo"]))).Value.NothingMatched);
     }
 
     [Fact]

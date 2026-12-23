@@ -87,6 +87,27 @@ public class MoveFileTests : IDisposable
         Assert.Equal("file.not_in_workspace", await Code(new FileMove("Lib/Empty", "Lib/N")));
     }
 
+    [Fact]
+    public async Task A_partial_type_moves_when_all_its_parts_do()
+    {
+        _f.Write("Lib/Old/P1.cs", "namespace Lib.Old;\n\npublic partial class P { public Q? Q; }\n");
+        _f.Write("Lib/Old/P2.cs", "namespace Lib.Old;\n\npublic partial class P { public int X; }\npublic partial class Q { }\n");
+        _f.Write("Lib/Old/Q2.cs", "namespace Lib.Old;\n\npublic partial class Q { public P? P; }\n");
+        _f.Write("App/U.cs", "using Lib.Old;\n\nnamespace App;\n\nclass U { P? p; Q? q; }\n");
+
+        var some = await _f.Refactoring.PreviewMoveFilesAsync([new("Lib/Old/P1.cs", "Lib/New/P1.cs"), new("Lib/Old/P2.cs", "Lib/New/P2.cs")], default);
+        Assert.Equal("refactoring.batch_refused", some.Error?.Code);
+        Assert.Contains("'Q' is a partial type with a part in 'Lib/Old/Q2.cs'", some.Error!.Message);
+        var apart = await _f.Refactoring.PreviewMoveFilesAsync([new("Lib/Old/P1.cs", "Lib/New/P1.cs"), new("Lib/Old/P2.cs", "Lib/New/P2.cs"), new("Lib/Old/Q2.cs", "Lib/Other/Q2.cs")], default);
+        Assert.Contains("different namespaces", apart.Error!.Message);
+
+        await Move(new FileMove("Lib/Old", "Lib/New"));
+        Assert.Equal("namespace Lib.New;\n\npublic partial class P { public Q? Q; }\n", _f.Read("Lib/New/P1.cs"));
+        Assert.Equal("namespace Lib.New;\n\npublic partial class P { public int X; }\npublic partial class Q { }\n", _f.Read("Lib/New/P2.cs"));
+        Assert.Equal("namespace Lib.New;\n\npublic partial class Q { public P? P; }\n", _f.Read("Lib/New/Q2.cs"));
+        Assert.Equal("using Lib.New;\n\nnamespace App;\n\nclass U { P? p; Q? q; }\n", _f.Read("App/U.cs"));
+    }
+
     // ---- one file
 
     [Fact]

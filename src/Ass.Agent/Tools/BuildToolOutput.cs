@@ -43,9 +43,11 @@ internal static class BuildToolOutput
         var sb = new StringBuilder();
         if (r.TimedOut) sb.AppendLine("Test run timed out and was killed.");
         else if (r.BuildFailed) sb.AppendLine($"Build FAILED, tests did not run: {r.Build.ErrorCount} error(s), {r.Build.WarningCount} warning(s). Fix the build first.");
+        else if (r.NothingMatched) sb.AppendLine("No test matches the filter; nothing was run.");
         else if (r.Succeeded) sb.AppendLine(t.SummaryFound ? $"All tests passed: passed {t.Passed}, failed 0, skipped {t.Skipped}, total {t.Total}." : "Tests succeeded (no summary line found).");
         else sb.AppendLine($"Tests FAILED (exit code {r.ExitCode}): failed {t.Failed}, passed {t.Passed}, skipped {t.Skipped}, total {t.Total}.");
 
+        if (r.UnmatchedFilters.Count > 0) sb.AppendLine($"WARNING: no test matches {string.Join(", ", r.UnmatchedFilters.Select(f => $"'{f}'"))}; check the name.");
         if (r.BuildFailed) AppendDiagnostics(sb, r.Build);
         foreach (var f in t.Failures)
         {

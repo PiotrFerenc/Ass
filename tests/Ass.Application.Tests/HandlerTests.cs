@@ -108,7 +108,7 @@ public class HandlerTests
     [Fact] public async Task Refactorings_All()
     {
         var h = new TestHost();
-        Assert.True((await h.Mediator.Send(new PreviewRenameQuery(Sym, "B"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new PreviewRenameQuery([new(Sym, "B")]))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewExtractMethodQuery("a.cs", 1, 2, "M"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewChangeSignatureQuery(Sym, "void M()"))).IsSuccess);
         Assert.True((await h.Mediator.Send(new PreviewOrganizeUsingsQuery(["a.cs"]))).IsSuccess);
@@ -120,9 +120,9 @@ public class HandlerTests
         Assert.True((await h.Mediator.Send(new PreviewGenerateTestSkeletonQuery(Sym))).IsSuccess);
         Assert.Equal("validation.invalid", (await h.Mediator.Send(new PreviewMoveTypesToFilesQuery("a.cs", [" "]))).Error!.Code);
         Assert.True((await h.Mediator.Send(new PreviewExtractInterfaceQuery(Sym, "", null))).IsFailure);
-        Assert.True((await h.Mediator.Send(new ApplyRefactoringCommand("p1"))).IsSuccess);
+        Assert.True((await h.Mediator.Send(new ApplyRefactoringCommand(["p1"]))).IsSuccess);
         h.Refactoring.Fail = Error.Of("refactoring.stale", "s");
-        Assert.Equal("refactoring.stale", (await h.Mediator.Send(new ApplyRefactoringCommand("p1"))).Error!.Code);
+        Assert.Equal("refactoring.stale", (await h.Mediator.Send(new ApplyRefactoringCommand(["p1"]))).Error!.Code);
     }
     [Fact] public async Task SyntaxEdits_All()
     {

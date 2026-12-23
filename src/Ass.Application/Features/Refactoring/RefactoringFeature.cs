@@ -7,9 +7,12 @@ using Mediator;
 
 namespace Ass.Application.Features.Refactoring;
 
-public sealed record PreviewRenameQuery(SymbolRef Symbol, string NewName) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
+public sealed record PreviewRenameQuery(IReadOnlyList<SymbolRename> Renames) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
 {
-    public Error? Validate() => Guard.First(SymbolRefValidation.Validate(Symbol), Guard.NotBlank(NewName, nameof(NewName)), Guard.NoNul(NewName, nameof(NewName)));
+    public Error? Validate() => Guard.List(Renames, nameof(Renames), 50) ?? Guard.First([.. Renames.Select((r, i) =>
+        (r is null ? Error.Of(Guard.InvalidCode, "The entry is empty.")
+            : Guard.First(SymbolRefValidation.Validate(r.Symbol), Guard.NotBlank(r.NewName, "new_name"), Guard.NoNul(r.NewName, "new_name"))) is { } e
+            ? Error.Of(e.Code, $"Rename {i + 1}: {e.Message}") : null)]);
 }
 
 public sealed record PreviewExtractMethodQuery(string Path, int StartLine, int EndLine, string MethodName) : IRequest<Result<RefactoringPreview>>, IValidatableRequest
@@ -64,14 +67,15 @@ public sealed record PreviewGenerateTestSkeletonQuery(SymbolRef Target) : IReque
     public Error? Validate() => SymbolRefValidation.Validate(Target);
 }
 
-public sealed record ApplyRefactoringCommand(string PreviewId) : IRequest<Result<AppliedRefactoring>>, IMutatingRequest, IValidatableRequest
+public sealed record ApplyRefactoringCommand(IReadOnlyList<string> PreviewIds) : IRequest<Result<AppliedRefactoring>>, IMutatingRequest, IValidatableRequest
 {
-    public Error? Validate() => Guard.First(Guard.NotBlank(PreviewId, nameof(PreviewId)), Guard.NoNul(PreviewId, nameof(PreviewId)));
+    public Error? Validate() => Guard.List(PreviewIds, "preview_ids", 32) ?? Guard.First([.. PreviewIds.Select(id => Guard.First(Guard.NotBlank(id, "preview_ids"), Guard.NoNul(id, "preview_ids")))])
+        ?? (PreviewIds.Distinct(StringComparer.Ordinal).Count() < PreviewIds.Count ? Error.Of(Guard.InvalidCode, "'preview_ids' names a preview twice.") : null);
 }
 
 internal sealed class PreviewRenameHandler(IRefactoringService svc) : IRequestHandler<PreviewRenameQuery, Result<RefactoringPreview>>
 {
-    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewRenameQuery r, CancellationToken ct) => await svc.PreviewRenameAsync(r.Symbol, r.NewName, ct);
+    public async ValueTask<Result<RefactoringPreview>> Handle(PreviewRenameQuery r, CancellationToken ct) => await svc.PreviewRenameAsync(r.Renames, ct);
 }
 
 internal sealed class PreviewExtractMethodHandler(IRefactoringService svc) : IRequestHandler<PreviewExtractMethodQuery, Result<RefactoringPreview>>
@@ -99,7 +103,7 @@ internal sealed class PreviewApplyCodeFixHandler(IRefactoringService svc) : IReq
 
 internal sealed class ApplyRefactoringHandler(IRefactoringService svc) : IRequestHandler<ApplyRefactoringCommand, Result<AppliedRefactoring>>
 {
-    public async ValueTask<Result<AppliedRefactoring>> Handle(ApplyRefactoringCommand r, CancellationToken ct) => await svc.ApplyAsync(r.PreviewId, ct);
+    public async ValueTask<Result<AppliedRefactoring>> Handle(ApplyRefactoringCommand r, CancellationToken ct) => await svc.ApplyAsync(r.PreviewIds, ct);
 }
 
 internal sealed class PreviewExtractInterfaceHandler(IRefactoringService svc) : IRequestHandler<PreviewExtractInterfaceQuery, Result<RefactoringPreview>>

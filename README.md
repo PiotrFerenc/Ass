@@ -338,6 +338,10 @@ Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
 - `preview_move_files` moves C# files or whole folders inside their project and updates namespaces, usings and qualified names in the whole
   solution. It refuses when the result would not compile or when a name would silently refer to something else. Other files in a moved
   folder stay where they are and are named in the preview.
+  A partial type can move when all files with its parts move in the same call.
+- `preview_rename` renames up to 50 symbols in one preview. `apply_refactoring` applies several previews with one approval that shows all
+  diffs; if two of them change the same file, or one is stale, nothing is applied. Previews are checked one by one, so build afterwards.
+- `run_tests` says when its filter matches no test, and with several filters which of them match none (where test names allow to tell).
 - `nuget_add` takes up to 50 packages for one or more projects with one approval, which shows the commands. They run one after another; the
   first failure stops the call, and the result names what was added and what did not run. `preview_edit_project_files` edits several project
   and props files in one preview, and `run_tests` takes several filters for one run.

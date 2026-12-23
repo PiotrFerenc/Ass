@@ -73,7 +73,7 @@ public class BuildToolTests
             Assert.Contains("FAILED T.A", text);
             Assert.Contains("expected 1 got 2", text);
             Assert.Contains("tests/A.cs:8", text.Replace("/ws/", ""));
-            Assert.Contains("--filter \"FullyQualifiedName~T|Name=B\"", fail.Ran.Single());
+            Assert.Contains("--filter \"FullyQualifiedName~T|Name=B\"", fail.Ran[0]);
         }
     }
 

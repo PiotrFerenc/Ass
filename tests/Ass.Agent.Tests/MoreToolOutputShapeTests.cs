@@ -111,6 +111,9 @@ public class BuildToolOutputShapeTests
         var green = new TestRunReport(true, 5, 0, 1, 6, [], 0);
         Assert.Equal("Test run timed out and was killed.", BuildToolOutput.Tests(new TestReport(false, -1, true, false, green, None, null)));
         Assert.Equal("All tests passed: passed 5, failed 0, skipped 1, total 6.", BuildToolOutput.Tests(new TestReport(true, 0, false, false, green, None, null)));
+        Assert.Equal("No test matches the filter; nothing was run.", BuildToolOutput.Tests(new TestReport(true, 0, false, false, new TestRunReport(false, 0, 0, 0, 0, [], 0), None, null) { NothingMatched = true }));
+        Assert.Equal("All tests passed: passed 1, failed 0, skipped 0, total 1.\nWARNING: no test matches 'Typo'; check the name.",
+            BuildToolOutput.Tests(new TestReport(true, 0, false, false, new TestRunReport(true, 1, 0, 0, 1, [], 0), None, null) { UnmatchedFilters = ["Typo"] }).ReplaceLineEndings("\n"));
         Assert.Equal("Tests succeeded (no summary line found).", BuildToolOutput.Tests(new TestReport(true, 0, false, false, new TestRunReport(false, 0, 0, 0, 0, [], 0), None, null)));
 
         var build = new MSBuildReport([new BuildDiagnostic(BuildSeverity.Error, "CS1002", "; expected", "A.cs", 4, 9, null)], 1, 2, 0);

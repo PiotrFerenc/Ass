@@ -123,7 +123,8 @@ public interface IDiagnosticsService
 /// <summary>Two-step refactorings (FR-R5): Preview* computes and stores changes (in-memory, bounded, kept across turns until they expire), Apply writes them.</summary>
 public interface IRefactoringService
 {
-    Task<Result<RefactoringPreview>> PreviewRenameAsync(SymbolRef symbol, string newName, CancellationToken ct);
+    /// <summary>One preview for all renames; the symbols are those of the current code, also when a rename before changes their name or position.</summary>
+    Task<Result<RefactoringPreview>> PreviewRenameAsync(IReadOnlyList<SymbolRename> renames, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewExtractMethodAsync(string path, int startLine, int endLine, string methodName, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewChangeSignatureAsync(SymbolRef method, string newSignature, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewOrganizeUsingsAsync(IReadOnlyList<string> paths, CancellationToken ct);
@@ -138,9 +139,11 @@ public interface IRefactoringService
     /// <summary>Moves C# files inside their project with one preview; their namespaces follow the folders and all references are updated. Nothing is previewed when one is refused.</summary>
     Task<Result<RefactoringPreview>> PreviewMoveFilesAsync(IReadOnlyList<FileMove> moves, CancellationToken ct);
     Task<Result<RefactoringPreview>> PreviewGenerateTestSkeletonAsync(SymbolRef target, CancellationToken ct);
-    /// <summary>Rejects with "refactoring.stale" when files changed after the preview.</summary>
-    Task<Result<AppliedRefactoring>> ApplyAsync(string previewId, CancellationToken ct);
+    /// <summary>Applies the previews together, or none: "refactoring.stale" when files changed after a preview, "refactoring.conflict" when two touch the same file.</summary>
+    Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> previewIds, CancellationToken ct);
 }
+
+public sealed record SymbolRename(SymbolRef Symbol, string NewName);
 
 /// <summary>One C# file, or a folder with all C# files below it, and its complete new path.</summary>
 /// <param name="NewNamespace">Used instead of the namespace the folders give; for a single file only.</param>
