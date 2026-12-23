@@ -256,90 +256,6 @@ public class GeneratorToolTests
     }
 }
 
-public class EfToolAdapterTests
-{
-    private sealed class ScriptedShell(Func<string, (int Exit, string Output)> respond) : IShellRunner
-    {
-        public List<string> Ran { get; } = [];
-        public Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct)
-        {
-            Ran.Add(request.Command);
-            var (exit, output) = respond(request.Command);
-            return Task.FromResult(Result<ShellResult>.Ok(new ShellResult(exit, output, false, false, TimeSpan.Zero)));
-        }
-    }
-
-    private static ToolHost Make(ScriptedShell shell)
-    {
-        var host = new ToolHost(s => s.AddSingleton<IShellRunner>(shell));
-        host.Policy.Decide = c => c.Contains("migrations add") || c.Contains("database update") || c.Contains("migrations remove") ? CommandDecision.RequireApproval : CommandDecision.Allow;
-        return host;
-    }
-
-    [Fact]
-    public async Task Database_info_passes_project_startup_and_context_and_redacts_the_data_source()
-    {
-        var shell = new ScriptedShell(_ => (0, "Build succeeded.\nProvider name: Npgsql\nDatabase name: shop\nData source: db.local;Password=hunter2\n"));
-        using var host = Make(shell);
-        var text = await host.Call("ef_database_info", ("project", "src/Data"), ("startup_project", "src/Web"), ("context", "ShopContext"));
-        Assert.Equal("dotnet ef dbcontext info --project src/Data --startup-project src/Web --context ShopContext --no-color", shell.Ran.Single());
-        Assert.StartsWith("Provider name: Npgsql\nDatabase name: shop\nData source: db.local;Password=***", text.ReplaceLineEndings("\n"));
-        Assert.DoesNotContain("hunter2", text);
-        Assert.DoesNotContain("Build succeeded", text);
-    }
-
-    [Fact]
-    public async Task Database_info_treats_blank_arguments_as_absent_and_reports_a_failed_run()
-    {
-        var shell = new ScriptedShell(_ => (1, "No DbContext was found in assembly 'Web'."));
-        using var host = Make(shell);
-        var text = await host.Call("ef_database_info", ("project", " "), ("startup_project", ""), ("context", "  "));
-        Assert.Equal("dotnet ef dbcontext info --no-color", shell.Ran.Single());
-        Assert.Equal("Reading the DbContext info FAILED (exit code 1).\nNo DbContext was found in assembly 'Web'.", text.ReplaceLineEndings("\n"));
-    }
-
-    [Fact]
-    public async Task Remove_migration_reports_the_removed_migration_and_a_refusal_of_the_tool()
-    {
-        var ok = new ScriptedShell(_ => (0, "Removing migration '20240401_AddX'.\nReverting the model snapshot.\nDone."));
-        using (var host = Make(ok))
-        {
-            Assert.Equal("Migration '20240401_AddX' removed.", await host.Call("ef_remove_migration", ("project", "src/Data")));
-            Assert.Equal("dotnet ef migrations remove --project src/Data --no-color", ok.Ran.Single());
-            Assert.Equal(1, host.Checkpoints.Created);
-        }
-        var applied = new ScriptedShell(_ => (1, "The migration '20240401_AddX' has already been applied to the database."));
-        using (var host = Make(applied))
-        {
-            var text = await host.Call("ef_remove_migration");
-            Assert.StartsWith("Removing the migration FAILED (exit code 1).", text);
-            Assert.Contains("already been applied", text);
-        }
-    }
-
-    [Fact]
-    public async Task Script_and_update_report_failures_of_the_tool_itself()
-    {
-        var shell = new ScriptedShell(c => c.Contains("script") ? (1, "Build failed. Use dotnet build to see the errors.") : c.Contains("dbcontext info") ? (1, "no") : (0, "Done."));
-        using var host = Make(shell);
-        Assert.StartsWith("Generating the migration script FAILED (exit code 1).\nBuild failed.", (await host.Call("ef_script_migrations", ("from", "Init"))).ReplaceLineEndings("\n"));
-        Assert.Equal("dotnet ef migrations script Init --idempotent --no-color", shell.Ran[0]);
-
-        var update = (await host.Call("ef_database_update", ("target", "0"))).ReplaceLineEndings("\n");
-        Assert.Equal("DATABASE UPDATE (REVERTING ALL MIGRATIONS)\nTarget migration: 0\nThe database was modified or already up to date (no 'Applying migration' lines reported).", update);
-    }
-
-    [Fact]
-    public async Task A_read_only_ef_tool_is_refused_when_the_policy_would_need_approval_for_it()
-    {
-        var shell = new ScriptedShell(_ => (0, ""));
-        using var host = new ToolHost(s => s.AddSingleton<IShellRunner>(shell));   // default test policy: everything requires approval
-        foreach (var tool in new[] { "ef_list_migrations", "ef_script_migrations", "ef_database_info" })
-            Assert.StartsWith("ERROR [command.denied]", await host.Call(tool));
-        Assert.Empty(shell.Ran);
-    }
-}
-
 public class ApprovalPreviewGapTests
 {
     private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
@@ -386,7 +302,7 @@ public class ApprovalPreviewGapTests
         foreach (var tool in new[] { "apply_refactoring", "apply_syntax_edit", "apply_project_edit" })
             Assert.Null(await p.GetDiffAsync(tool, Args(("preview_id", null)), default));
         Assert.Null(await p.GetDiffAsync("run_shell", Args(), default));
-        Assert.Null(await p.GetDiffAsync("ef_database_update", Args(("target", "0")), default));
+        Assert.Null(await p.GetDiffAsync("nuget_add", Args(("project", "a.csproj")), default));
     }
 
     [Fact]

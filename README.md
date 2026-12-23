@@ -76,10 +76,9 @@ last 60 tool results are replaced by a one-line marker, in batches of at least 3
 Results shorter than 500 characters are left alone. The turn shows `trimmed N old tool result(s) from the history` when it happens.
 `false` keeps every result (use `/compact` instead).
 
-Tool groups that cannot work in the workspace are not offered to the model: the `ef_*` tools need a project, `.props` or `.targets`
-file that mentions an EntityFrameworkCore package (or `dotnet-ef` in `.config/dotnet-tools.json`), `knowledge_*` needs
+Tool groups that cannot work in the workspace are not offered to the model: `knowledge_*` needs
 `KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory. The choice is made
-when the agent is built at start-up, so a newly added `openspec/` directory or EF reference is picked up after a
+when the agent is built at start-up, so a newly added `openspec/` directory is picked up after a
 restart. The tool set and the system prompt are part of a session's configuration hash: a session saved before such a change (or
 before an upgrade that adds tools) cannot be resumed.
 

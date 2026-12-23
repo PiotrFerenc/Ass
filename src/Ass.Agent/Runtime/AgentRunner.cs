@@ -62,13 +62,12 @@ internal sealed class AgentRunner(
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
     private static readonly HashSet<string> AutoApprovedSkillTools = new(StringComparer.Ordinal) { "load_skill", "read_skill_resource" };
     private static readonly HashSet<string> TodoTools = new(StringComparer.Ordinal) { "todos_add", "todos_complete", "todos_remove" };
-    // Tools that change the workspace (files, project files, packages, migrations) and the tools that verify the result.
+    // Tools that change the workspace (files, project files, packages) and the tools that verify the result.
     private static readonly HashSet<string> MutatingTools = new(StringComparer.Ordinal)
     {
         Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.CopyPath, Tools.ToolNames.MovePath, Tools.ToolNames.DeletePath,
         Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
         Tools.ToolNames.ApplyProjectEdit, Tools.ToolNames.ApplyFormatCode, Tools.ToolNames.NuGetAdd,
-        Tools.ToolNames.EfAddMigration, Tools.ToolNames.EfRemoveMigration,
     };
     private static readonly HashSet<string> VerifyingTools = new(StringComparer.Ordinal)
     {

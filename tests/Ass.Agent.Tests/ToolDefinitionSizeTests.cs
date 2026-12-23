@@ -29,7 +29,7 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
     {
         using var host = new ToolHost();
         var all = Measure(host.Tools);
-        var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false, false).Select(host.Tools));
+        var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false).Select(host.Tools));
         output.WriteLine($"SIZE all:  tools={all.Count} descriptions={all.Descriptions} parameterDescriptions={all.ParameterDescriptions} schemas={all.Schemas}");
         var paths = Measure(host.Tools.Where(t => Ass.Agent.Tools.ToolNames.PathsAll.Contains(t.Name)));
         output.WriteLine($"SIZE paths: tools={paths.Count} descriptions={paths.Descriptions} parameterDescriptions={paths.ParameterDescriptions} schemas={paths.Schemas}");
@@ -47,13 +47,13 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         // create_directory, list_directory and preview_move_file another 440, 157 and 581.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
-        Assert.True(all.Descriptions <= 14_855, $"descriptions: {all.Descriptions}");
-        Assert.True(all.ParameterDescriptions <= 9_199, $"parameter descriptions: {all.ParameterDescriptions}");
-        Assert.True(all.Schemas <= 25_809, $"schemas: {all.Schemas}");
+        Assert.True(all.Descriptions <= 13_540, $"descriptions: {all.Descriptions}");
+        Assert.True(all.ParameterDescriptions <= 7_701, $"parameter descriptions: {all.ParameterDescriptions}");
+        Assert.True(all.Schemas <= 22_539, $"schemas: {all.Schemas}");
 
-        // A workspace without EF Core, knowledge base and openspec/ gets 12 tools fewer.
-        var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false, false).Select(host.Tools));
-        Assert.Equal(all.Count - 12, core.Count);
+        // A workspace without knowledge base and openspec/ gets 6 tools fewer.
+        var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false).Select(host.Tools));
+        Assert.Equal(all.Count - 6, core.Count);
         Assert.True(core.Descriptions <= 11_855, $"descriptions: {core.Descriptions}");
         Assert.True(core.Schemas <= 21_025, $"schemas: {core.Schemas}");
     }

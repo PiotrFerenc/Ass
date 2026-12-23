@@ -95,13 +95,6 @@ public class ToolArgumentValidationTests
         { "nuget_add", """{"project":"README.md","package_id":"Serilog"}""" },
         { "nuget_add", """{"project":"a.csproj","package_id":"Seri log"}""" },
         { "nuget_add", """{"project":"a.csproj","package_id":"Serilog","version":"4.0.0","prerelease":true}""" },
-        // ef
-        { "ef_list_migrations", """{"project":"../x"}""" },
-        { "ef_script_migrations", """{"from":"a b"}""" },
-        { "ef_database_info", """{"context":"Ctx; ls"}""" },
-        { "ef_add_migration", """{"name":"1Bad"}""" },
-        { "ef_remove_migration", """{"startup_project":"/abs"}""" },
-        { "ef_database_update", """{"target":"--connection"}""" },
         // knowledge, lessons, openspec, planning
         { "knowledge_search", """{"query":""}""" },
         { "knowledge_read", """{"path":""}""" },

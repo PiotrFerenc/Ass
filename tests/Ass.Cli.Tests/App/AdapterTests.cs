@@ -174,7 +174,6 @@ public class AdapterTests
     [InlineData(ToolNames.RunTests)]
     [InlineData(ToolNames.RunAffectedTests)]
     [InlineData(ToolNames.ListTests)]
-    [InlineData(ToolNames.EfDatabaseUpdate)]
     public void Dedicated_build_and_test_tools_revalidate_like_dotnet_build(string tool)
     {
         var ws = new FakeWorkspace();

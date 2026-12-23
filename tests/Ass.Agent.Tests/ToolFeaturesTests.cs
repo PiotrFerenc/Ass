@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Ass.Agent.Tests;
 
-/// <summary>Optional tool groups (EF, knowledge base, OpenSpec) are only part of the agent when the workspace can use them.</summary>
+/// <summary>Optional tool groups (knowledge base, OpenSpec) are only part of the agent when the workspace can use them.</summary>
 public class ToolFeaturesTests
 {
     private static void Write(string root, string relative, string text)
@@ -21,14 +21,12 @@ public class ToolFeaturesTests
 
     private const string PlainProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" /></ItemGroup></Project>";
 
-    private const string EfProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Npgsql.EntityFrameworkCore.PostgreSQL\" Version=\"9.0.0\" /></ItemGroup></Project>";
-
     [Fact]
     public void An_empty_workspace_without_settings_has_none_of_the_optional_groups()
     {
         using var dir = new TempDir();
         Write(dir.Path, "src/App/App.csproj", PlainProject);
-        Assert.Equal(new ToolFeatures(false, false, false), WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()));
+        Assert.Equal(new ToolFeatures(false, false), WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()));
     }
 
     [Fact]
@@ -40,41 +38,13 @@ public class ToolFeaturesTests
         Assert.False(WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings { KnowledgeBasePath = "  " }).KnowledgeBase);
 
         Directory.CreateDirectory(Path.Combine(dir.Path, "openspec"));
-        Assert.Equal(new ToolFeatures(false, false, true), WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()));
-
-        Write(dir.Path, "src/Data/Data.csproj", EfProject);
-        Assert.Equal(new ToolFeatures(true, false, true), WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()));
-    }
-
-    [Theory]
-    [InlineData("Directory.Packages.props", "<Project><ItemGroup><PackageVersion Include=\"Microsoft.EntityFrameworkCore.SqlServer\" Version=\"9.0.0\" /></ItemGroup></Project>")]
-    [InlineData("deep/a/b/c/Data.fsproj", EfProject)]
-    [InlineData(".config/dotnet-tools.json", "{\"tools\":{\"dotnet-ef\":{\"version\":\"9.0.0\"}}}")]
-    public void Ef_is_found_in_central_package_files_nested_projects_and_the_tool_manifest(string file, string content)
-    {
-        using var dir = new TempDir();
-        Write(dir.Path, file, content);
-        Assert.True(WorkspaceToolFeatureDetector.ReferencesEntityFramework(dir.Path));
-    }
-
-    [Theory]
-    [InlineData("src/App/bin/Debug/App.csproj")]
-    [InlineData("src/App/obj/App.csproj.nuget.g.props")]
-    [InlineData("node_modules/x/x.csproj")]
-    [InlineData(".git/x.csproj")]
-    [InlineData("docs/notes.md")]
-    public void Build_output_hidden_directories_and_non_project_files_do_not_count(string file)
-    {
-        using var dir = new TempDir();
-        Write(dir.Path, file, EfProject);
-        Assert.False(WorkspaceToolFeatureDetector.ReferencesEntityFramework(dir.Path));
+        Assert.Equal(new ToolFeatures(false, true), WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()));
     }
 
     [Fact]
     public void The_decision_is_the_same_on_every_run_so_the_config_hash_is_stable()
     {
         using var dir = new TempDir();
-        Write(dir.Path, "src/Data/Data.csproj", EfProject);
         using var host = new ToolHost();
         var settings = new AssSettings { Provider = "a", Model = "m" };
         string Hash() => HarnessAgentFactory.ComputeConfigHash(settings, WorkspaceToolFeatureDetector.Detect(dir.Path, settings).Select(host.Tools));
@@ -89,18 +59,18 @@ public class ToolFeaturesTests
     public void Select_drops_exactly_the_tools_of_the_groups_that_are_off()
     {
         using var host = new ToolHost();
-        var none = new ToolFeatures(false, false, false).Select(host.Tools).Select(t => t.Name).ToList();
-        Assert.Equal(ToolNames.All.Count - ToolNames.EfAll.Count - ToolNames.KnowledgeAll.Count - ToolNames.OpenSpecAll.Count, none.Count);
-        Assert.DoesNotContain(none, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_"));
+        var none = new ToolFeatures(false, false).Select(host.Tools).Select(t => t.Name).ToList();
+        Assert.Equal(ToolNames.All.Count - ToolNames.KnowledgeAll.Count - ToolNames.OpenSpecAll.Count, none.Count);
+        Assert.DoesNotContain(none, n => n.StartsWith("knowledge_") || n.StartsWith("openspec_"));
         Assert.Contains("read_file", none);
         Assert.Contains("lessons_search", none);
 
-        var efOnly = new ToolFeatures(true, false, false).Select(host.Tools).Select(t => t.Name).ToList();
-        Assert.Contains("ef_database_update", efOnly);
-        Assert.DoesNotContain("openspec_list", efOnly);
+        var knowledgeOnly = new ToolFeatures(true, false).Select(host.Tools).Select(t => t.Name).ToList();
+        Assert.Contains("knowledge_search", knowledgeOnly);
+        Assert.DoesNotContain("openspec_list", knowledgeOnly);
 
         Assert.Equal(host.Tools.Select(t => t.Name), ToolFeatures.All.Select(host.Tools).Select(t => t.Name));   // order preserved
-        Assert.Equal(new ToolFeatures(true, false, false), ToolFeatures.FromTools(new ToolFeatures(true, false, false).Select(host.Tools)));
+        Assert.Equal(new ToolFeatures(true, false), ToolFeatures.FromTools(new ToolFeatures(true, false).Select(host.Tools)));
         Assert.Equal(ToolFeatures.All, ToolFeatures.FromTools(host.Tools));
     }
 
@@ -115,7 +85,7 @@ public class ToolFeaturesTests
         Assert.Contains("openspec_archive", full);
         Assert.DoesNotContain("OpenSpec tools are not loaded", full);
 
-        var bare = SystemPromptBuilder.Build("/repo", null, "x", new ToolFeatures(false, false, false));
+        var bare = SystemPromptBuilder.Build("/repo", null, "x", new ToolFeatures(false, false));
         Assert.DoesNotContain("knowledge_search", bare);
         Assert.DoesNotContain("openspec_", bare);
         Assert.Contains("OpenSpec tools are not loaded", bare);
@@ -123,7 +93,7 @@ public class ToolFeaturesTests
         Assert.Contains("# Communication", bare);
         Assert.True(full.Length - bare.Length > 2_000, $"{full.Length} vs {bare.Length}");
 
-        foreach (var prompt in new[] { full, bare, SystemPromptBuilder.Build("/repo", "memo", "x", new ToolFeatures(false, true, false)) })
+        foreach (var prompt in new[] { full, bare, SystemPromptBuilder.Build("/repo", "memo", "x", new ToolFeatures(true, false)) })
         {
             Assert.DoesNotContain("<!--", prompt);
             Assert.DoesNotContain("{{", prompt);
@@ -134,7 +104,7 @@ public class ToolFeaturesTests
     [Fact]
     public void Mode_prompts_mention_openspec_tools_only_when_openspec_is_present()
     {
-        var off = new ToolFeatures(true, true, false);
+        var off = new ToolFeatures(true, false);
         Assert.Contains("openspec_validate", SystemPromptBuilder.PlanMode);
         Assert.Contains("openspec_archive", SystemPromptBuilder.ExecuteMode);
         Assert.DoesNotContain("openspec_", SystemPromptBuilder.PlanModeFor(off));
@@ -149,18 +119,18 @@ public class ToolFeaturesTests
     {
         using var dir = new TempDir();
         using var host = new ToolHost();
-        var tools = new ToolFeatures(false, false, false).Select(host.Tools);
+        var tools = new ToolFeatures(false, false).Select(host.Tools);
         var o = HarnessAgentFactory.BuildOptions(new AssSettings(), dir.Path, null, tools, null, toolFeatures: ToolFeatures.FromTools(tools));
         Assert.DoesNotContain("knowledge_search", o.HarnessInstructions);
         Assert.DoesNotContain("openspec_", o.AgentModeProviderOptions!.Modes![0].Instructions);
-        Assert.DoesNotContain(o.ChatOptions!.Tools!, t => t.Name.StartsWith("ef_"));
+        Assert.DoesNotContain(o.ChatOptions!.Tools!, t => t.Name.StartsWith("knowledge_"));
     }
 
     [Fact]
     public void An_unknown_feature_name_in_a_prompt_is_a_programming_error()
     {
         Assert.Throws<InvalidOperationException>(() => SystemPromptBuilder.ApplyFeatures("<!-- if:NOPE -->\nx\n<!-- end:NOPE -->\n", ToolFeatures.All));
-        Assert.Equal("a\nb\n", SystemPromptBuilder.ApplyFeatures("a\n<!-- if:EF -->\nef\n<!-- end:EF -->\n<!-- ifnot:EF -->\nb\n<!-- end:EF -->\n", new ToolFeatures(false, true, true)));
+        Assert.Equal("a\nb\n", SystemPromptBuilder.ApplyFeatures("a\n<!-- if:KNOWLEDGE -->\nk\n<!-- end:KNOWLEDGE -->\n<!-- ifnot:KNOWLEDGE -->\nb\n<!-- end:KNOWLEDGE -->\n", new ToolFeatures(false, true)));
     }
 
     // ---- composition ----
@@ -221,7 +191,7 @@ public class ToolFeaturesTests
         Write(dir.Path, "src/App/App.csproj", PlainProject);
 
         var (bare, bareResearch, bareHash) = await Compose(dir.Path, new AssSettings { Model = "m" });
-        Assert.DoesNotContain(bare, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_"));
+        Assert.DoesNotContain(bare, n => n.StartsWith("knowledge_") || n.StartsWith("openspec_"));
         Assert.Contains("read_file", bare);
         Assert.DoesNotContain("knowledge_search", bareResearch);
         Assert.Contains("grep", bareResearch);
@@ -230,7 +200,6 @@ public class ToolFeaturesTests
         Assert.Equal(bare, again);
         Assert.Equal(bareHash, againHash);   // same workspace, same tools: saved sessions stay resumable
 
-        Write(dir.Path, "src/Data/Data.csproj", EfProject);
         Directory.CreateDirectory(Path.Combine(dir.Path, "openspec"));
         var (full, fullResearch, fullHash) = await Compose(dir.Path, new AssSettings { Model = "m", KnowledgeBasePath = "/docs" });
         Assert.Equal(ToolNames.All.Order(), full.Order());
