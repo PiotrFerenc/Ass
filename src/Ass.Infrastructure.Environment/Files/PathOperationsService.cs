@@ -1,4 +1,5 @@
 using Ass.Application.Abstractions;
+using Ass.Application.Common;
 using Ass.Application.Models;
 using Ass.Domain.Common;
 
@@ -34,26 +35,22 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
         return Execute(operation, prepared.Value, ct) is { } error ? Result<PathChange>.Fail(error) : change;
     }, ct);
 
-    public Task<Result<PathBatchChange>> PreviewBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => Task.Run(() =>
+    public Task<Result<PathBatchChange>> PreviewBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => Task.Run(async () =>
     {
-        var plans = PrepareBatch(operations, ct);
+        var plans = await PrepareBatchAsync(operations, ct);
         return plans.IsFailure ? Result<PathBatchChange>.Fail(plans.Error!) : Summarize(plans.Value, ct);
     }, ct);
 
-    public Task<Result<PathBatchChange>> ApplyBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => Task.Run(() =>
+    public Task<Result<PathBatchChange>> ApplyBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct) => Task.Run(async () =>
     {
-        var prepared = PrepareBatch(operations, ct);
+        var prepared = await PrepareBatchAsync(operations, ct);
         if (prepared.IsFailure) return Result<PathBatchChange>.Fail(prepared.Error!);
         var plans = prepared.Value;
         var summary = Summarize(plans, ct);
-        for (var i = 0; i < plans.Count; i++)
-        {
-            // Not cancelled between two operations: a cancelled call reports nothing, and half a batch would go unnoticed.
-            if (Execute(operations[i], plans[i], CancellationToken.None) is { } error)
-                return Result<PathBatchChange>.Fail(error.Code,
-                    $"Stopped at '{plans[i].Change.Source}' (entry {i + 1} of {plans.Count}): {error.Message} The {i} entries before it are done, the {plans.Count - i - 1} after it were not touched.");
-        }
-        return Result<PathBatchChange>.Ok(summary);
+        ct.ThrowIfCancellationRequested();
+        // Side by side: PrepareBatchAsync refuses entries that depend on each other.
+        var errors = await Bounded.ChangeAsync(operations.Zip(plans).ToList(), "file.change_failed", e => Task.FromResult(Execute(e.First, e.Second, CancellationToken.None)));
+        return Bounded.Failure(errors, plans.Select(p => p.Change.Source).ToList()) is { } failure ? Result<PathBatchChange>.Fail(failure) : Result<PathBatchChange>.Ok(summary);
     }, ct);
 
     /// <summary>Carries out a prepared operation; null when it succeeded.</summary>
@@ -120,14 +117,12 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
         new(plans.Select(p => p.Change).ToList(), CountIgnored(plans.SelectMany(p => p.AtRisk).ToList(), ct));
 
     /// <summary>Checks all operations against the current state; one refusal refuses the batch, and the error names every refused entry.</summary>
-    private Result<List<Plan>> PrepareBatch(IReadOnlyList<PathOperation> operations, CancellationToken ct)
+    private async Task<Result<List<Plan>>> PrepareBatchAsync(IReadOnlyList<PathOperation> operations, CancellationToken ct)
     {
         var plans = new List<Plan>();
         var refusals = new List<Error>();
-        foreach (var operation in operations)
+        foreach (var plan in await Bounded.ComputeAsync(operations, Bounded.Files, (o, token) => Task.FromResult(Prepare(o, token)), ct))
         {
-            ct.ThrowIfCancellationRequested();
-            var plan = Prepare(operation, ct);
             if (plan.IsFailure) refusals.Add(plan.Error!);
             else plans.Add(plan.Value);
         }

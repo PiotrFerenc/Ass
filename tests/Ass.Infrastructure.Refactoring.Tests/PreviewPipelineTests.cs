@@ -319,7 +319,9 @@ public class PreviewPipelineTests : IDisposable
         Directory.Delete(Abs("Sub"));
         var applied = await Applier().ApplyAsync(p.Value.PreviewId, default);
         Assert.Equal("refactoring.write_failed", applied.Error?.Code);
-        Assert.Contains("Already changed: A.cs. The other files were not touched.", applied.Error!.Message);
+        Assert.StartsWith("1 of 2 changes failed:\n  'Sub/New.cs': ", applied.Error!.Message);
+        Assert.EndsWith("Already changed: A.cs.", applied.Error.Message);
+        Assert.Equal(Abs("A.cs"), Assert.Single(_f.Workspace.Notified).Path);   // the workspace knows what is on the disk
         Assert.Equal("class A2 { }\n", _f.Read("A.cs"));
     }
 

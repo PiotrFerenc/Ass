@@ -41,7 +41,7 @@ public class EditManyTests
     }
 
     [Fact]
-    public async Task A_failed_write_stops_the_call_and_names_the_files_already_changed()
+    public async Task A_failed_write_does_not_keep_the_others_and_names_what_failed_and_what_changed()
     {
         if (OperatingSystem.IsWindows() || System.Environment.UserName == "root") return;   // needs directory permissions that are enforced
         using var d = new TestDir();
@@ -53,9 +53,9 @@ public class EditManyTests
         {
             var r = await d.Fs().EditManyAsync([new("a.txt", "old", "new"), new("locked/b.txt", "old", "new"), new("c.txt", "old", "new")], Ct);
             Assert.Equal("file.write_failed", r.Error?.Code);
-            Assert.StartsWith("Stopped at 'locked/b.txt': ", r.Error!.Message);
-            Assert.EndsWith("Already changed: a.txt. The other files were not touched.", r.Error.Message);
-            Assert.Equal("newold", File.ReadAllText(d.InRoot("a.txt")) + File.ReadAllText(d.InRoot("c.txt")));
+            Assert.StartsWith("1 of 3 changes failed:\n  'locked/b.txt': ", r.Error!.Message);
+            Assert.EndsWith("\nAlready changed: a.txt, c.txt.", r.Error.Message);
+            Assert.Equal("newnew", File.ReadAllText(d.InRoot("a.txt")) + File.ReadAllText(d.InRoot("c.txt")));
         }
         finally { File.SetUnixFileMode(d.InRoot("locked"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }

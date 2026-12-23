@@ -91,15 +91,28 @@ public class PathBatchTests
     }
 
     [Fact]
-    public async Task A_failure_half_way_stops_the_batch_and_says_what_was_done()
+    public async Task A_failed_entry_does_not_keep_the_others_and_the_error_names_both()
     {
         using var d = new TestDir();
         foreach (var name in new[] { "a", "b", "c", "file" }) d.Write(name, name);
         // The parent of the second destination is a file: only the file system finds out.
         var r = await new PathOperationsService(d.Workspace()).ApplyBatchAsync([Move("a", "x/a"), Move("b", "file/b"), Move("c", "x/c")], Ct);
         Assert.Equal("file.move_failed", r.Error?.Code);
-        Assert.StartsWith("Stopped at 'b' (entry 2 of 3): ", r.Error!.Message);
-        Assert.EndsWith("The 1 entries before it are done, the 1 after it were not touched.", r.Error.Message);
-        Assert.True(File.Exists(d.InRoot("x/a")) && File.Exists(d.InRoot("b")) && File.Exists(d.InRoot("c")));
+        Assert.StartsWith("1 of 3 changes failed:\n  'b': ", r.Error!.Message);
+        Assert.EndsWith("\nAlready changed: a, c.", r.Error.Message);
+        Assert.True(File.Exists(d.InRoot("x/a")) && File.Exists(d.InRoot("b")) && File.Exists(d.InRoot("x/c")));
+    }
+
+    [Fact]
+    public async Task A_hundred_entries_change_together_and_the_result_keeps_their_order()
+    {
+        using var d = new TestDir();
+        for (var i = 0; i < 100; i++) d.Write($"old/{i}.txt", $"{i}");
+        var sut = new PathOperationsService(d.Workspace());
+        var moves = Enumerable.Range(0, 100).Select(i => Move($"old/{i}.txt", $"new/{i % 7}/deep/{i}.txt")).ToArray();   // many create the same folders
+        var r = await sut.ApplyBatchAsync(moves, Ct);
+        Assert.Equal(moves.Select(m => m.Source), r.Value.Changes.Select(c => c.Source));
+        Assert.All(Enumerable.Range(0, 100), i => Assert.Equal($"{i}", File.ReadAllText(d.InRoot($"new/{i % 7}/deep/{i}.txt"))));
+        Assert.Empty(Directory.GetFiles(d.InRoot("old")));
     }
 }
