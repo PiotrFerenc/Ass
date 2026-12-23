@@ -32,54 +32,6 @@ public sealed class OutlineTests : IDisposable
         return r.Value;
     }
 
-    [Fact]
-    public async Task Declarations_carry_their_last_line_so_coverage_can_be_attributed_to_them()
-    {
-        var nodes = await OutlineAsync("""
-            namespace N;
-
-            /// <summary>Doc comments are not part of the span.</summary>
-            public class C(int seed)
-            {
-                private readonly int _seed = seed;
-
-                [Obsolete]
-                public int Twice(int x)
-                {
-                    return x * 2;
-                }
-
-                public int Seed => _seed;
-
-                public int Slow
-                {
-                    get { return _seed; }
-                }
-
-                public C() : this(0)
-                {
-                }
-            }
-            """);
-
-        var type = Assert.Single(Assert.Single(nodes).Children);
-        Assert.Equal(("C", 4, 24), (type.Name, type.Line, type.EndLine));
-        Assert.Equal(
-        [
-            ("Field _seed", 6, 6),
-            ("Method Twice(int)", 8, 12),      // starts at its attribute, ends at the closing brace
-            ("Property Seed", 14, 14),
-            ("Property Slow", 16, 19),
-            ("Constructor C()", 21, 23),
-        ], type.Children.Select(c => ($"{c.Kind} {c.Name}", c.Line, c.EndLine)));
-
-        // The application's gap finder on a real outline: lines 11 and 18 are inside members, line 6 is the type's own code.
-        var file = new Ass.Application.Features.Coverage.CoverageFile("Code.cs", "", new Ass.Application.Abstractions.SourceStamp(0, 0, ""),
-            [new(6, 0), new(11, 0), new(14, 3), new(18, 0), new(22, 1)], [new(11, 1, 2)]);
-        var gaps = Ass.Application.Features.Coverage.CoverageGaps.Find(file, nodes).Select(g => $"{g.Kind} {g.Name} {g.StartLine}-{g.EndLine} {g.UncoveredLines}/{g.Lines} p{g.PartialBranches}").Order();
-        Assert.Equal(["Method N.C.Twice(int) 8-12 1/1 p1", "Property N.C.Slow 16-19 1/1 p0", "Type N.C 4-24 1/1 p0"], gaps);
-    }
-
     private static string[] Shape(IEnumerable<OutlineNode> nodes) => [.. nodes.Select(n => $"{n.Kind} {n.Name}")];
 
     [Fact]

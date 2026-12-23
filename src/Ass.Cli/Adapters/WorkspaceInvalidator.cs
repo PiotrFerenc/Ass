@@ -71,7 +71,7 @@ public sealed class WorkspaceInvalidator : IDisposable
                 or ToolNames.EfAddMigration or ToolNames.EfRemoveMigration => ShellEffect.Sources,
             // these run dotnet build/test themselves, with the same implicit restore as the shell commands
             ToolNames.BuildProject or ToolNames.RunTests or ToolNames.RunAffectedTests or ToolNames.ListTests
-                or ToolNames.EfDatabaseUpdate or ToolNames.CoverageRun => ShellEffect.BuildOutputs,
+                or ToolNames.EfDatabaseUpdate => ShellEffect.BuildOutputs,
             _ => ShellEffect.None,
         };
         if (effect == ShellEffect.None) return false;

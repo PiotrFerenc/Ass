@@ -32,7 +32,6 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ILessonStore>(sp => sp.GetRequiredService<CompositeLessonStore>());
         services.TryAddSingleton<ISharedLessons>(sp => sp.GetRequiredService<CompositeLessonStore>());
         services.TryAddSingleton<ISkillTrustStore, SkillTrustStore>();
-        services.TryAddSingleton<ICoverageStore, CoverageStore>();
         return services;
     }
 }

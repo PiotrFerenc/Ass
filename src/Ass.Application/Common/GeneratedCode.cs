@@ -2,7 +2,7 @@ namespace Ass.Application.Common;
 
 /// <summary>
 /// The one rule for "this source file is generated, not written by a person": build output (obj/, bin/), *.g.cs, *.g.i.cs and
-/// *.Designer.cs. Shared by the repository map and the coverage tools, so both leave out the same files.
+/// *.Designer.cs. The repository map leaves these files out.
 /// </summary>
 public static class GeneratedCode
 {

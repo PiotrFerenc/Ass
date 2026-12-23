@@ -70,15 +70,6 @@ public interface ISlashCommand
     Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx);
 }
 
-/// <summary>
-/// A command whose first argument is one of a fixed set of words (subcommands). Tab completes them the way it completes a skill name
-/// after "/skill "; the hint is shown beside each in the menu.
-/// </summary>
-public interface ISubcommandCompletion
-{
-    IReadOnlyList<(string Name, string Hint)> Subcommands { get; }
-}
-
 /// <param name="RawArgs">The line after the command name, as typed (see <see cref="SlashContext.RawArguments"/>).</param>
 public sealed record SlashInvocation(string Name, IReadOnlyList<string> Args, string RawArgs = "");
 
@@ -155,9 +146,8 @@ public sealed class SlashCommandRegistry
 
     /// <summary>
     /// Tab-completion candidates; each result is the full line, with a trailing space. For a partially typed "/name": the commands,
-    /// then the skills that no command hides (marked as skills). For "/skill name": the skill names. For the first argument of a command
-    /// with subcommands (<see cref="ISubcommandCompletion"/>): those. The skills come from the last list read (no file access here: this
-    /// runs on every keystroke).
+    /// then the skills that no command hides (marked as skills). For "/skill name": the skill names. The skills come from the last
+    /// list read (no file access here: this runs on every keystroke).
     /// </summary>
     public IReadOnlyList<CompletionItem> Complete(string text)
     {
@@ -167,11 +157,6 @@ public sealed class SlashCommandRegistry
         {
             var (first, rest) = SlashCommandParser.SplitFirst(text[1..]);
             if (rest.Any(char.IsWhiteSpace)) return [];
-            if (TryGet(first, out var command) && command is ISubcommandCompletion fixedSet)
-                return fixedSet.Subcommands
-                    .Where(x => x.Name.StartsWith(rest, StringComparison.OrdinalIgnoreCase))
-                    .Select(x => new CompletionItem($"/{command.Name} {x.Name} ", x.Hint))
-                    .ToList();
             if (!first.Equals(SkillCommands.RunName, StringComparison.OrdinalIgnoreCase)) return [];
             return skills
                 .Where(s => s.Name.StartsWith(rest, StringComparison.OrdinalIgnoreCase))

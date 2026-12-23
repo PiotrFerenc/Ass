@@ -1,7 +1,6 @@
 using Ass.Application.Abstractions;
 using Ass.Application.Common;
 using Ass.Application.Features.Build;
-using Ass.Application.Features.Coverage;
 using Ass.Application.Features.NuGet;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -16,12 +15,6 @@ public class CommandExecutorTests
         public string RootPath => "/ws";
         public Result<string> Resolve(string path) => path.Contains("outside") ? Result<string>.Fail("path.outside_root", "outside the workspace") : Result<string>.Ok("/ws/" + path);
         public string ToRelative(string absolutePath) => absolutePath["/ws/".Length..];
-    }
-
-    private sealed class RecordingPolicy : ICommandPolicy
-    {
-        public List<string> Asked { get; } = [];
-        public CommandEvaluation Evaluate(string command) { Asked.Add(command); return new(CommandDecision.Allow); }
     }
 
     private static CommandExecutor Executor(FakeShell shell, CommandDecision decision = CommandDecision.Allow, AssSettings? settings = null, IWorkspaceRoot? root = null) =>
@@ -71,15 +64,6 @@ public class CommandExecutorTests
         Assert.Equal((CommandExecutor.MaxTimeout, 5000, "src"), (shell.Last.Timeout!.Value, shell.Last.MaxOutputBytes, shell.Last.WorkingDirectory));
     }
 
-    [Fact]
-    public async Task The_policy_judges_the_policy_command_while_the_full_command_runs()
-    {
-        var (shell, policy) = (new FakeShell(), new RecordingPolicy());
-        await new CommandExecutor(shell, policy, new FakeSettings(new AssSettings())).RunAsync(new CommandSpec("dotnet test --extra") { PolicyCommand = "dotnet test" }, default);
-        Assert.Equal(["dotnet test"], policy.Asked);
-        Assert.Equal("dotnet test --extra", shell.Last!.Command);
-    }
-
     [Theory]
     [InlineData(0, false, true)]
     [InlineData(1, false, false)]
@@ -106,7 +90,6 @@ public class CommandExecutorTests
             (await h.Mediator.Send(new RunTestsQuery())).Error,
             (await h.Mediator.Send(new ListTestsQuery())).Error,
             (await h.Mediator.Send(new PreviewFormatQuery(["a.cs"]))).Error,
-            (await h.Mediator.Send(new CoverageRunQuery())).Error,
             (await h.Mediator.Send(new NuGetSearchQuery("Serilog"))).Error,
             (await h.Mediator.Send(new NuGetListOutdatedQuery())).Error,
         ];

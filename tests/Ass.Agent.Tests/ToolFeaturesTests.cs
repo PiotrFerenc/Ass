@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Ass.Agent.Tests;
 
-/// <summary>Optional tool groups (EF, knowledge base, OpenSpec, coverage) are only part of the agent when the workspace can use them.</summary>
+/// <summary>Optional tool groups (EF, knowledge base, OpenSpec) are only part of the agent when the workspace can use them.</summary>
 public class ToolFeaturesTests
 {
     private static void Write(string root, string relative, string text)
@@ -20,7 +20,7 @@ public class ToolFeaturesTests
     }
 
     private const string PlainProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" /></ItemGroup></Project>";
-    private const string CoverletProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"coverlet.collector\" Version=\"6.0.4\" /></ItemGroup></Project>";
+
     private const string EfProject = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Npgsql.EntityFrameworkCore.PostgreSQL\" Version=\"9.0.0\" /></ItemGroup></Project>";
 
     [Fact]
@@ -90,90 +90,18 @@ public class ToolFeaturesTests
     {
         using var host = new ToolHost();
         var none = new ToolFeatures(false, false, false).Select(host.Tools).Select(t => t.Name).ToList();
-        Assert.Equal(ToolNames.All.Count - ToolNames.EfAll.Count - ToolNames.KnowledgeAll.Count - ToolNames.OpenSpecAll.Count - ToolNames.CoverageAll.Count, none.Count);
-        Assert.DoesNotContain(none, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_") || n.StartsWith("coverage_"));
+        Assert.Equal(ToolNames.All.Count - ToolNames.EfAll.Count - ToolNames.KnowledgeAll.Count - ToolNames.OpenSpecAll.Count, none.Count);
+        Assert.DoesNotContain(none, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_"));
         Assert.Contains("read_file", none);
         Assert.Contains("lessons_search", none);
 
         var efOnly = new ToolFeatures(true, false, false).Select(host.Tools).Select(t => t.Name).ToList();
         Assert.Contains("ef_database_update", efOnly);
         Assert.DoesNotContain("openspec_list", efOnly);
-        Assert.DoesNotContain("coverage_run", efOnly);
-
-        var coverageOnly = new ToolFeatures(false, false, false, Coverage: true).Select(host.Tools).Select(t => t.Name).ToList();
-        Assert.Equal(none.Count + 3, coverageOnly.Count);
-        Assert.Contains("coverage_run", coverageOnly);
-        Assert.Contains("coverage_report", coverageOnly);
-        Assert.Contains("coverage_diff", coverageOnly);
-        Assert.Equal(new ToolFeatures(false, false, false, true), ToolFeatures.FromTools(new ToolFeatures(false, false, false, true).Select(host.Tools)));
 
         Assert.Equal(host.Tools.Select(t => t.Name), ToolFeatures.All.Select(host.Tools).Select(t => t.Name));   // order preserved
         Assert.Equal(new ToolFeatures(true, false, false), ToolFeatures.FromTools(new ToolFeatures(true, false, false).Select(host.Tools)));
         Assert.Equal(ToolFeatures.All, ToolFeatures.FromTools(host.Tools));
-    }
-
-    // ---- coverage group ----
-
-    [Theory]
-    [InlineData("tests/App.Tests/App.Tests.csproj", CoverletProject)]
-    [InlineData("Directory.Packages.props", "<Project><ItemGroup><PackageVersion Include=\"coverlet.collector\" Version=\"6.0.4\" /></ItemGroup></Project>")]
-    [InlineData("tests/T/T.csproj", "<Project><ItemGroup><PackageReference Include=\"Microsoft.CodeCoverage\" Version=\"17.14.1\" /></ItemGroup></Project>")]
-    [InlineData("tests/T/T.csproj", "<Project><ItemGroup><PackageReference Include=\"Microsoft.Testing.Extensions.CodeCoverage\" Version=\"17.14.2\" /></ItemGroup></Project>")]
-    [InlineData("build/Tests.targets", "<Project><ItemGroup><PackageReference Include=\"COVERLET.Collector\" /></ItemGroup></Project>")]
-    public void Coverage_is_on_when_a_project_file_names_a_collector(string file, string content)
-    {
-        using var dir = new TempDir();
-        Write(dir.Path, "src/App/App.csproj", PlainProject);
-        Assert.False(WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()).Coverage);
-        Write(dir.Path, file, content);
-        Assert.Equal(new ToolFeatures(false, false, false, true), WorkspaceToolFeatureDetector.Detect(dir.Path, new AssSettings()));
-    }
-
-    [Theory]
-    [InlineData("tests/T/bin/Debug/T.csproj")]
-    [InlineData("tests/T/obj/T.csproj.nuget.g.props")]
-    [InlineData("docs/coverage.md")]
-    [InlineData("tests/T/TestResults/x.props")]
-    public void A_collector_named_in_build_output_or_documents_does_not_count(string file)
-    {
-        using var dir = new TempDir();
-        Write(dir.Path, file, CoverletProject);
-        Assert.False(WorkspaceToolFeatureDetector.ReferencesCoverageCollector(dir.Path));
-    }
-
-    [Fact]
-    public void The_coverage_decision_is_stable_and_changes_the_config_hash_only_with_the_workspace()
-    {
-        using var dir = new TempDir();
-        Write(dir.Path, "src/App/App.csproj", PlainProject);
-        using var host = new ToolHost();
-        var settings = new AssSettings { Provider = "a", Model = "m" };
-        string Hash() => HarnessAgentFactory.ComputeConfigHash(settings, WorkspaceToolFeatureDetector.Detect(dir.Path, settings).Select(host.Tools));
-        var without = Hash();
-        Assert.Equal(without, Hash());
-        Write(dir.Path, "tests/App.Tests/App.Tests.csproj", CoverletProject);
-        var with = Hash();
-        Assert.NotEqual(without, with);
-        Assert.Equal(with, Hash());
-        Assert.Equal(with, Hash());
-    }
-
-    [Fact]
-    public void The_coverage_prompt_section_exists_only_with_the_tools_and_is_short()
-    {
-        var with = SystemPromptBuilder.Build("/repo", null, "x", new ToolFeatures(false, false, false, true));
-        var without = SystemPromptBuilder.Build("/repo", null, "x", new ToolFeatures(true, true, true, false));
-        Assert.Contains("# Test coverage", with);
-        Assert.Contains("coverage_run", with);
-        Assert.Contains("coverage_diff", with);
-        Assert.DoesNotContain("coverage", without, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("<!--", with);
-        Assert.DoesNotContain("\n\n\n", with + without);
-
-        var section = with[with.IndexOf("# Test coverage", StringComparison.Ordinal)..with.IndexOf("# Repository map", StringComparison.Ordinal)];
-        var sentences = section.Split('\n')[1].Split(". ", StringSplitOptions.RemoveEmptyEntries).Length;
-        Assert.InRange(sentences, 1, 3);
-        Assert.Contains("# Test coverage", SystemPromptBuilder.Build("/repo", null, "x"));   // the default describes everything
     }
 
     // ---- prompt sections follow the features ----
@@ -293,7 +221,7 @@ public class ToolFeaturesTests
         Write(dir.Path, "src/App/App.csproj", PlainProject);
 
         var (bare, bareResearch, bareHash) = await Compose(dir.Path, new AssSettings { Model = "m" });
-        Assert.DoesNotContain(bare, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_") || n.StartsWith("coverage_"));
+        Assert.DoesNotContain(bare, n => n.StartsWith("ef_") || n.StartsWith("knowledge_") || n.StartsWith("openspec_"));
         Assert.Contains("read_file", bare);
         Assert.DoesNotContain("knowledge_search", bareResearch);
         Assert.Contains("grep", bareResearch);
@@ -303,12 +231,10 @@ public class ToolFeaturesTests
         Assert.Equal(bareHash, againHash);   // same workspace, same tools: saved sessions stay resumable
 
         Write(dir.Path, "src/Data/Data.csproj", EfProject);
-        Write(dir.Path, "tests/App.Tests/App.Tests.csproj", CoverletProject);
         Directory.CreateDirectory(Path.Combine(dir.Path, "openspec"));
         var (full, fullResearch, fullHash) = await Compose(dir.Path, new AssSettings { Model = "m", KnowledgeBasePath = "/docs" });
         Assert.Equal(ToolNames.All.Order(), full.Order());
         Assert.Contains("knowledge_search", fullResearch);
-        Assert.DoesNotContain(fullResearch, n => n.StartsWith("coverage_"));   // measuring is the main agent's job
         Assert.NotEqual(bareHash, fullHash);
     }
 }

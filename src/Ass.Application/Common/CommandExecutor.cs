@@ -13,9 +13,6 @@ internal sealed record CommandSpec(string Command)
     /// <summary>False: the policy must allow the command by itself. True: the user approved the tool call, so only a deny stops it.</summary>
     public bool Approved { get; init; }
 
-    /// <summary>The command the policy judges when it differs from the one that runs (switches the caller cannot influence were appended).</summary>
-    public string? PolicyCommand { get; init; }
-
     public string? WorkingDirectory { get; init; }
 
     /// <summary>Null = Ass:ShellTimeout. Never more than <see cref="CommandExecutor.MaxTimeout"/>.</summary>
@@ -52,7 +49,7 @@ internal sealed class CommandExecutor(IShellRunner runner, ICommandPolicy policy
                 if (!string.IsNullOrWhiteSpace(path) && workspace.Resolve(path.Trim()) is { IsFailure: true } outside)
                     return Result<CommandRun>.Fail(outside.Error!);
 
-        var evaluation = policy.Evaluate(spec.PolicyCommand ?? spec.Command);
+        var evaluation = policy.Evaluate(spec.Command);
         if (evaluation.Decision != CommandDecision.Allow && !(spec.Approved && evaluation.Decision == CommandDecision.RequireApproval))
             return Result<CommandRun>.Fail("command.denied", evaluation.Reason ?? "The command is not allowed by policy.");
 

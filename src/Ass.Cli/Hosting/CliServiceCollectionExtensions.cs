@@ -81,7 +81,6 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton<ISessionStateSink>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<SessionUsage>();
         services.AddSingleton<IGitOperations, MediatorGitOperations>();
-        services.AddSingleton<ICoverageOperations, MediatorCoverageOperations>();
         services.AddSingleton<IEditorLauncher, EnvironmentEditorLauncher>();
         services.AddSingleton<ICommitMessageGenerator, ModelCommitMessageGenerator>();
         services.AddSingleton<SessionJournal>();
@@ -90,7 +89,6 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton(sp => new SlashServices
         {
             Git = sp.GetRequiredService<IGitOperations>(),
-            Coverage = sp.GetRequiredService<ICoverageOperations>(),
             Input = sp.GetRequiredService<ILineReader>(),
             Usage = sp.GetRequiredService<SessionUsage>(),
             Memory = sp.GetRequiredService<IProjectMemory>(),

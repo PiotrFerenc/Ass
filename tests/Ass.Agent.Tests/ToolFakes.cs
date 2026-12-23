@@ -169,12 +169,10 @@ internal sealed class ToolHost : IDisposable
     public FakeLessonStore Lessons { get; } = new();
     public FakeRepoMapSource RepoMapSource { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
-    public FakeCoverageStore Coverage { get; }
     public ServiceProvider Services { get; }
 
     public ToolHost(Action<IServiceCollection>? configure = null)
     {
-        Coverage = new FakeCoverageStore(Dir.Path);
         var s = new ServiceCollection();
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IFileSystem>(new FakeFileSystem(Dir.Path));
@@ -196,7 +194,6 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<ISessionStore>(new MemorySessionStore());
         s.AddSingleton<IProjectMemory, NullProjectMemory>();
         s.AddSingleton<ISettingsProvider, StaticSettingsProvider>();
-        s.AddSingleton<ICoverageStore>(Coverage);
         s.AddApplication();
         s.AddAgentTools();
         configure?.Invoke(s);
@@ -314,28 +311,4 @@ internal sealed class FakeRepoMapSource : IRepoMapSource
     public Error? Failure { get; set; }
     public Task<Result<Ass.Application.Models.RepoMap>> GetAsync(CancellationToken ct) =>
         Task.FromResult(Failure is { } e ? Result<Ass.Application.Models.RepoMap>.Fail(e) : Result<Ass.Application.Models.RepoMap>.Ok(Map ?? new Ass.Application.Models.RepoMap([])));
-}
-
-/// <summary>
-/// Coverage store in memory: the stored result is a string, raw reports are whatever a test puts in <see cref="Raw"/>, and a source
-/// file's fingerprint is its text in <see cref="Sources"/> (a file that is not there counts as missing).
-/// </summary>
-internal sealed class FakeCoverageStore(string root) : ICoverageStore
-{
-    public string? Stored { get; set; }
-    public Dictionary<string, string> Sources { get; } = new(StringComparer.Ordinal);
-    public List<(string Name, string Xml)> Raw { get; } = [];
-    public List<string> Begun { get; } = [];
-    public List<string> Ended { get; } = [];
-
-    public string RootPath { get; } = root;
-    public Result<CoverageRunDirectory> BeginRun() { var d = new CoverageRunDirectory(".ass/coverage/run-" + (Begun.Count + 1)); Begun.Add(d.RelativePath); return d; }
-    public IReadOnlyList<CoverageRawReport> RawReports(CoverageRunDirectory run) =>
-        Raw.Select(r => { var bytes = System.Text.Encoding.UTF8.GetBytes(r.Xml); return new CoverageRawReport(r.Name, bytes.Length, () => new MemoryStream(bytes)); }).ToList();
-    public void EndRun(CoverageRunDirectory run) => Ended.Add(run.RelativePath);
-    public Task<Result<string?>> LoadAsync(CancellationToken ct) => Task.FromResult(Result<string?>.Ok(Stored));
-    public Task<Result> SaveAsync(string content, CancellationToken ct) { Stored = content; return Task.FromResult(Result.Ok()); }
-    public SourceStamp? Stamp(string relativePath) => Sources.TryGetValue(relativePath, out var text) ? new SourceStamp(text.Length, 1, text) : null;
-    public SourceState Check(string relativePath, SourceStamp stamp, DateTimeOffset measuredAt) =>
-        !Sources.TryGetValue(relativePath, out var text) ? SourceState.Missing : text == stamp.Hash ? SourceState.Unchanged : SourceState.Changed;
 }

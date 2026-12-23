@@ -123,15 +123,6 @@ public class ToolArgumentValidationTests
         { "repo_map", """{"max_chars":10}""" },
         { "delegate", """{"task":" "}""" },
         { "delegate", """{"task":"q","profile":"edit"}""" },
-        // coverage
-        { "coverage_run", """{"project":"../outside"}""" },
-        { "coverage_run", """{"filter":"Name=A|B"}""" },
-        { "coverage_run", """{"project":"--collect"}""" },
-        { "coverage_report", """{"mode":"everything"}""" },
-        { "coverage_report", """{"mode":"file"}""" },
-        { "coverage_report", """{"path":"a\u0000.cs"}""" },
-        { "coverage_diff", """{"base":"--output=x"}""" },
-        { "coverage_diff", """{"base":"main..other"}""" },
     };
 
     private static async Task<string> CallJson(ToolHost host, string name, string json)

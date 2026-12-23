@@ -73,7 +73,7 @@ public static class BuildCommands
 
 internal static class TestReports
 {
-    /// <summary>What a finished <c>dotnet test</c> says: shared by run_tests and coverage_run, so both judge a run the same way.</summary>
+    /// <summary>What a finished <c>dotnet test</c> says: shared by run_tests and run_affected_tests, so both judge a run the same way.</summary>
     public static TestReport From(CommandRun run)
     {
         var (shell, root) = run;
