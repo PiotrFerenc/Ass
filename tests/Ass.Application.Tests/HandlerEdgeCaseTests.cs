@@ -47,7 +47,7 @@ public class HandlerEdgeCaseTests
         public Task<Result<FileDiff>> EditAsync(string p, string o, string n, bool a, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions o, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GrepResult>> GrepAsync(GrepOptions o, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private static readonly ISettingsProvider Settings = new FakeSettings(new AssSettings());

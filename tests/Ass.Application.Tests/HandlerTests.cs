@@ -39,7 +39,7 @@ public class HandlerTests
     {
         var h = new TestHost();
         Assert.Single((await h.Mediator.Send(new GlobFilesQuery("**/*.cs"))).Value);
-        Assert.Single((await h.Mediator.Send(new GrepFilesQuery(new GrepOptions("x")))).Value);
+        Assert.Single((await h.Mediator.Send(new GrepFilesQuery(new GrepOptions("x")))).Value.Matches);
         h.Fs.Fail = Boom;
         Assert.True((await h.Mediator.Send(new GrepFilesQuery(new GrepOptions("x")))).IsFailure);
     }

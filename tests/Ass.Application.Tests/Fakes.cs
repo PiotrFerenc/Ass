@@ -25,7 +25,7 @@ internal sealed class FakeFileSystem : IFileSystem
     public Func<string, IReadOnlyList<string>>? GlobFor { get; set; }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
         Task.FromResult(R<IReadOnlyList<GlobMatch>>("glob:" + pattern, (GlobFor?.Invoke(pattern) ?? ["a.cs"]).Select(g => new GlobMatch(g)).ToList()));
-    public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions o, CancellationToken ct) => Task.FromResult(R<IReadOnlyList<GrepMatch>>("grep", [new GrepMatch("a.cs", 1, "t")]));
+    public Task<Result<GrepResult>> GrepAsync(GrepOptions o, CancellationToken ct) => Task.FromResult(R("grep", new GrepResult([new GrepMatch("a.cs", 1, "t")], [new GrepFile("a.cs", 1, ".")])));
 }
 
 internal sealed class FakePolicy(CommandDecision decision = CommandDecision.Allow) : ICommandPolicy
@@ -79,7 +79,9 @@ internal sealed class FakeNav : ICodeNavigation
     public List<string> SymbolQueries { get; } = [];
     public Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string q, CancellationToken ct) { SymbolQueries.Add(q); return R<IReadOnlyList<SymbolInfo>>([Sym]); }
     public Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef s, CancellationToken ct) => R(Sym);
-    public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef s, CancellationToken ct) => R<IReadOnlyList<ReferenceInfo>>([]);
+    public List<SymbolSearch> Searches { get; } = [];
+    public Task<Result<IReadOnlyList<SymbolMatches>>> SearchSymbolsAsync(SymbolSearch s, CancellationToken ct) { Searches.Add(s); return R<IReadOnlyList<SymbolMatches>>([]); }
+    public Task<Result<ReferenceList>> FindReferencesAsync(SymbolRef s, string? within, CancellationToken ct) => R(new ReferenceList("A", 0, 0, [], Distribution.Empty));
     public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string p, CancellationToken ct) => R<IReadOnlyList<OutlineNode>>([]);
     public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef t, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);
     public Task<Result<IReadOnlyList<SymbolInfo>>> FindImplementationsAsync(SymbolRef s, CancellationToken ct) => R<IReadOnlyList<SymbolInfo>>([Sym]);

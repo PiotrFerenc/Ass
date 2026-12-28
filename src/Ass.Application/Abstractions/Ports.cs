@@ -31,7 +31,7 @@ public interface IFileSystem
     /// </summary>
     Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct);
     Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct);   // respects .gitignore
-    Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct);
+    Task<Result<GrepResult>> GrepAsync(GrepOptions options, CancellationToken ct);
 }
 
 /// <summary>
@@ -103,9 +103,13 @@ public interface ICheckpointService
 
 public interface ICodeNavigation
 {
+    /// <summary>Declarations matching one name, best first, as a plain capped list.</summary>
     Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string query, CancellationToken ct);
+    /// <summary>Like <see cref="FindSymbolsAsync"/> for several names, with filters, totals and optionally source. One entry per name, in the order given.</summary>
+    Task<Result<IReadOnlyList<SymbolMatches>>> SearchSymbolsAsync(SymbolSearch search, CancellationToken ct);
     Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef symbol, CancellationToken ct);
-    Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef symbol, CancellationToken ct);
+    /// <summary><paramref name="within"/>: only references in this workspace-relative directory, file or .csproj (null = everywhere).</summary>
+    Task<Result<ReferenceList>> FindReferencesAsync(SymbolRef symbol, string? within, CancellationToken ct);
     Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string path, CancellationToken ct);
     Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef type, CancellationToken ct);
     Task<Result<IReadOnlyList<SymbolInfo>>> FindImplementationsAsync(SymbolRef symbol, CancellationToken ct);

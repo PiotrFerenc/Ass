@@ -11,28 +11,6 @@ namespace Ass.Infrastructure.Roslyn.Navigation;
 
 internal sealed partial class RoslynCodeNavigation(IWorkspaceService workspace, IWorkspaceRoot root, ILogger<RoslynCodeNavigation> log) : ICodeNavigation
 {
-    public async Task<Result<IReadOnlyList<SymbolInfo>>> FindSymbolsAsync(string query, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(query)) { return Result<IReadOnlyList<SymbolInfo>>.Fail("symbol.empty_query", "Query must not be empty."); }
-        try
-        {
-            await using var lease = await workspace.AcquireAsync(WorkspaceScope.WholeSolution, ct).ConfigureAwait(false);
-            var q = query.Trim();
-            var found = await SymbolFinder.FindSourceDeclarationsWithPatternAsync(lease.Solution, q, SymbolFilter.TypeAndMember, ct).ConfigureAwait(false);
-            var ordered = found
-                .Where(s => !s.IsImplicitlyDeclared)
-                .OrderBy(s => string.Equals(s.Name, q, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                .ThenBy(s => s is INamedTypeSymbol ? 0 : 1)
-                .ThenBy(s => s.ToDisplayString(), StringComparer.Ordinal)
-                .ToList();
-            var list = ordered.Take(Mapping.MaxSymbols).Select(s => Mapping.ToSymbolInfo(s, root)).ToList();
-            if (ordered.Count > list.Count) { list.Add(Mapping.TruncatedSymbol(list.Count, ordered.Count)); }
-            return Result<IReadOnlyList<SymbolInfo>>.Ok(list);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { log.LogWarning("FindSymbols failed: {Message}", ex.Message); return Mapping.FromException<IReadOnlyList<SymbolInfo>>(ex); }
-    }
-
     public async Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef symbol, CancellationToken ct)
     {
         try
@@ -43,33 +21,6 @@ internal sealed partial class RoslynCodeNavigation(IWorkspaceService workspace, 
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { log.LogWarning("GoToDefinition failed: {Message}", ex.Message); return Mapping.FromException<SymbolInfo>(ex); }
-    }
-
-    public async Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef symbol, CancellationToken ct)
-    {
-        try
-        {
-            await using var lease = await workspace.AcquireAsync(WorkspaceScope.WholeSolution, ct).ConfigureAwait(false);
-            var resolved = await SymbolResolver.ResolveAsync(symbol, lease, root, ct).ConfigureAwait(false);
-            if (resolved.IsFailure) { return Result<IReadOnlyList<ReferenceInfo>>.Fail(resolved.Error!); }
-            var refs = await SymbolFinder.FindReferencesAsync(resolved.Value, lease.Solution, ct).ConfigureAwait(false);
-            var all = refs.SelectMany(r => r.Locations).Where(l => l.Location.IsInSource).ToList();
-            var list = new List<ReferenceInfo>();
-            foreach (var l in all.Take(Mapping.MaxReferences))
-            {
-                var loc = Mapping.ToLocation(l.Location, root)!;
-                var text = await l.Document.GetTextAsync(ct).ConfigureAwait(false);
-                var lineText = text.Lines[l.Location.GetLineSpan().StartLinePosition.Line].ToString().Trim();
-                list.Add(new ReferenceInfo(loc, lineText.Length > 300 ? lineText[..300] : lineText));
-            }
-            if (all.Count > list.Count)
-            {
-                list.Add(new ReferenceInfo(new SourceLocation("", 0, 0, 0, 0), TruncationMarker.Message(list.Count, all.Count)));
-            }
-            return Result<IReadOnlyList<ReferenceInfo>>.Ok(list);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { log.LogWarning("FindReferences failed: {Message}", ex.Message); return Mapping.FromException<IReadOnlyList<ReferenceInfo>>(ex); }
     }
 
     public async Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string path, CancellationToken ct)

@@ -195,14 +195,15 @@ public class FileSystemTests
         d.Write("ignored/i.cs", "Needle");
         File.WriteAllBytes(d.InRoot("bin.dat"), [0, 78, 101, 101, 100, 108, 101]);
         var r = await d.Fs().GrepAsync(new GrepOptions("Needle"), Ct);
-        Assert.Single(r.Value);
-        Assert.Equal(("a.cs", 1), (r.Value[0].Path, r.Value[0].Line));
+        var only = Assert.Single(r.Value.Matches);
+        Assert.Equal(("a.cs", 1), (only.Path, only.Line));
         var ci = await d.Fs().GrepAsync(new GrepOptions("needle", IgnoreCase: true), Ct);
-        Assert.Equal(2, ci.Value.Count);
+        Assert.Equal(2, ci.Value.Matches.Count);
         var capped = await d.Fs().GrepAsync(new GrepOptions("needle", IgnoreCase: true, MaxResults: 1), Ct);
-        Assert.Single(capped.Value);
+        Assert.Single(capped.Value.Matches);
+        Assert.Equal(2, capped.Value.TotalMatches);   // the cap limits what is returned, not what is counted
         var filtered = await d.Fs().GrepAsync(new GrepOptions("Needle", Glob: "*.txt"), Ct);
-        Assert.Empty(filtered.Value);
+        Assert.Empty(filtered.Value.Matches);
     }
 
     [Fact]
@@ -281,11 +282,11 @@ public class FileSystemTests
         using var d = new TestDir();
         File.WriteAllBytes(d.InRoot("bom.cs"), [0xEF, 0xBB, 0xBF, .. "using System;\nclass A {}\n"u8]);
         var r = await d.Fs().GrepAsync(new GrepOptions("^using"), Ct);
-        var m = Assert.Single(r.Value);
+        var m = Assert.Single(r.Value.Matches);
         Assert.Equal(("bom.cs", 1, "using System;"), (m.Path, m.Line, m.Text));     // and the BOM is not part of the reported text
         // A file that is only a BOM still has its one (empty) line.
         File.WriteAllBytes(d.InRoot("only-bom.txt"), [0xEF, 0xBB, 0xBF]);
-        Assert.Equal(["only-bom.txt"], (await d.Fs().GrepAsync(new GrepOptions("^$", Glob: "*.txt"), Ct)).Value.Select(x => x.Path));
+        Assert.Equal(["only-bom.txt"], (await d.Fs().GrepAsync(new GrepOptions("^$", Glob: "*.txt"), Ct)).Value.Matches.Select(x => x.Path));
     }
 
     [Fact]
@@ -298,13 +299,13 @@ public class FileSystemTests
         d.Write("d.txt", new string('y', 2500) + " x\n");
         var fs = d.Fs();
 
-        var x = (await fs.GrepAsync(new GrepOptions("x$"), Ct)).Value;
+        var x = (await fs.GrepAsync(new GrepOptions("x$"), Ct)).Value.Matches;
         Assert.Equal([("a.txt", 4, "four x"), ("b.txt", 1, "no newline at end x"), ("d.txt", 1, new string('y', 2000) + "...")], x.Select(m => (m.Path, m.Line, m.Text)));
 
         // '\r' is stripped before matching; the text after the last line feed is a line too, even when empty.
-        var empty = (await fs.GrepAsync(new GrepOptions("^$"), Ct)).Value;
+        var empty = (await fs.GrepAsync(new GrepOptions("^$"), Ct)).Value.Matches;
         Assert.Equal([("a.txt", 3), ("a.txt", 5), ("c.txt", 1), ("d.txt", 2)], empty.Select(m => (m.Path, m.Line)));
-        Assert.Equal([("a.txt", 2, "two")], (await fs.GrepAsync(new GrepOptions("^two$"), Ct)).Value.Select(m => (m.Path, m.Line, m.Text)));
+        Assert.Equal([("a.txt", 2, "two")], (await fs.GrepAsync(new GrepOptions("^two$"), Ct)).Value.Matches.Select(m => (m.Path, m.Line, m.Text)));
     }
 
     [Fact]
@@ -322,7 +323,7 @@ public class FileSystemTests
         using (var huge = File.Create(d.InRoot("huge.txt"))) huge.SetLength(10 * 1024 * 1024 + 1);
         File.WriteAllBytes(d.InRoot("latin1.txt"), [(byte)'n', 0xE9, (byte)'n', (byte)'\n']);
 
-        var r = (await d.Fs().GrepAsync(new GrepOptions("^n"), Ct)).Value;
+        var r = (await d.Fs().GrepAsync(new GrepOptions("^n"), Ct)).Value.Matches;
         Assert.Equal(["late.txt", "latin1.txt"], r.Select(m => m.Path));
         Assert.Equal("n\uFFFDn", r[1].Text);
     }
@@ -346,16 +347,16 @@ public class FileSystemTests
                          new GrepOptions("hit", Glob: "d2/**/*.txt", MaxResults: 5000), new GrepOptions("nothing matches this") })
             {
                 FileSystemService.GrepParallelism = 1;
-                var sequential = (await fs.GrepAsync(options, Ct)).Value;
+                var sequential = (await fs.GrepAsync(options, Ct)).Value.Matches;
                 foreach (var dop in new[] { 2, 4, 8 })
                 {
                     FileSystemService.GrepParallelism = dop;
                     for (var round = 0; round < 3; round++)
-                        Assert.Equal(sequential, (await fs.GrepAsync(options, Ct)).Value);
+                        Assert.Equal(sequential, (await fs.GrepAsync(options, Ct)).Value.Matches);
                 }
             }
             FileSystemService.GrepParallelism = 1;
-            var all = (await fs.GrepAsync(new GrepOptions("hit", MaxResults: 5000), Ct)).Value;
+            var all = (await fs.GrepAsync(new GrepOptions("hit", MaxResults: 5000), Ct)).Value.Matches;
             Assert.True(all.Count > 200);
             Assert.DoesNotContain(all, m => m.Path.StartsWith("d3/s1/"));
             // Walk order: by directory, then name; lines ascending within a file.

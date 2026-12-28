@@ -146,3 +146,111 @@ public class RepoMapBudgetTests
         Assert.Equal(3 + 5 + 0, RepoMapRenderer.Score(f, ["order"]));
     }
 }
+
+/// <summary>Solutions whose project headers alone would use up the budget: overview first, files on request.</summary>
+public class RepoMapLargeSolutionTests
+{
+    private static RepoMapType T(string name, params string[] members) => new(name, $"public class {name}", members);
+
+    /// <summary>Projects Shop.Module00, 01, ...: each has files with one type per number, and references ten others.</summary>
+    private static RepoMap Large(int projects = 60, int files = 20) => new(Enumerable.Range(0, projects).Select(p => new RepoMapProject($"Shop.Module{p:00}",
+        $"src/Shop.Module{p:00}/Shop.Module{p:00}.csproj", p == 7 ? "netstandard2.0" : "net10.0", Enumerable.Range(0, 10).Select(r => $"Shop.Module{r:00}").ToList(),
+        Enumerable.Range(0, files + p % 5).Select(f => new RepoMapFile($"src/Shop.Module{p:00}/Part{f:00}.cs", [T($"M{p:00}Service{f:00}", "void Run(int a)", "void Stop()")])).ToList())).ToList());
+
+    [Fact]
+    public void Without_path_and_focus_every_project_is_listed_with_its_size()
+    {
+        var text = RepoMapRenderer.Render(Large(), null, null, 6000);
+        Assert.True(text.Length <= 6000);
+        Assert.Contains("Target framework net10.0 unless noted", text);
+        Assert.Contains("\nsrc/Shop.Module07/Shop.Module07.csproj netstandard2.0 22 files, 22 types", text);
+        Assert.All(Enumerable.Range(0, 60), p => Assert.Contains($"\nsrc/Shop.Module{p:00}/", text));
+        Assert.DoesNotContain("omitted", text);
+        Assert.Contains("'focus'", text);
+    }
+
+    [Fact]
+    public void Overview_shortens_long_reference_lists_and_drops_them_when_there_is_no_room()
+    {
+        Assert.Contains("types -> Shop.Module00, Shop.Module01, Shop.Module02, Shop.Module03, +6", RepoMapRenderer.Render(Large(20), null, null, 6000));
+        Assert.DoesNotContain("->", RepoMapRenderer.Render(Large(), null, null, 6000));
+    }
+
+    [Fact]
+    public void Overview_that_does_not_fit_keeps_the_largest_projects_and_counts_the_rest()
+    {
+        var text = RepoMapRenderer.Render(Large(300), null, null, 6000);
+        var shown = text.Split('\n').Count(l => l.StartsWith("src/", StringComparison.Ordinal));
+        Assert.InRange(shown, 60, 299);
+        Assert.Contains($"[{300 - shown} smaller project(s) omitted", text);
+        Assert.Contains("Module04/", text);          // 24 files
+        Assert.DoesNotContain("Module295/", text);   // 20 files
+    }
+
+    [Fact]
+    public void Focus_spends_the_budget_on_matching_files_and_names_the_other_projects_in_one_line()
+    {
+        var text = RepoMapRenderer.Render(Large(), null, "M42Service", 6000);
+        Assert.StartsWith("Repo map: 60 project(s)", text);
+        Assert.Contains("(22 matching file(s))\n# Shop.Module42 (src/Shop.Module42/Shop.Module42.csproj) net10.0 -> Shop.Module00", text);
+        Assert.All(Enumerable.Range(0, 22), f => Assert.Contains($"M42Service{f:00}\n      void Run(int a)", text));
+        Assert.DoesNotContain("M41Service", text);
+        Assert.Contains("[59 project(s) without a shown file: Shop.Module00, ", text);
+        Assert.DoesNotContain("file(s) omitted", text);
+    }
+
+    [Fact]
+    public void Focus_that_matches_in_every_project_keeps_the_headers_to_their_share()
+    {
+        var text = RepoMapRenderer.Render(Large(), null, "service00", 6000);
+        var lines = text.Split('\n');
+        Assert.InRange(lines.Where(l => l.StartsWith("# ", StringComparison.Ordinal) && l.Contains(".csproj")).Sum(l => l.Length + 1), 1, 2000);
+        Assert.InRange(lines.Count(l => l.StartsWith("  src/", StringComparison.Ordinal)), 25, 60);
+        Assert.Contains("more file(s) omitted", text);
+    }
+
+    [Fact]
+    public void Focus_that_matches_nothing_says_so_and_gives_the_overview()
+    {
+        var text = RepoMapRenderer.Render(Large(), null, "zebra", 6000);
+        Assert.Contains("focus: zebra (matches nothing)", text);
+        Assert.Contains("Overview only", text);
+    }
+
+    [Fact]
+    public void Path_lists_files_even_when_it_covers_many_projects()
+    {
+        // the projects take turns instead of the first one using up the budget
+        var all = RepoMapRenderer.Render(Large(), "src", null, 6000);
+        Assert.All(Enumerable.Range(0, 20), p => Assert.Contains($"  src/Shop.Module{p:00}/Part00.cs", all));
+        var one = RepoMapRenderer.Render(Large(), "src/Shop.Module12/Shop.Module12.csproj", null, 6000);
+        Assert.Contains("1 project(s), 22 file(s)", one);
+        Assert.DoesNotContain("omitted", one);
+    }
+
+    [Fact]
+    public void Many_tiny_projects_that_fit_completely_are_shown_completely()
+    {
+        var text = RepoMapRenderer.Render(Large(12, 1), null, null, 6000);
+        Assert.DoesNotContain("Overview only", text);
+        Assert.Contains("  src/Shop.Module11/Part00.cs", text);
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(700)]
+    [InlineData(2000)]
+    [InlineData(6000)]
+    [InlineData(30000)]
+    public void No_form_exceeds_the_budget(int budget)
+    {
+        foreach (var projects in new[] { 3, 12, 60, 300 })
+        foreach (var focus in new[] { null, "service", "M02Service01", "zebra", string.Join(' ', Enumerable.Range(0, 200).Select(i => $"word{i}")) })
+        foreach (var path in new[] { null, "src", "src/Shop.Module01" })
+        {
+            var text = RepoMapRenderer.Render(Large(projects), path, focus, budget);
+            Assert.True(text.Length <= budget, $"{projects}/{focus}/{path}: {text.Length} > {budget}");
+            if (focus is null or "service" or "M02Service01") Assert.DoesNotContain("[map truncated", text);
+        }
+    }
+}

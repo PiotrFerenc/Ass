@@ -32,7 +32,7 @@ public class PlanVerifyToolTests
         public Task<Result<FileDiff>> EditAsync(string path, string oldText, string newText, bool replaceAll, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GrepResult>> GrepAsync(GrepOptions options, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class PlanNav : ICodeNavigation
@@ -45,7 +45,8 @@ public class PlanVerifyToolTests
             Task.FromResult(s.QualifiedName == "App.OrderService"
                 ? Result<SymbolInfo>.Ok(new SymbolInfo("OrderService", "Class", "App", null, null))
                 : Result<SymbolInfo>.Fail("symbol.not_found", "no"));
-        public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef symbol, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<ReferenceList>> FindReferencesAsync(SymbolRef symbol, string? within, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<SymbolMatches>>> SearchSymbolsAsync(SymbolSearch search, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string path, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef type, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<SymbolInfo>>> FindImplementationsAsync(SymbolRef symbol, CancellationToken ct) => throw new NotSupportedException();

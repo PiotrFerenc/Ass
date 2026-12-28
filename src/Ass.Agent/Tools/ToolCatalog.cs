@@ -48,6 +48,7 @@ public static partial class ToolNames
     public static IReadOnlyList<string> All => _all ??=
     [
         ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..DelegateAll, ..RepoMapAll, ..PathsAll,
+        ..ReadingAll, ..SearchAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
@@ -72,6 +73,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     // Parameters that recur across tools get one short wording. Whether a parameter is optional is already in the schema
     // ("required"), so no description repeats it; "workspace-relative" stands for "relative to the workspace root".
     private const string WsPath = "Workspace-relative path.";
+    private const string SearchPath = "Only in this directory, file or .csproj.";
     private const string CsPath = "C# file path.";
     private const string OffsetLine = "First line to read (1-based, default 1).";
     private const string MaxLines = "Maximum number of lines.";
@@ -118,15 +120,15 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
             Fn(ToolNames.EditFile, "Replaces exact text in a file. old_text must match exactly once (including whitespace) unless replace_all is true. Requires user approval. Returns a one-line summary, not the diff (a short diff with replace_all).", EditFile),
             Fn(ToolNames.EditFiles, "edit_file for several edits, in one or more files, with one approval. Edits of the same file apply in order. All are checked first; if one does not apply nothing is written.", EditFiles),
             Fn(ToolNames.Glob, "Lists files matching a glob pattern (e.g. 'src/**/*.cs'). Respects .gitignore.", Glob),
-            Fn(ToolNames.Grep, "Searches file contents with a regular expression. Optional glob filter limits the files searched. Returns 'path:line: text' (line is 1-based).", Grep),
+            Fn(ToolNames.Grep, "Searches file contents with a regular expression. Returns 'path:line: text' (1-based); if there are too many matches, totals per project and a sample.", Grep),
             Fn(ToolNames.RunShell, "Runs a shell command in the workspace. Safe, allow-listed commands run immediately; others need user approval; denied commands fail. Output is capped and the command is killed on timeout.", RunShell),
             Fn(ToolNames.GitStatus, "Shows the current git branch and changed files.", GitStatus),
             Fn(ToolNames.GitDiff, "Shows the git diff of the working tree (or of staged changes with staged=true), optionally for one path.", GitDiff),
             Fn(ToolNames.GitCommit, "Commits changes with the given message (optionally only the listed paths). Requires user approval. Returns the commit id.", GitCommit),
             Fn(ToolNames.GitCreateBranch, "Creates a new git branch AND SWITCHES the working tree to it. Requires user approval.", GitCreateBranch),
-            Fn(ToolNames.FindSymbols, "Finds C# symbols (types, members) by name using Roslyn.", FindSymbols),
+            Fn(ToolNames.FindSymbols, "Finds C# declarations (types, members) by name in the whole solution, best match first. Look up several names in one call.", FindSymbols),
             Fn(ToolNames.GoToDefinition, "Finds the definition of a symbol (path+line+column or qualified_name).", GoToDefinition),
-            Fn(ToolNames.FindReferences, "Finds all references of a symbol (path+line+column or qualified_name).", FindReferences),
+            Fn(ToolNames.FindReferences, "Finds all references of a symbol (path+line+column or qualified_name); when there are many, counts per project and a sample.", FindReferences),
             Fn(ToolNames.GetOutline, "Lists the declarations (types, members) of a C# file as an indented outline with 1-based line numbers.", GetOutline),
             Fn(ToolNames.GetTypeHierarchy, "Shows base types and derived/implementing types of a type (path+line+column or qualified_name).", GetTypeHierarchy),
             Fn(ToolNames.GetDiagnostics, "Returns compiler and analyzer diagnostics for a file, a project (.csproj) or, when path is omitted, the whole solution.", GetDiagnostics),
@@ -158,6 +160,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(DelegateTools());
         tools.AddRange(RepoMapTools());
         tools.AddRange(PathTools());
+        tools.AddRange(ReadingTools());
+        tools.AddRange(SearchTools());
         return tools.Select(Wrap).ToList();
     }
 
@@ -208,10 +212,11 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     private async Task<string> Grep([Description("Regular expression.")] string pattern,
         [Description("Glob restricting the searched files.")] string? glob = null,
         [Description("Case-insensitive match.")] bool ignore_case = false,
-        [Description("Maximum number of matches (default 200).")] int max_results = 200, CancellationToken ct = default) =>
-        Render(await mediator.Send(new GrepFilesQuery(new GrepOptions(pattern, Blank(glob), ignore_case, max_results)), ct),
-            m => ToolOutput.Lines(m.Select(x => $"{x.Path}:{x.Line}: {x.Text.Trim()}"), "No matches.",
-                "narrow with a stricter pattern or the glob parameter, or raise max_results"));
+        [Description("Maximum number of matches (default 200).")] int max_results = 200,
+        [Description("Lines shown around a match (0-10); '>' marks matches.")] int context_lines = 0,
+        [Description("Only list paths with their match counts, highest first.")] bool files_only = false, CancellationToken ct = default) =>
+        Render(await mediator.Send(new GrepFilesQuery(new GrepOptions(pattern, Blank(glob), ignore_case, max_results, context_lines, files_only)), ct),
+            r => files_only ? ToolOutput.GrepFiles(r, max_results) : ToolOutput.Grep(r));
 
     // ---- shell ----
     private async Task<string> RunShell([Description("Command line to run.")] string command,
@@ -242,16 +247,21 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         Render(await mediator.Send(new GitCreateBranchCommand(name), ct), _ => $"Created branch '{name}' and switched to it.");
 
     // ---- code intelligence ----
-    private async Task<string> FindSymbols([Description("Symbol name or part of it.")] string query, CancellationToken ct = default) =>
-        Render(await mediator.Send(new FindSymbolsQuery(query), ct), ToolOutput.Symbols);
+    private async Task<string> FindSymbols([Description("Name or part of it, or several separated by commas (max 10).")] string query,
+        [Description("type, class, interface, struct, enum, delegate, method, property, field or event.")] string? kind = null,
+        [Description(SearchPath)] string? path = null,
+        [Description("Also return the source of the best matches.")] bool include_code = false, CancellationToken ct = default) =>
+        Render(await mediator.Send(new FindSymbolsQuery(query, Blank(kind), Blank(path), include_code), ct),
+            m => ToolOutput.SymbolSearch(m, new SymbolSearch([], Blank(kind), Blank(path), include_code)));
 
     private async Task<string> GoToDefinition([Description(SymPath)] string? path = null, [Description(SymLine)] int? line = null,
         [Description(SymColumn)] int? column = null, [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
         Render(await mediator.Send(new GoToDefinitionQuery(Sym(path, line, column, qualified_name)), ct), ToolOutput.Symbol);
 
     private async Task<string> FindReferences([Description(SymPath)] string? path = null, [Description(SymLine)] int? line = null,
-        [Description(SymColumn)] int? column = null, [Description(SymName)] string? qualified_name = null, CancellationToken ct = default) =>
-        Render(await mediator.Send(new FindReferencesQuery(Sym(path, line, column, qualified_name)), ct), ToolOutput.References);
+        [Description(SymColumn)] int? column = null, [Description(SymName)] string? qualified_name = null,
+        [Description(SearchPath)] string? within = null, CancellationToken ct = default) =>
+        Render(await mediator.Send(new FindReferencesQuery(Sym(path, line, column, qualified_name), Blank(within)), ct), r => ToolOutput.References(r, Blank(within)));
 
     private async Task<string> GetOutline([Description(CsPath)] string path, CancellationToken ct = default) =>
         Render(await mediator.Send(new GetOutlineQuery(path), ct), ToolOutput.Outline);

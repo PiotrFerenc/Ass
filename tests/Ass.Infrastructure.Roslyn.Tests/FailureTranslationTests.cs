@@ -28,7 +28,7 @@ public sealed class FailureTranslationTests
         {
             ["find_symbols"] = async ct => (await nav.FindSymbolsAsync("Thing", ct)).Error,
             ["go_to_definition"] = async ct => (await nav.GoToDefinitionAsync(ByName, ct)).Error,
-            ["find_references"] = async ct => (await nav.FindReferencesAsync(ByName, ct)).Error,
+            ["find_references"] = async ct => (await nav.FindReferencesAsync(ByName, null, ct)).Error,
             ["type_hierarchy"] = async ct => (await nav.GetTypeHierarchyAsync(ByName, ct)).Error,
             ["find_implementations"] = async ct => (await nav.FindImplementationsAsync(ByName, ct)).Error,
             ["call_hierarchy"] = async ct => (await nav.GetCallHierarchyAsync(Method, 1, true, ct)).Error,

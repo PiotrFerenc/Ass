@@ -10,6 +10,15 @@ public sealed record ReadFileQuery(string Path, int? OffsetLine = null, int? Max
     public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), Guard.Positive(OffsetLine, nameof(OffsetLine)), Guard.Positive(MaxLines, nameof(MaxLines)));
 }
 
+/// <summary>Several files or ranges at once. Every entry has its own result, in the order asked for, so a bad one does not cost the others.</summary>
+public sealed record ReadFilesQuery(IReadOnlyList<FileRange?> Files) : IRequest<Result<IReadOnlyList<Result<FileContent>>>>, IValidatableRequest
+{
+    private const int MaxFiles = 20;
+
+    public Error? Validate() => Files is null or { Count: 0 } ? Error.Of(Guard.InvalidCode, "The list of files must not be empty.")
+        : Files.Count > MaxFiles ? Error.Of(Guard.InvalidCode, $"At most {MaxFiles} files per call, got {Files.Count}; split the list.") : null;
+}
+
 public sealed record PreviewWriteFileQuery(string Path, string NewText) : IRequest<Result<FileDiff>>, IValidatableRequest
 {
     public Error? Validate() => Guard.First(Guard.Path(Path, nameof(Path)), NewText is null ? Error.Of(Guard.InvalidCode, "'NewText' is required.") : null);
@@ -46,11 +55,14 @@ public sealed record GlobFilesQuery(string Pattern) : IRequest<Result<IReadOnlyL
     public Error? Validate() => Guard.First(Guard.NotBlank(Pattern, nameof(Pattern)), Guard.NoNul(Pattern, nameof(Pattern)));
 }
 
-public sealed record GrepFilesQuery(GrepOptions Options) : IRequest<Result<IReadOnlyList<GrepMatch>>>, IValidatableRequest
+public sealed record GrepFilesQuery(GrepOptions Options) : IRequest<Result<GrepResult>>, IValidatableRequest
 {
     public Error? Validate() => Options is null
         ? Error.Of(Guard.InvalidCode, "'Options' is required.")
-        : Guard.First(Guard.NotBlank(Options.Pattern, "Pattern"), Guard.Positive(Options.MaxResults, "MaxResults"));
+        : Guard.First(Guard.NotBlank(Options.Pattern, "Pattern"), Guard.Positive(Options.MaxResults, "MaxResults"),
+            Options.ContextLines is < 0 or > MaxContextLines ? Error.Of(Guard.InvalidCode, $"'ContextLines' must be between 0 and {MaxContextLines}.") : null);
+
+    private const int MaxContextLines = 10;
 }
 
 internal static class EditValidation

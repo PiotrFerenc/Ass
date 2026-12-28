@@ -19,6 +19,10 @@ public sealed record EvalOptions
     public bool DryRun { get; init; }
     /// <summary>Script file for <see cref="DryRun"/> (optional; implies nothing on its own).</summary>
     public string? Script { get; init; }
+    /// <summary>Question file: measure search_code without a model instead of running tasks.</summary>
+    public string? Retrieval { get; init; }
+    /// <summary>Workspace searched with <see cref="Retrieval"/> (default: the current directory).</summary>
+    public string? Workspace { get; init; }
     public bool List { get; init; }
     public bool Help { get; init; }
 
@@ -51,12 +55,15 @@ public sealed record EvalOptions
                 case "--baseline": o = o with { Baseline = Value() }; break;
                 case "--dry-run": o = o with { DryRun = true }; break;
                 case "--script": o = o with { Script = Value() }; break;
+                case "--retrieval": o = o with { Retrieval = Value() }; break;
+                case "--workspace": o = o with { Workspace = Value() }; break;
                 case "--list": o = o with { List = true }; break;
                 case "-h" or "--help": o = o with { Help = true }; break;
                 default: throw new ArgumentException($"Unknown argument '{args[i]}'.");
             }
         }
         if (o.Script is not null && !o.DryRun) throw new ArgumentException("--script is only used with --dry-run.");
+        if (o.Workspace is not null && o.Retrieval is null) throw new ArgumentException("--workspace is only used with --retrieval.");
         return o;
     }
 
@@ -77,6 +84,8 @@ public sealed record EvalOptions
           --baseline <jsonl>     compare with a previous results file: per-task deltas, regressions marked (exit code unchanged)
           --dry-run              run the whole pipeline with a scripted model: no endpoint is called, no API key needed
           --script <json>        with --dry-run: what the scripted model answers ({ "default": [steps], "tasks": { "<name>": [steps] } })
+          --retrieval <file>     measure how well search_code finds files ("query => file|file" per line); no model, no key
+          --workspace <dir>      with --retrieval: the directory searched (default: cwd)
           --list                 list tasks and exit
         Exit code: 0 every run succeeded, 1 at least one run failed, 2 no API key, 64 bad arguments, 66 bad tasks, baseline or script.
         Requires ASS_API_KEY (or OPENAI_API_KEY) for a real run.

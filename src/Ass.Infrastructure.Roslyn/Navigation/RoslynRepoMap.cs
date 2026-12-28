@@ -44,10 +44,14 @@ internal sealed class RoslynRepoMap(IWorkspaceService workspace, IWorkspaceRoot 
     private async Task<RepoMap> BuildAsync(Solution sln, CancellationToken ct)
     {
         var projects = new List<RepoMapProject>();
-        foreach (var p in sln.Projects.Where(p => p.Language == LanguageNames.CSharp).OrderBy(p => p.FilePath, StringComparer.Ordinal))
+        // A multi-targeted project is in the solution once per target framework ("Lib(net8.0)", "Lib(net10.0)", same project file):
+        // the map shows it once, with the files of all its targets.
+        foreach (var targets in sln.Projects.Where(p => p.Language == LanguageNames.CSharp).GroupBy(p => p.FilePath ?? p.Name).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
+            var p = targets.First();
             var files = new List<RepoMapFile>();
-            foreach (var d in p.Documents.Where(d => d.FilePath is not null && !IsGenerated(d.FilePath)).OrderBy(d => d.FilePath, StringComparer.Ordinal))
+            foreach (var d in targets.SelectMany(t => t.Documents).Where(d => d.FilePath is not null && !IsGenerated(d.FilePath))
+                .DistinctBy(d => d.FilePath).OrderBy(d => d.FilePath, StringComparer.Ordinal))
             {
                 var tree = await d.GetSyntaxRootAsync(ct).ConfigureAwait(false);
                 if (tree is not CompilationUnitSyntax cu) continue;
@@ -60,11 +64,14 @@ internal sealed class RoslynRepoMap(IWorkspaceService workspace, IWorkspaceRoot 
                 }
                 if (types.Count > 0) files.Add(new RepoMapFile(Rel(d.FilePath!), types));
             }
-            var refs = p.ProjectReferences.Select(r => sln.GetProject(r.ProjectId)?.Name).Where(n => n is not null).Select(n => n!).Order().ToList();
-            projects.Add(new RepoMapProject(p.Name, p.FilePath is null ? p.Name : Rel(p.FilePath), TargetFramework(p), refs, files));
+            var refs = targets.SelectMany(t => t.ProjectReferences).Select(r => sln.GetProject(r.ProjectId)).OfType<Project>().Select(PlainName).Distinct().Order().ToList();
+            projects.Add(new RepoMapProject(PlainName(p), p.FilePath is null ? p.Name : Rel(p.FilePath), TargetFramework(p), refs, files));
         }
         return new RepoMap(projects);
     }
+
+    /// <summary>The project name without the "(net10.0)" Roslyn appends for each target of a multi-targeted project.</summary>
+    private static string PlainName(Project p) => p.FilePath is not null && p.Name.EndsWith(')') && p.Name.IndexOf('(') is > 0 and var open ? p.Name[..open] : p.Name;
 
     private string Rel(string absolute) => root.ToRelative(absolute).Replace('\\', '/');
 

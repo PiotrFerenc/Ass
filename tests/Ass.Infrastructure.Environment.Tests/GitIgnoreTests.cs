@@ -271,6 +271,6 @@ public class GitIgnoreTests
         Assert.Empty(await Glob(d, "bin/x/*.cs"));
         Assert.Empty(await Glob(d, "nowhere/**/*.cs"));
         var grep = await d.Fs().GrepAsync(new Ass.Application.Models.GrepOptions("^$", Glob: "src/**/*.cs"), Ct);
-        Assert.Equal(["src/a.cs", "src/sub/b.cs"], grep.Value.Select(m => m.Path));
+        Assert.Equal(["src/a.cs", "src/sub/b.cs"], grep.Value.Matches.Select(m => m.Path));
     }
 }

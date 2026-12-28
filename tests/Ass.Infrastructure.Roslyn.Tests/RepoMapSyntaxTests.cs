@@ -214,10 +214,10 @@ public sealed class RepoMapSyntaxTests
             var map = new RoslynRepoMap(new StubWorkspace(solution), new TestRoot(dir), NullLogger<RoslynRepoMap>.Instance);
             var projects = (await map.GetAsync(default)).Value.Projects.ToDictionary(p => p.Name, p => (p.TargetFramework, p.Path));
 
-            Assert.Equal(("net8.0;net10.0", "Multi.csproj"), projects["Multi(net8.0)"]); // what the file says wins over the flavour in the name
-            Assert.Equal("net9.0", projects["None(net9.0)"].TargetFramework);              // the file says nothing: the flavour in the name
+            Assert.Equal(("net8.0;net10.0", "Multi.csproj"), projects["Multi"]); // what the file says wins over the flavour in the name, which is not part of the name shown
+            Assert.Equal("net9.0", projects["None"].TargetFramework);                      // the file says nothing: the flavour in the name
             Assert.Equal("(unknown)", projects["Broken"].TargetFramework);                 // unreadable XML is not an error
-            Assert.Equal("net7.0", projects["Gone(net7.0)"].TargetFramework);              // project file deleted since the load
+            Assert.Equal("net7.0", projects["Gone"].TargetFramework);                      // project file deleted since the load
             Assert.Equal(("(unknown)", "Fileless"), projects["Fileless"]);                 // no project file: the name stands in for the path
         }
         finally { Directory.Delete(dir, true); }

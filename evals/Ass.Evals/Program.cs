@@ -10,6 +10,7 @@ internal static class EvalProgram
         try { o = EvalOptions.Parse(args); }
         catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); Console.Error.WriteLine(EvalOptions.Usage); return 64; }
         if (o.Help) { Console.WriteLine(EvalOptions.Usage); return 0; }
+        if (o.Retrieval is not null) return await Retrieval.RunAndPrintAsync(o.Retrieval, o.Workspace ?? Directory.GetCurrentDirectory(), CancellationToken.None);
 
         var evalsRoot = FindEvalsRoot();
         var tasksDir = o.TasksDirectory ?? Path.Combine(evalsRoot ?? "evals", "tasks");
