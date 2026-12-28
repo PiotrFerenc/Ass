@@ -1,0 +1,20 @@
+{
+  "prompt": "When MSBuild cannot evaluate a project file (for example because its XML is not closed), our Roslyn workspace loads it as an empty project, and diagnostics then report no problems at all. Acquiring the workspace for a file of such a project must fail with the existing `workspace.load_failed` error instead. The message must contain the workspace-relative path of the project file and the reason after `Details:`. Projects that MSBuild can evaluate must keep loading.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet test tests/Ass.Infrastructure.Roslyn.Tests --nologo --filter \"FullyQualifiedName~WorkspaceLoadFailureTests\""
+  ],
+  "source": {
+    "commit": "b66d9d5d8144ed0b1ca851a7814db2c0727945bb",
+    "hiddenFiles": [
+      "tests/Ass.Infrastructure.Roslyn.Tests/WorkspaceLoadFailureTests.cs"
+    ]
+  },
+  "maxTurns": 1,
+  "tags": [
+    "history",
+    "large",
+    "bugfix",
+    "roslyn"
+  ]
+}

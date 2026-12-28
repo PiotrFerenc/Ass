@@ -20,6 +20,9 @@ internal sealed record CommandSpec(string Command)
 
     /// <summary>Null = Ass:ShellMaxOutputBytes. The default is larger, because parsers need the whole output.</summary>
     public int? MaxOutputBytes { get; init; } = 1024 * 1024;
+
+    /// <summary>Save the whole output to a file when it is longer than this many bytes; null = never.</summary>
+    public int? SaveOutputOver { get; init; }
 }
 
 /// <summary>A finished command. Root = the workspace root, for making paths in the output relative.</summary>
@@ -63,7 +66,7 @@ internal sealed class CommandExecutor(IShellRunner runner, ICommandPolicy policy
         var settings = await settingsProvider.LoadAsync(ct).ConfigureAwait(false);
         var timeout = spec.Timeout ?? settings.ShellTimeout;
         if (timeout > MaxTimeout) timeout = MaxTimeout;
-        var run = await runner.RunAsync(new ShellRequest(spec.Command, spec.WorkingDirectory, timeout, spec.MaxOutputBytes ?? settings.ShellMaxOutputBytes), ct).ConfigureAwait(false);
+        var run = await runner.RunAsync(new ShellRequest(spec.Command, spec.WorkingDirectory, timeout, spec.MaxOutputBytes ?? settings.ShellMaxOutputBytes) { SaveOutputOver = spec.SaveOutputOver }, ct).ConfigureAwait(false);
         return run.IsFailure ? Result<CommandRun>.Fail(run.Error!) : new CommandRun(run.Value, workspace?.RootPath);
     }
 }

@@ -74,6 +74,25 @@ public class CompactionTests
     }
 
     [Fact]
+    public async Task A_long_transcript_is_read_in_parts_that_build_on_each_other()
+    {
+        var client = new FakeChatClient().Say("S1").Say("S2").Say("S3");
+        var sut = new ModelConversationSummarizer(new Clients(client), new Settings(new AssSettings { Model = "m" }));
+        var transcript = "START\n\n" + string.Concat(Enumerable.Repeat(new string('y', 1000) + "\n\n", 80)) + "MIDDLE\n\n" + string.Concat(Enumerable.Repeat(new string('z', 1000) + "\n\n", 70)) + "END";
+
+        Assert.Equal("S3", (await sut.SummarizeAsync(transcript, default)).Value);
+
+        var sent = client.Requests.Select(r => r[^1].Text).ToList();
+        Assert.Equal(3, sent.Count);
+        Assert.Contains("START", sent[0]);
+        Assert.Contains("MIDDLE", sent[1]);
+        Assert.Contains("<summary_so_far>\nS1\n", sent[1]);
+        Assert.Contains("END", sent[2]);
+        Assert.Contains("<summary_so_far>\nS2\n", sent[2]);
+        Assert.Equal(transcript, string.Concat(ModelConversationSummarizer.Split(transcript, ModelConversationSummarizer.PartChars)));
+    }
+
+    [Fact]
     public async Task Summarizer_failures_are_results_not_exceptions()
     {
         var s = new Settings(new AssSettings { Model = "m" });

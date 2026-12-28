@@ -1,0 +1,19 @@
+{
+  "prompt": "After switching the mode with /mode before the first request, the saved session is listed under a title that starts with `[Note from the application: ...` instead of what the user typed. The title must come from the user's own text. Fix it.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet test tests/Ass.Agent.Tests --nologo --filter \"FullyQualifiedName~RunnerTests\""
+  ],
+  "source": {
+    "commit": "38ad052c411c6ebf51267035e6f98af619bc17ab",
+    "hiddenFiles": [
+      "tests/Ass.Agent.Tests/RunnerTests.cs"
+    ]
+  },
+  "maxTurns": 1,
+  "tags": [
+    "history",
+    "large",
+    "bugfix"
+  ]
+}

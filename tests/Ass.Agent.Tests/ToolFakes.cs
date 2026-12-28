@@ -73,6 +73,17 @@ internal sealed class FakeShell : IShellRunner
     }
 }
 
+internal sealed class FakeBackgroundShell : IBackgroundShell
+{
+    public List<string> Log { get; } = [];
+    public List<BackgroundProcess> Processes { get; } = [];
+    public BackgroundOutput Next { get; set; } = new(new BackgroundProcess("p1", "serve", true, null, DateTimeOffset.UnixEpoch), "Now listening");
+    public Result<BackgroundProcess> Start(string command, string? workingDirectory) { Log.Add($"start {command} in {workingDirectory ?? "."}"); return Next.Process; }
+    public IReadOnlyList<BackgroundProcess> List() => Processes;
+    public Task<Result<BackgroundOutput>> ReadAsync(string id, TimeSpan wait, string? until, CancellationToken ct) { Log.Add($"read {id} {wait.TotalSeconds} {until}".TrimEnd()); return Task.FromResult(Result<BackgroundOutput>.Ok(Next)); }
+    public Task<Result<BackgroundOutput>> StopAsync(string id, CancellationToken ct) { Log.Add("stop " + id); return Task.FromResult(Result<BackgroundOutput>.Ok(Next)); }
+}
+
 /// <summary>Port fake via DispatchProxy so tests do not depend on result types of methods they never call (contract still evolving).</summary>
 internal class PortProxy : System.Reflection.DispatchProxy
 {
@@ -190,6 +201,7 @@ internal sealed class ToolHost : IDisposable
     public TempDir Dir { get; } = new();
     public FakePolicy Policy { get; } = new();
     public FakeShell Shell { get; } = new();
+    public FakeBackgroundShell Background { get; } = new();
     public FakePathOperations Paths { get; } = new();
     public FakeKnowledgeBase Knowledge { get; } = new();
     public FakeOpenSpec OpenSpec { get; } = new();
@@ -208,6 +220,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<IPathOperations>(Paths);
         s.AddSingleton<ICommandPolicy>(Policy);
         s.AddSingleton<IShellRunner>(Shell);
+        s.AddSingleton<IBackgroundShell>(Background);
         s.AddSingleton<IKnowledgeBase>(Knowledge);
         s.AddSingleton<IOpenSpec>(OpenSpec);
         s.AddSingleton<ILessonStore>(Lessons);

@@ -15,7 +15,8 @@ public sealed class AgentSessionHandle
     internal HashSet<string> GivenLessons { get; } = new(StringComparer.Ordinal);
     public string Id { get; }
     public string? Title { get; internal set; }
-    internal AgentSession Session { get; }
+    /// <summary>Replaced when an interrupted turn is repaired (see <see cref="HistoryRepair"/>).</summary>
+    internal AgentSession Session { get; set; }
 }
 
 public abstract record SessionOpenOutcome;
@@ -30,6 +31,11 @@ public interface IAgentRunner
     string ConfigHash { get; }
     Task<AgentSessionHandle> NewSessionAsync(CancellationToken ct);
     Task<SessionOpenOutcome> ResumeSessionAsync(string sessionId, CancellationToken ct);
+    /// <summary>
+    /// Continues the conversation of a stored session that <see cref="ResumeSessionAsync"/> calls incompatible: its messages are copied into a NEW
+    /// session of the current model and configuration (plan mode, empty todo list, no standing approvals). The stored session is not changed.
+    /// </summary>
+    Task<SessionOpenOutcome> ImportSessionAsync(string sessionId, CancellationToken ct);
     /// <summary>Runs one user turn including the approval loop; the session is persisted at the end.</summary>
     IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct);
     /// <summary>
@@ -56,7 +62,8 @@ internal sealed class AgentRunner(
     ILessonStore? lessons = null,
     HistoryPruningOptions? pruning = null,
     Tools.SubAgentUsage? subAgentUsage = null,
-    Tools.SubAgentProgress? subAgentProgress = null) : IAgentRunner
+    Tools.SubAgentProgress? subAgentProgress = null,
+    ContextGuard? contextGuard = null) : IAgentRunner
 {
     // Read-only skill tools of the harness: the skill set was already trusted (FR-H2b), so asking per call is noise.
     // run_skill_script is deliberately NOT here: it executes code and keeps requiring approval (FR-H2c).
@@ -131,6 +138,35 @@ internal sealed class AgentRunner(
         }
     }
 
+    public async Task<SessionOpenOutcome> ImportSessionAsync(string sessionId, CancellationToken ct)
+    {
+        var loaded = await store.LoadAsync(sessionId, ct).ConfigureAwait(false);
+        if (loaded is null) return new SessionNotFound(sessionId);
+        var (meta, serialized) = loaded.Value;
+        try
+        {
+            using var doc = JsonDocument.Parse(serialized);
+            var stored = await agent.DeserializeSessionAsync(doc.RootElement.Clone(), null, ct).ConfigureAwait(false);
+            if (!stored.TryGetInMemoryChatHistory(out var messages) || messages is not { Count: > 0 })
+                return new SessionCorrupt(sessionId, "it has no readable conversation");
+            var history = new List<ChatMessage>();
+            foreach (var message in messages)
+            {
+                // Text, calls and results mean the same to every model; anything else (reasoning, for example) can be bound to the model that wrote it.
+                var contents = message.Contents.Where(c => c is TextContent or FunctionCallContent or FunctionResultContent).ToList();
+                if (contents.Count > 0) history.Add(new ChatMessage(message.Role, contents));
+            }
+            HistoryRepair.Complete(history, _ => HistoryRepair.UnknownOutcome);
+            var session = await agent.CreateSessionAsync(ct).ConfigureAwait(false);
+            session.SetInMemoryChatHistory(history);
+            return new SessionOpened(new AgentSessionHandle(Guid.NewGuid().ToString("N"), session, meta.Title));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            return new SessionCorrupt(sessionId, ex.Message);
+        }
+    }
+
     public string? GetTranscript(AgentSessionHandle session, int maxChars) =>
         session.Session.TryGetInMemoryChatHistory(out var messages) && messages is { Count: > 0 } ? TranscriptRenderer.Render(messages, maxChars) : null;
 
@@ -160,8 +196,14 @@ internal sealed class AgentRunner(
         var modelCalls = 0;
         IReadOnlyList<string>? usedLessons = null;
         using var progress = subAgentProgress?.Subscribe(a => writer.TryWrite(a));   // refused once the turn is complete
+        if (contextGuard is not null) contextGuard.Trimmed = (results, characters) => writer.TryWrite(new HistoryPruned(results, characters));
+        // What the turn learned about its tool calls: an interruption loses the results the model has not been sent yet (see HistoryRepair).
+        var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var undecided = false;
+        var completed = false;
         try
         {
+            await RepairAsync(handle, _ => HistoryRepair.UnknownOutcome, null).ConfigureAwait(false);   // a session saved by an interrupted turn of an older version
             await hooks.BeginTurnAsync(ct).ConfigureAwait(false);
             if (PruneHistory(handle) is { Results: > 0 } pruned)
                 await writer.WriteAsync(new HistoryPruned(pruned.Results, pruned.Characters), CancellationToken.None).ConfigureAwait(false);
@@ -219,6 +261,7 @@ internal sealed class AgentRunner(
                             case FunctionResultContent res:
                                 var name = names.GetValueOrDefault(res.CallId, "?");
                                 var resultText = res.Result?.ToString();
+                                outcomes[res.CallId] = resultText ?? (res.Exception is { } failure ? $"ERROR: {failure.Message}" : "");
                                 await writer.WriteAsync(new ToolCallCompleted(res.CallId, name, resultText, res.Exception is not null), CancellationToken.None).ConfigureAwait(false);
                                 if (name == ModeSetTool)
                                     await GateModeSwitchAsync(res.CallId, modeBefore.GetValueOrDefault(res.CallId), handle, writer, ct).ConfigureAwait(false);
@@ -251,13 +294,14 @@ internal sealed class AgentRunner(
                 if (pending.Count == 0)
                 {
                     // Hard rule (execute mode only, at most once per turn): do not accept a final answer after unverified edits.
-                    if (unverified.Count == 0 || nudged || !string.Equals(await GetModeAsync(handle, ct).ConfigureAwait(false), "execute", StringComparison.OrdinalIgnoreCase)) break;
+                    if (unverified.Count == 0 || nudged || !string.Equals(await GetModeAsync(handle, ct).ConfigureAwait(false), "execute", StringComparison.OrdinalIgnoreCase)) { completed = true; break; }
                     nudged = true;
                     await writer.WriteAsync(new VerificationRequested(unverified.ToList()), CancellationToken.None).ConfigureAwait(false);
                     messages = [new ChatMessage(ChatRole.User, VerificationReminder)];
                     continue;
                 }
 
+                undecided = true;   // nothing of this batch runs before all of it is decided and sent back
                 var responses = new List<AIContent>();
                 // The mode cannot change while the pending approvals of one model response are being resolved: read it once per batch.
                 var plan = await IsPlanModeAsync(handle, ct).ConfigureAwait(false);
@@ -296,6 +340,7 @@ internal sealed class AgentRunner(
                     });
                 }
                 messages = [new ChatMessage(ChatRole.User, responses)];
+                undecided = false;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -312,6 +357,12 @@ internal sealed class AgentRunner(
         }
         finally
         {
+            if (contextGuard is not null) contextGuard.Trimmed = null;
+            if (!completed)
+            {
+                var fallback = undecided ? HistoryRepair.NotRun : HistoryRepair.UnknownOutcome;
+                await RepairAsync(handle, id => outcomes.GetValueOrDefault(id) ?? fallback, input).ConfigureAwait(false);
+            }
             try { await PersistAsync(handle).ConfigureAwait(false); }
             catch (Exception ex) { await writer.WriteAsync(new TurnError(Error.Of("session.persist_failed", ex.Message)), CancellationToken.None).ConfigureAwait(false); }
             try { await hooks.EndTurnAsync(CancellationToken.None).ConfigureAwait(false); } catch { /* hook failure must not break the stream */ }
@@ -356,6 +407,30 @@ internal sealed class AgentRunner(
         {
             return HistoryPruneResult.Nothing;
         }
+    }
+
+    /// <summary>
+    /// After an interrupted turn: gives every tool call a result, drops approvals nobody will answer and keeps the user's request even when the
+    /// turn failed before the first response was stored. A failure leaves the session as it was; the next turn tries again.
+    /// </summary>
+    private async Task RepairAsync(AgentSessionHandle handle, Func<string, string> outcome, string? request)
+    {
+        try
+        {
+            var stored = handle.Session.TryGetInMemoryChatHistory(out var history) && history is not null ? history : [];
+            var unanswered = HistoryRepair.HasUnanswered(stored);
+            var missing = request is not null && !stored.Any(m => m.Role == ChatRole.User && string.Equals(m.Text, request, StringComparison.Ordinal));
+            if (!unanswered && !missing) return;
+            var messages = stored.ToList();
+            if (unanswered)
+            {
+                HistoryRepair.Complete(messages, outcome);
+                handle.Session = await HistoryRepair.DropPendingApprovalsAsync(agent, handle.Session, CancellationToken.None).ConfigureAwait(false);
+            }
+            if (missing) messages.Add(new ChatMessage(ChatRole.User, request));
+            handle.Session.SetInMemoryChatHistory(messages);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException or ArgumentException) { }
     }
 
     /// <summary>What the user typed: a /mode switch prepends "[Note from the application: ...]\n\n" that is not part of the request.</summary>

@@ -48,14 +48,14 @@ public static partial class ToolNames
     public static IReadOnlyList<string> All => _all ??=
     [
         ..CoreNames, ..NavigationAll, ..TestingAll, ..ProjectAll, ..NuGetAll, ..GeneratorsAll, ..KnowledgeAll, ..LessonsAll, ..OpenSpecAll, ..PlanVerifyAll, ..DelegateAll, ..RepoMapAll, ..PathsAll,
-        ..ReadingAll, ..SearchAll,
+        ..ReadingAll, ..SearchAll, ..BackgroundAll,
     ];
 
     /// <summary>Tools that always require user approval.</summary>
     public static IReadOnlySet<string> AlwaysApproval => _approval ??= new HashSet<string>(StringComparer.Ordinal)
         { WriteFile, EditFile, EditFiles, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
         .Concat(NavigationApproval).Concat(TestingApproval).Concat(ProjectApproval).Concat(NuGetApproval)
-        .Concat(GeneratorsApproval).Concat(OpenSpecApproval).Concat(PlanVerifyApproval).Concat(PathsApproval).ToHashSet(StringComparer.Ordinal);
+        .Concat(GeneratorsApproval).Concat(OpenSpecApproval).Concat(PlanVerifyApproval).Concat(PathsApproval).Concat(BackgroundApproval).ToHashSet(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -162,6 +162,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(PathTools());
         tools.AddRange(ReadingTools());
         tools.AddRange(SearchTools());
+        tools.AddRange(BackgroundTools());
         return tools.Select(Wrap).ToList();
     }
 
@@ -226,8 +227,8 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         var timeout = timeout_seconds is > 0 ? TimeSpan.FromSeconds(timeout_seconds.Value) : (TimeSpan?)null;
         var r = await mediator.Send(new RunShellCommand(command, Blank(working_directory), timeout), ct).ConfigureAwait(false);
         return Render(r, s => ToolOutput.BoundHeadTail(
-            $"exit code: {s.ExitCode}{(s.TimedOut ? " (timed out and killed)" : "")}{(s.OutputTruncated ? " (results truncated: output was cut at the byte limit; only the beginning was captured)" : "")}\n{ToolOutput.CollapseRepeats(s.Output)}",
-            hint: "re-run with a narrower command (e.g. pipe through grep/head/tail, or redirect to a file and read it with read_file offset_line)"));
+            $"exit code: {s.ExitCode}{(s.TimedOut ? " (timed out and killed)" : "")}{(s.OutputTruncated ? " (results truncated: the middle of the output was dropped at the byte limit)" : "")}{(s.OutputFile is null ? "" : $"\nwhole output: {s.OutputFile}")}\n{ToolOutput.CollapseRepeats(s.Output)}",
+            hint: s.OutputFile is null ? "re-run with a narrower command (e.g. pipe through grep/head/tail)" : $"grep or read_file {s.OutputFile} instead of running the command again"));
     }
 
     // ---- git ----

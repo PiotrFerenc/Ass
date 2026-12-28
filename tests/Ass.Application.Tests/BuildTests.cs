@@ -219,6 +219,7 @@ public class BuildHandlerTests
         s.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         s.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
         s.AddSingleton<IShellRunner>(shell);
+        s.AddSingleton<IBackgroundShell, FakeBackgroundShell>();
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<IOpenSpec>(new NoOpenSpec());
         s.AddSingleton<IRepoMapSource, EmptyRepoMapSource>();

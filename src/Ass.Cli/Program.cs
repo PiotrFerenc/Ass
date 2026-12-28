@@ -1,4 +1,6 @@
+using Ass.Agent.Runtime;
 using Ass.Cli.Adapters;
+using Ass.Cli.Headless;
 using Ass.Cli.Hosting;
 using Ass.Cli.Startup;
 using Ass.Cli.Ui;
@@ -17,15 +19,19 @@ internal static class CliProgram
     {
         var console = AnsiConsole.Console;
 
-        if (args.Length > 1 || args.Any(a => a.StartsWith('-')))
+        var line = CommandLine.Parse(args, out var problem);
+        if (line is null || line.Help)
         {
-            console.WriteLine("Usage: ass [path]");
-            console.WriteLine("  path  directory of the solution to work in (default: current directory).");
-            return args.Any(a => a is "-h" or "--help") ? 0 : 64;
+            if (problem is not null) console.WriteLine(problem);
+            console.WriteLine(CommandLine.Usage);
+            return line is null ? 64 : 0;
         }
+        var headless = line.Prompt is not null;
+        // Standard output belongs to the answer: everything else a non-interactive run has to say goes to standard error.
+        if (headless)
+            console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error), Interactive = InteractionSupport.No, Ansi = AnsiSupport.No });
 
-        var rootArg = args.Length == 1 ? args[0] : Directory.GetCurrentDirectory();
-        var root = Path.GetFullPath(rootArg);
+        var root = Path.GetFullPath(line.Path ?? Directory.GetCurrentDirectory());
         if (!Directory.Exists(root))
         {
             console.WriteLine($"Directory not found: {root}");
@@ -56,6 +62,7 @@ internal static class CliProgram
         builder.Services.AddSingleton<IHostLifetime, DetachedHostLifetime>();
         builder.Services.AddAssTelemetry();
         builder.Services.AddAss(paths, console);
+        if (headless) builder.Services.AddSingleton<IApprovalHandler>(new HeadlessApprovalHandler(line.Approve));   // the last registration wins
 
         using var host = builder.Build();
         await host.StartAsync();
@@ -92,6 +99,18 @@ internal static class CliProgram
             {
                 console.Write(new Text("Project skills were not loaded (not trusted).", theme.Dim));
                 console.WriteLine();
+            }
+
+            if (headless)
+            {
+                var prompt = line.Prompt == "-" ? await Console.In.ReadToEndAsync(cancellation.ExitToken) : line.Prompt!;
+                if (string.IsNullOrWhiteSpace(prompt)) { console.WriteLine("The request is empty."); return 64; }
+                var usage = sp.GetRequiredService<SessionUsage>();
+                usage.Configure(startup.Settings!);
+                using var turn = cancellation.BeginTurn();
+                var result = await new HeadlessRunner(session, sp.GetRequiredService<WorkspaceInvalidator>(), usage, secrets, Console.Error).RunAsync(prompt.Trim(), line.Mode, turn.Token);
+                await Console.Out.WriteLineAsync(line.Json ? HeadlessRunner.ToJson(result) : result.Result);
+                return result.ExitCode;
             }
 
             await sp.GetRequiredService<ChatLoop>().RunAsync(cancellation.ExitToken);

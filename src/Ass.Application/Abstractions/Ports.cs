@@ -68,6 +68,16 @@ public interface IBuiltInCommandCheck { bool IsAllowedByBuiltInList(string comma
 
 public interface IShellRunner { Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct); }
 
+/// <summary>Commands that keep running between calls; all of them end with the application.</summary>
+public interface IBackgroundShell
+{
+    Result<BackgroundProcess> Start(string command, string? workingDirectory);
+    IReadOnlyList<BackgroundProcess> List();
+    /// <summary>Output since the last read; waits at most <paramref name="wait"/> for new output, for <paramref name="until"/> in it, or for the end of the process.</summary>
+    Task<Result<BackgroundOutput>> ReadAsync(string id, TimeSpan wait, string? until, CancellationToken ct);
+    Task<Result<BackgroundOutput>> StopAsync(string id, CancellationToken ct);
+}
+
 public interface IGitService
 {
     Task<bool> IsRepositoryAsync(CancellationToken ct);

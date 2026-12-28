@@ -103,7 +103,17 @@ public class CoreToolAdapterTests
         var shell = new RecordingShell(new ShellResult(137, "warn\nwarn\nwarn\nlast", true, true, TimeSpan.Zero));
         using var host = new ToolHost(s => s.AddSingleton<IShellRunner>(shell));
         var text = await host.Call("run_shell", ("command", "dotnet test"));
-        Assert.Equal("exit code: 137 (timed out and killed) (results truncated: output was cut at the byte limit; only the beginning was captured)\nwarn (x3)\nlast", text);
+        Assert.Equal("exit code: 137 (timed out and killed) (results truncated: the middle of the output was dropped at the byte limit)\nwarn (x3)\nlast", text);
+    }
+
+    [Fact]
+    public async Task A_saved_output_is_named_and_reading_it_is_suggested_instead_of_a_second_run()
+    {
+        var result = new ShellResult(1, string.Join('\n', Enumerable.Range(1, 5000).Select(i => "line " + i)), false, false, TimeSpan.Zero) { OutputFile = ".ass/state/output/x.log" };
+        using var host = new ToolHost(s => s.AddSingleton<IShellRunner>(new RecordingShell(result)));
+        var text = await host.Call("run_shell", ("command", "dotnet build"));
+        Assert.StartsWith("exit code: 1\nwhole output: .ass/state/output/x.log\nline 1\n", text);
+        Assert.Contains("grep or read_file .ass/state/output/x.log instead of running the command again", text);
     }
 
     [Fact]

@@ -1,0 +1,20 @@
+{
+  "prompt": "The change_signature refactoring has three defects:\n1. When a call site is in a different file than the declaration, the preview does not rewrite both; both files must be changed.\n2. When the method is also used as a method group (for example assigned to a `Func<...>`), the refactoring breaks the build. It must fail with the error code `refactoring.unsupported` and name the file of that use.\n3. Extension methods are handled wrongly; reject them with the same error code.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet test tests/Ass.Infrastructure.Refactoring.Tests --nologo --filter \"FullyQualifiedName~RefactoringTests\""
+  ],
+  "source": {
+    "commit": "317be743574921164f29b2babb6ef35159941965",
+    "hiddenFiles": [
+      "tests/Ass.Infrastructure.Refactoring.Tests/RefactoringTests.cs"
+    ]
+  },
+  "maxTurns": 1,
+  "tags": [
+    "history",
+    "large",
+    "bugfix",
+    "roslyn"
+  ]
+}

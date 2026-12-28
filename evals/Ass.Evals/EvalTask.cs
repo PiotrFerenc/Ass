@@ -30,6 +30,13 @@ public sealed record EvalTask(
     public IReadOnlyList<string> ResponseMustNotMatch { get; init; } = [];
     /// <summary>Turn the copied workspace into a git repository with one initial commit before the agent starts.</summary>
     public bool GitInit { get; init; }
+    /// <summary>The workspace comes from a commit of this repository instead of a <c>fixture/</c> directory.</summary>
+    public CommitSource? Source { get; init; }
+    /// <summary>Cancels the first turn after this many finished tool calls, as Ctrl+C would; the next prompt is <see cref="FollowUpPrompt"/>.</summary>
+    public int? InterruptAfterToolCalls { get; init; }
+    public string FollowUpPrompt { get; init; } = TaskLoader.DefaultFollowUp;
+    /// <summary>A smaller context window than configured, so that a turn of ordinary length has to live with a full one.</summary>
+    public int? MaxContextWindowTokens { get; init; }
     /// <summary>Directory holding task.json (null for tasks built in code); an optional <c>dry-run.json</c> script is looked up there.</summary>
     public string? TaskDirectory { get; init; }
 
@@ -40,14 +47,23 @@ public sealed record EvalTask(
         ExpectUnchanged.Count + RequireTools.Count + ForbidTools.Count + ResponseMustMatch.Count + ResponseMustNotMatch.Count > 0;
 }
 
+/// <summary>
+/// A task made from real history: the workspace is the parent of <paramref name="Commit"/>, and <paramref name="HiddenFiles"/> (its tests) are put
+/// in only while the success commands run. The agent sees neither them nor any git history.
+/// </summary>
+public sealed record CommitSource(string Commit, IReadOnlyList<string> HiddenFiles);
+
 public sealed class EvalTaskException(string message) : Exception(message);
 
 public static class TaskLoader
 {
     public const int DefaultMaxTurns = 3;
+    public const string DefaultFollowUp = "I interrupted you. Check what is already done and finish the original task.";
     private sealed record Dto(string? Prompt, string? Mode, List<string>? SuccessCommands, int? MaxTurns, List<string>? Tags,
         List<string>? ExpectUnchanged, List<string>? RequireTools, List<string>? ForbidTools, List<string>? RejectTools,
-        List<string>? ResponseMustMatch, List<string>? ResponseMustNotMatch, bool? GitInit);
+        List<string>? ResponseMustMatch, List<string>? ResponseMustNotMatch, bool? GitInit,
+        SourceDto? Source, int? InterruptAfterToolCalls, string? FollowUpPrompt, int? MaxContextWindowTokens);
+    private sealed record SourceDto(string? Commit, List<string>? HiddenFiles);
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
@@ -66,7 +82,20 @@ public static class TaskLoader
         var maxTurns = dto.MaxTurns ?? DefaultMaxTurns;
         if (maxTurns < 1) throw new EvalTaskException($"Task '{name}': maxTurns must be >= 1.");
         var fixture = Path.Combine(taskDirectory, "fixture");
-        if (!Directory.Exists(fixture)) throw new EvalTaskException($"Task '{name}': fixture/ directory not found.");
+        CommitSource? source = null;
+        if (dto.Source is { } s)
+        {
+            if (Directory.Exists(fixture)) throw new EvalTaskException($"Task '{name}': has both a source and a fixture/ directory.");
+            if (!Regex.IsMatch(s.Commit ?? "", "^[0-9a-f]{40}$")) throw new EvalTaskException($"Task '{name}': source.commit must be a full commit id.");
+            var hidden = Clean(s.HiddenFiles);
+            if (hidden.Count == 0) throw new EvalTaskException($"Task '{name}': source.hiddenFiles is required.");
+            if (hidden.Any(f => Path.IsPathRooted(f) || f.Split('/', '\\').Contains(".."))) throw new EvalTaskException($"Task '{name}': source.hiddenFiles must be paths inside the repository.");
+            source = new CommitSource(s.Commit!, hidden);
+        }
+        else if (!Directory.Exists(fixture)) throw new EvalTaskException($"Task '{name}': fixture/ directory not found.");
+
+        if (dto.InterruptAfterToolCalls is < 1) throw new EvalTaskException($"Task '{name}': interruptAfterToolCalls must be >= 1.");
+        if (dto.MaxContextWindowTokens is < 20_000) throw new EvalTaskException($"Task '{name}': maxContextWindowTokens must be >= 20000 (the instructions and tool definitions alone need about half of that).");
 
         var task = new EvalTask(name, dto.Prompt.Trim(), mode, Clean(dto.SuccessCommands), maxTurns, dto.Tags ?? [], fixture)
         {
@@ -77,6 +106,10 @@ public static class TaskLoader
             ResponseMustMatch = Clean(dto.ResponseMustMatch),
             ResponseMustNotMatch = Clean(dto.ResponseMustNotMatch),
             GitInit = dto.GitInit ?? false,
+            Source = source,
+            InterruptAfterToolCalls = dto.InterruptAfterToolCalls,
+            FollowUpPrompt = string.IsNullOrWhiteSpace(dto.FollowUpPrompt) ? DefaultFollowUp : dto.FollowUpPrompt.Trim(),
+            MaxContextWindowTokens = dto.MaxContextWindowTokens,
             TaskDirectory = taskDirectory,
         };
         // rejectTools and gitInit shape the run but check nothing, so they do not count: a task must be able to fail.

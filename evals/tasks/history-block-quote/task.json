@@ -1,0 +1,19 @@
+{
+  "prompt": "When the model streams a Markdown block quote (`> some text`), the terminal shows the line in the normal colour, although quotes are meant to be dimmed. The line after the quote must stay normal. It should work however the text is split into chunks, also when a chunk ends right after the `>`. Find the cause and fix it.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet test tests/Ass.Cli.Tests --nologo --filter \"FullyQualifiedName~RendererTests\""
+  ],
+  "source": {
+    "commit": "b66d9d5d8144ed0b1ca851a7814db2c0727945bb",
+    "hiddenFiles": [
+      "tests/Ass.Cli.Tests/Ui/RendererTests.cs"
+    ]
+  },
+  "maxTurns": 1,
+  "tags": [
+    "history",
+    "large",
+    "bugfix"
+  ]
+}

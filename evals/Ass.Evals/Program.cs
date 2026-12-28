@@ -41,6 +41,7 @@ internal static class EvalProgram
             return 0;
         }
         if (tasks.Count == 0) { Console.Error.WriteLine("No tasks selected."); return 66; }
+        if (o.ValidateSources) return await CommitWorkspace.ValidateAsync(tasks, Console.Out, CancellationToken.None) ? 0 : 1;
         if (!o.DryRun && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASS_API_KEY")) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("OPENAI_API_KEY")))
         {
             Console.Error.WriteLine("Set ASS_API_KEY (or OPENAI_API_KEY): the eval runs the real agent against a real model. Use --dry-run to exercise the harness without one.");
@@ -108,6 +109,9 @@ internal static class EvalProgram
         var parts = new List<string>();
         if (t.SuccessCommands.Count == 0) parts.Add("no commands");
         if (t.GitInit) parts.Add("gitInit");
+        if (t.Source is { } source) parts.Add("commit=" + source.Commit[..7]);
+        if (t.InterruptAfterToolCalls is { } calls) parts.Add($"interruptAfterToolCalls={calls}");
+        if (t.MaxContextWindowTokens is { } window) parts.Add($"window={window}");
         void Add(string name, IReadOnlyList<string> values) { if (values.Count > 0) parts.Add($"{name}={string.Join(",", values)}"); }
         Add("expectUnchanged", t.ExpectUnchanged);
         Add("requireTools", t.RequireTools);

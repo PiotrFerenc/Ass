@@ -70,13 +70,16 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
     /// here; the success commands report it.
     /// </summary>
     private Task<string> TemplateAsync(EvalTask task, CancellationToken ct) =>
-        _templates.GetOrAdd(task.FixtureDirectory, _ => new Lazy<Task<string>>(async () =>
+        _templates.GetOrAdd(task.Source?.Commit ?? task.FixtureDirectory, _ => new Lazy<Task<string>>(async () =>
         {
             var template = Fixture.CreateTempDirectory();
-            Fixture.Copy(task.FixtureDirectory, template);
+            if (task.Source is { } source) await CommitWorkspace.ExtractParentAsync(RepositoryOf(task), source.Commit, template, ct).ConfigureAwait(false);
+            else Fixture.Copy(task.FixtureDirectory, template);
             await Fixture.RestoreAsync(template, TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
             return template;
         })).Value;
+
+    private static string RepositoryOf(EvalTask task) => task.TaskDirectory ?? Directory.GetCurrentDirectory();
 
     public async Task<RunMetrics> RunAsync(EvalTask task, int run, string? lessonsDirectory, CancellationToken ct)
     {
@@ -95,8 +98,12 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
         try
         {
             // Preparation, not measured: the same for every run and independent of the agent.
-            Fixture.CopyAll(await TemplateAsync(task, ct).ConfigureAwait(false), workspace);
-            if (options.WithLessons) LessonsSwitch.CopyInto(lessonsDirectory, workspace);
+            var template = await TemplateAsync(task, ct).ConfigureAwait(false);
+            Fixture.CopyAll(template, workspace);
+            if (task.Source is not null) task = task with { FixtureDirectory = template };   // what expectUnchanged compares with
+            var hidden = task.Source is null ? null : await CommitWorkspace.ReadFilesAsync(RepositoryOf(task), task.Source, ct).ConfigureAwait(false);
+            // The lessons of this repository were learned from the very commits these tasks are made of.
+            if (options.WithLessons && task.Source is null) LessonsSwitch.CopyInto(lessonsDirectory, workspace);
             if (task.GitInit) await Fixture.GitInitAsync(workspace, ct).ConfigureAwait(false);
 
             sw.Start();
@@ -109,6 +116,7 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
             services.AddAss(new AppPaths(workspace, userData, AppContext.BaseDirectory));
             services.AddSingleton<IApprovalHandler>(new WorkspaceApprovalHandler(workspace, task.RejectTools)); // last registration wins
             if (_env.Script is { } script) UseScriptedModel(services, script.For(task));
+            if (task.MaxContextWindowTokens is { } window) ReplaceSettings(services, inner => new WindowSettingsProvider(inner, window));
             await using var sp = services.BuildServiceProvider();
 
             var settings = await sp.GetRequiredService<ISettingsProvider>().LoadAsync(cts.Token).ConfigureAwait(false);
@@ -123,6 +131,22 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
             await runner.SetModeAsync(session, task.Mode, cts.Token).ConfigureAwait(false);
 
             var prompt = task.Prompt;
+            if (task.InterruptAfterToolCalls is { } limit)
+            {
+                metrics.BeginTurn();
+                transcript.UserTurn(0, prompt);
+                using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                var finished = 0;
+                await foreach (var e in runner.RunTurnAsync(session, prompt, interrupt.Token).ConfigureAwait(false))
+                {
+                    metrics.Observe(e);
+                    transcript.Observe(e);
+                    if (e is ToolCallCompleted && ++finished == limit) interrupt.Cancel();
+                }
+                cts.Token.ThrowIfCancellationRequested();
+                if (!interrupt.IsCancellationRequested) throw new InvalidOperationException($"The first turn ended after {finished} tool call(s), before the interruption at {limit}.");
+                prompt = task.FollowUpPrompt;
+            }
             for (var turn = 1; turn <= task.MaxTurns; turn++)
             {
                 metrics.BeginTurn();
@@ -132,7 +156,8 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
                     metrics.Observe(e);
                     transcript.Observe(e);
                 }
-                checks = await SuccessChecker.RunAsync(task.SuccessCommands, workspace, TimeSpan.FromMinutes(5), cts.Token).ConfigureAwait(false);
+                using (hidden is null ? null : CommitWorkspace.Reveal(hidden, workspace))
+                    checks = await SuccessChecker.RunAsync(task.SuccessCommands, workspace, TimeSpan.FromMinutes(5), cts.Token).ConfigureAwait(false);
                 transcript.Checks(checks);
                 // Only failing success commands earn another turn. The constraints are judged once, at the end, and the agent is never
                 // told about them: "do not touch this file unless told" cannot be tested by telling. A task without commands has one turn.
@@ -154,7 +179,7 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
             // A run that never reached a verdict (error before the first turn ended) is a failure even when the task has no commands.
             Success = error is null && metrics.Error is null && metrics.Turns > 0 && checks.All(c => c.ExitCode == 0) && violations.Count == 0,
             Turns = metrics.Turns, ToolCalls = metrics.ToolCalls, FailedToolCalls = metrics.FailedToolCalls, RejectedApprovals = metrics.RejectedApprovals,
-            InputTokens = metrics.InputTokens, OutputTokens = metrics.OutputTokens, CachedInputTokens = metrics.CachedInputTokens, WallSeconds = Math.Round(sw.Elapsed.TotalSeconds, 1),
+            InputTokens = metrics.InputTokens, OutputTokens = metrics.OutputTokens, CachedInputTokens = metrics.CachedInputTokens, TrimmedResults = metrics.TrimmedResults, WallSeconds = Math.Round(sw.Elapsed.TotalSeconds, 1),
             Error = error ?? metrics.Error, Checks = checks, Violations = violations, Tools = metrics.Tools,
         };
         return result with { Transcript = WriteTranscript(transcript, result) };
@@ -182,8 +207,13 @@ public sealed class AgentEvalRunner(EvalOptions options, RunEnvironment? environ
     private static void UseScriptedModel(IServiceCollection services, IReadOnlyList<ScriptStep> steps)
     {
         services.AddSingleton<IChatClientFactory>(new ScriptedChatClientFactory(new ScriptedChatClient(steps)));
+        ReplaceSettings(services, inner => new DryRunSettingsProvider(inner));
+    }
+
+    private static void ReplaceSettings(IServiceCollection services, Func<ISettingsProvider, ISettingsProvider> wrap)
+    {
         var real = services.Last(d => d.ServiceType == typeof(ISettingsProvider));
-        services.AddSingleton<ISettingsProvider>(sp => new DryRunSettingsProvider(
+        services.AddSingleton<ISettingsProvider>(sp => wrap(
             (ISettingsProvider)(real.ImplementationInstance ?? real.ImplementationFactory?.Invoke(sp) ?? ActivatorUtilities.CreateInstance(sp, real.ImplementationType!))));
     }
 

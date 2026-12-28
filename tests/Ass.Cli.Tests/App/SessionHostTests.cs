@@ -337,28 +337,32 @@ public class SessionHostTests
 
         var output = sut.Console.Output.ReplaceLineEndings(" ");
         Assert.Contains("Session s-old was created with openai/old-model", output);
-        Assert.Contains("cannot be resumed with openai/m1", output);
-        Assert.DoesNotContain("Started a new session", output);
+        Assert.Contains("cannot be resumed as it is with openai/m1", output);
+        Assert.DoesNotContain("Continuing in a new session", output);
         Assert.Equal(session, sut.Host.CurrentSessionId);
     }
 
     [Theory]
     [InlineData("y", true)]
     [InlineData("n", false)]
-    public async Task Resume_of_an_incompatible_session_offers_a_new_session(string answer, bool startsNew)
+    public async Task Resume_of_an_incompatible_session_offers_to_continue_its_conversation(string answer, bool continues)
     {
         await using var app = new TestComposition();
         var sut = await StartAsync(app, interactive: true);
         await sut.TurnAsync("hi");
+        var old = sut.Host.CurrentSessionId!;
+        await sut.Host.ClearAsync(default);
+        await sut.Host.SetModeAsync(AgentMode.Execute, default);
         var session = sut.Host.CurrentSessionId;
         sut.Runner.Resume = id => Incompatible(id);
         sut.Console.Input.PushTextWithEnter(answer);
 
-        Assert.False(await sut.Host.ResumeAsync("s-old", default));
+        Assert.Equal(continues, await sut.Host.ResumeAsync(old, default));
 
-        Assert.Contains("Start a new session instead?", sut.Console.Output);
-        Assert.Equal(startsNew, sut.Console.Output.Contains("Started a new session."));
-        Assert.Equal(startsNew, sut.Host.CurrentSessionId != session);
+        Assert.Contains("Continue its conversation in a new session?", sut.Console.Output.ReplaceLineEndings(" "));
+        Assert.Equal(continues, sut.Host.CurrentSessionId != session);
+        Assert.NotEqual(old, sut.Host.CurrentSessionId);
+        Assert.Equal(continues ? AgentMode.Plan : AgentMode.Execute, sut.Host.Mode);
     }
 
     [Fact]

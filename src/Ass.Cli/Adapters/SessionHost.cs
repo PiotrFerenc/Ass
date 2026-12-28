@@ -46,7 +46,6 @@ public sealed class SessionHost(
     private IReadOnlyList<TodoItem> _todos = [];
     private bool _hasTurns;
     private string? _pendingNote;   // compaction summary note, prepended to the first message of the fresh session
-    private const int MaxTranscriptChars = 60_000;
 
     public AgentMode Mode => _mode;
     public string Model { get; private set; } = "?";
@@ -183,7 +182,7 @@ public sealed class SessionHost(
         if (summarizer is null || summaries is null) return "Compaction is not available in this build.";
         if (_session is null || !_hasTurns) return "Nothing to compact yet.";
         var oldSession = _session;
-        var transcript = Runner.GetTranscript(oldSession, MaxTranscriptChars);
+        var transcript = Runner.GetTranscript(oldSession, ModelConversationSummarizer.MaxTranscriptChars);
         if (string.IsNullOrWhiteSpace(transcript))
             return "Cannot read the conversation history, so nothing was compacted; the session is unchanged.";
 
@@ -229,30 +228,44 @@ public sealed class SessionHost(
         switch (outcome)
         {
             case SessionOpened opened:
-                _session = opened.Handle;
-                ResetUsage();
-                journal?.Reset();   // what happened in the restored session is unknown
-                forgetPreviews?.Invoke();
-                _todos = [];
-                _hasTurns = true;
-                _pendingMode = null;
+                Adopt(opened.Handle);
                 return true;
             case SessionNotFound:
                 return false;
             case SessionIncompatible inc:
-                Say($"Session {sessionId} was created with {inc.Stored.Provider}/{inc.Stored.Model} and a different agent configuration; it cannot be resumed with {inc.CurrentProvider}/{inc.CurrentModel}.", theme.Warning);
-                if (await ConfirmAsync("Start a new session instead?", ct).ConfigureAwait(false))
+                Say($"Session {sessionId} was created with {inc.Stored.Provider}/{inc.Stored.Model} and a different agent configuration; it cannot be resumed as it is with {inc.CurrentProvider}/{inc.CurrentModel}.", theme.Warning);
+                if (!await ConfirmAsync("Continue its conversation in a new session? (plan mode, empty todo list; the stored session is not changed)", ct).ConfigureAwait(false)) return false;
+                switch (await Runner.ImportSessionAsync(sessionId, ct).ConfigureAwait(false))
                 {
-                    await StartNewSessionAsync(ct).ConfigureAwait(false);
-                    Say("Started a new session.", theme.Dim);
+                    case SessionOpened imported:
+                        Adopt(imported.Handle);
+                        _mode = AgentMode.Plan;
+                        Say("Continuing in a new session. Tool results in its history describe the files as they were then.", theme.Dim);
+                        return true;
+                    case SessionCorrupt unreadable:
+                        Say($"The conversation cannot be continued ({unreadable.Reason}).", theme.Error);
+                        return false;
+                    default:
+                        return false;
                 }
-                return false;
             case SessionCorrupt corrupt:
                 Say($"Session {sessionId} is unreadable ({corrupt.Reason}).", theme.Error);
                 return false;
             default:
                 return false;
         }
+    }
+
+    private void Adopt(AgentSessionHandle handle)
+    {
+        _session = handle;
+        ResetUsage();
+        journal?.Reset();   // what happened in the restored session is unknown
+        forgetPreviews?.Invoke();
+        _todos = [];
+        _hasTurns = true;
+        _pendingMode = null;
+        _pendingNote = null;   // a compaction summary belongs to the session that was left
     }
 
     // ---- ISessionCatalog ----

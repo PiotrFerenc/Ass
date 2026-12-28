@@ -1,0 +1,20 @@
+{
+  "prompt": "The built-in allow-list of shell commands lets some commands run without asking the user although their arguments are risky. For commands on the built-in list, ask for approval when:\n- the command line uses `$'...'`, `$\"...\"`, a variable or a `#` comment;\n- an argument points outside the workspace: an absolute path, `~`, or a path that goes up with `..` (revision ranges such as `main..HEAD` are fine);\n- a git command gets `--no-index`, `--output`, `--ext-diff` or `-O<file>`;\n- a dotnet command sets a property, a target or a binary log (`-p:`, `/p:`, `-t:`, `-bl:` and their variants), uses `--settings`, or uses a `--logger` other than `console`.\nOrdinary use must stay allowed without a question, for example `git diff HEAD^ -- src/File.cs`, `dotnet build -c Release --no-restore -v:q`, `dotnet test --filter Name~Foo --logger \"console;verbosity=detailed\"` and `ls -l -s -t src`.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet test tests/Ass.Infrastructure.Environment.Tests --nologo --filter \"FullyQualifiedName~CommandPolicy\""
+  ],
+  "source": {
+    "commit": "317be743574921164f29b2babb6ef35159941965",
+    "hiddenFiles": [
+      "tests/Ass.Infrastructure.Environment.Tests/CommandPolicyTests.cs"
+    ]
+  },
+  "maxTurns": 1,
+  "tags": [
+    "history",
+    "large",
+    "feature",
+    "security"
+  ]
+}

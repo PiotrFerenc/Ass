@@ -1,0 +1,21 @@
+{
+  "prompt": "Two problems with loading and saving settings:\n1. One value of the wrong type in appsettings.json (for example `\"MaxOutputTokens\": \"lots\"`) resets every setting to its default. Only the invalid keys may fall back to their defaults; the other values, also those from environment variables, must be kept. Log one message that contains the words `invalid values` and names the invalid keys, but not their values.\n2. Saving a setting while appsettings.json is corrupt throws. It must not throw: leave the file untouched, keep the changed value in memory so that later loads in the same run return it (also for the remembered answer to the git init question), and warn only once, however many saves follow. The existing test that expects the exception describes the old behaviour; adapt it.",
+  "mode": "execute",
+  "successCommands": [
+    "dotnet test tests/Ass.Infrastructure.Persistence.Tests --nologo --filter \"FullyQualifiedName~SettingsTests\""
+  ],
+  "source": {
+    "commit": "c0bb94207ee3a3d4ded1d6a8de4600079c7889f8",
+    "hiddenFiles": [
+      "tests/Ass.Infrastructure.Persistence.Tests/PersistenceTests.cs"
+    ]
+  },
+  "maxTurns": 1,
+  "tags": [
+    "history",
+    "large",
+    "feature",
+    "interrupt"
+  ],
+  "interruptAfterToolCalls": 8
+}

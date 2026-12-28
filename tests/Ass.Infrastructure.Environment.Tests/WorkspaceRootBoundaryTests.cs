@@ -289,9 +289,12 @@ public class ShellRunnerBoundaryTests
         Assert.True(r.Value.OutputTruncated);
         Assert.Equal(0, r.Value.ExitCode);
         Assert.StartsWith("aé", r.Value.Output);
-        Assert.All(r.Value.Output.Skip(1), c => Assert.Equal('é', c));
-        var bytes = System.Text.Encoding.UTF8.GetByteCount(r.Value.Output);
-        Assert.InRange(bytes, 1023, 1024);
+        // The beginning and the end are kept, with a line between them that says how much is missing.
+        var parts = System.Text.RegularExpressions.Regex.Match(r.Value.Output, @"^a(é+)\n\[\.\.\. (\d+) bytes of output omitted \.\.\.\]\n(é+)$");
+        Assert.True(parts.Success);
+        var kept = 1 + 2 * (parts.Groups[1].Length + parts.Groups[3].Length);
+        Assert.InRange(kept, 1021, 1024);
+        Assert.Equal(6001, kept + int.Parse(parts.Groups[2].Value));
 
         var small = await Runner(d).RunAsync(new ShellRequest("printf 'short'", MaxOutputBytes: 10), default);
         Assert.False(small.Value.OutputTruncated);

@@ -165,6 +165,7 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                 case ToolNames.GitCreateBranch:
                     return $"Create branch '{ToolArgs.Str(arguments, "name")}' and switch to it.";
                 case ToolNames.RunShell:
+                case ToolNames.ShellStart:
                     return ToolArgs.Str(arguments, "command");
                 default:
                     return null;

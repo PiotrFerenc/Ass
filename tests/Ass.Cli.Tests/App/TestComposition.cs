@@ -76,6 +76,7 @@ internal sealed class RunnerProxy(IAgentRunner inner) : IAgentRunner
     public Task<AgentSessionHandle> NewSessionAsync(CancellationToken ct) => inner.NewSessionAsync(ct);
     public Task<SessionOpenOutcome> ResumeSessionAsync(string sessionId, CancellationToken ct) =>
         Resume?.Invoke(sessionId) is { } forced ? Task.FromResult(forced) : inner.ResumeSessionAsync(sessionId, ct);
+    public Task<SessionOpenOutcome> ImportSessionAsync(string sessionId, CancellationToken ct) => inner.ImportSessionAsync(sessionId, ct);
     public IAsyncEnumerable<AgentEvent> RunTurnAsync(AgentSessionHandle session, string input, CancellationToken ct)
     {
         Inputs.Add(input);

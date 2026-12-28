@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
 using Ass.Application.Abstractions;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -12,18 +10,15 @@ internal sealed class ShellRunner : IShellRunner
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StreamDrainGrace = TimeSpan.FromSeconds(2);
-    private static readonly string[] SecretSuffixes = ["_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_SECRET_ACCESS_KEY", "_ACCESS_KEY", "_PRIVATE_KEY", "_CONNECTION_STRING"];
-    private const string SetsidPath = "/usr/bin/setsid";
+    /// <summary>Where long outputs are saved: kept out of git like the rest of .ass/state.</summary>
+    internal const string OutputDirectory = ".ass/state/output";
+    internal const int KeepOutputFiles = 20;
 
     private readonly IWorkspaceRoot _root;
 
     public ShellRunner(IWorkspaceRoot root) => _root = root;
 
-    internal static bool IsSecretVariable(string name)
-    {
-        var n = name.ToUpperInvariant();
-        return n.StartsWith("ASS_") || n == "ASS" || SecretSuffixes.Any(n.EndsWith);
-    }
+    internal static bool IsSecretVariable(string name) => ShellProcess.IsSecretVariable(name);
 
     public async Task<Result<ShellResult>> RunAsync(ShellRequest request, CancellationToken ct)
     {
@@ -40,41 +35,9 @@ internal sealed class ShellRunner : IShellRunner
 
         var timeout = request.Timeout is { } t && t > TimeSpan.Zero ? t : DefaultTimeout;
         var cap = Math.Max(1024, request.MaxOutputBytes);
-        var useSetsid = OperatingSystem.IsLinux() && File.Exists(SetsidPath);
-
-        var psi = new ProcessStartInfo
-        {
-            WorkingDirectory = cwd,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        if (OperatingSystem.IsWindows())
-        {
-            psi.FileName = "cmd.exe";
-            psi.ArgumentList.Add("/d"); psi.ArgumentList.Add("/s"); psi.ArgumentList.Add("/c"); psi.ArgumentList.Add(request.Command);
-        }
-        else
-        {
-            var bash = File.Exists("/bin/bash") ? "/bin/bash" : File.Exists("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/sh";
-            if (useSetsid) { psi.FileName = SetsidPath; psi.ArgumentList.Add(bash); }
-            else psi.FileName = bash;
-            psi.ArgumentList.Add("-c"); psi.ArgumentList.Add(request.Command);
-        }
-        psi.Environment.Clear();
-        foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables())
-        {
-            var key = (string)e.Key;
-            if (!IsSecretVariable(key)) psi.Environment[key] = (string?)e.Value;
-        }
-
-        var buffer = new CappedBuffer(cap);
+        using var output = new OutputCapture(cap, request.SaveOutputOver, request.SaveOutputOver is null ? null : CreateOutputFile);
         var sw = Stopwatch.StartNew();
-        using var process = new Process { StartInfo = psi };
+        using var process = new Process { StartInfo = ShellProcess.StartInfo(request.Command, cwd) };
         try { process.Start(); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -82,7 +45,7 @@ internal sealed class ShellRunner : IShellRunner
         }
 
         try { process.StandardInput.Close(); } catch (IOException) { }
-        var pumps = new[] { Pump(process.StandardOutput, buffer), Pump(process.StandardError, buffer) };
+        var pumps = new[] { ShellProcess.PumpAsync(process.StandardOutput, c => output.Append(c.Span)), ShellProcess.PumpAsync(process.StandardError, c => output.Append(c.Span)) };
 
         using var timeoutCts = new CancellationTokenSource(timeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
@@ -95,71 +58,32 @@ internal sealed class ShellRunner : IShellRunner
         }
 
         // Always make sure nothing from the process group survives (also background children of a finished command).
-        KillTree(process, useSetsid);
+        ShellProcess.KillTree(process);
         try { await process.WaitForExitAsync(CancellationToken.None).WaitAsync(StreamDrainGrace); } catch (TimeoutException) { }
         try { await Task.WhenAll(pumps).WaitAsync(StreamDrainGrace); } catch (TimeoutException) { }
 
         if (canceled) throw new OperationCanceledException(ct);
         sw.Stop();
         var exit = process.HasExited ? process.ExitCode : -1;
-        return new ShellResult(timedOut ? -1 : exit, buffer.ToString(), timedOut, buffer.Truncated, sw.Elapsed);
+        output.Dispose();   // the file is complete before anybody reads it
+        return new ShellResult(timedOut ? -1 : exit, output.ToString(), timedOut, output.Truncated, sw.Elapsed)
+        {
+            OutputFile = output.FilePath is { } file ? OutputDirectory + "/" + Path.GetFileName(file) : null,
+        };
     }
 
-    private static async Task Pump(StreamReader reader, CappedBuffer buffer)
+    /// <summary>A new file in <see cref="OutputDirectory"/>, or null when there can be none; the oldest files make room.</summary>
+    private string? CreateOutputFile()
     {
-        var chars = new char[4096];
         try
         {
-            int n;
-            while ((n = await reader.ReadAsync(chars)) > 0) buffer.Append(chars.AsSpan(0, n));
+            var directory = _root.Resolve(OutputDirectory);   // a linked .ass must not lead out of the workspace
+            if (directory.IsFailure) return null;
+            Directory.CreateDirectory(directory.Value);
+            foreach (var old in Directory.GetFiles(directory.Value, "*.log").OrderDescending(StringComparer.Ordinal).Skip(KeepOutputFiles - 1))
+                File.Delete(old);
+            return Path.Combine(directory.Value, $"{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid().ToString("N")[..4]}.log");
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
-    }
-
-    private static void KillTree(Process process, bool processGroup)
-    {
-        if (processGroup)
-        {
-            try { Native.kill(-process.Id, 9); } catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { }
-        }
-        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-    }
-
-    private static class Native
-    {
-        [DllImport("libc", SetLastError = true)]
-        public static extern int kill(int pid, int sig);
-    }
-
-    /// <summary>Thread-safe UTF-8 byte-capped buffer. Keeps the head, drops the rest and records truncation.</summary>
-    private sealed class CappedBuffer(int maxBytes)
-    {
-        private readonly StringBuilder _sb = new();
-        private readonly object _gate = new();
-        private int _bytes;
-        public bool Truncated { get; private set; }
-
-        public void Append(ReadOnlySpan<char> chars)
-        {
-            lock (_gate)
-            {
-                if (Truncated) return;
-                var remaining = maxBytes - _bytes;
-                var size = Encoding.UTF8.GetByteCount(chars);
-                if (size <= remaining) { _sb.Append(chars); _bytes += size; return; }
-                var i = 0;
-                foreach (var rune in chars.EnumerateRunes())
-                {
-                    var rs = rune.Utf8SequenceLength;
-                    if (rs > remaining) break;
-                    remaining -= rs; _bytes += rs; i += rune.Utf16SequenceLength;
-                }
-                _sb.Append(chars[..i]);
-                Truncated = true;
-            }
-        }
-
-        public override string ToString() { lock (_gate) return _sb.ToString(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 }

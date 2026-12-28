@@ -23,6 +23,8 @@ public sealed record EvalOptions
     public string? Retrieval { get; init; }
     /// <summary>Workspace searched with <see cref="Retrieval"/> (default: the current directory).</summary>
     public string? Workspace { get; init; }
+    /// <summary>Check the tasks made from commits without a model: they must fail before the commit and pass after it.</summary>
+    public bool ValidateSources { get; init; }
     public bool List { get; init; }
     public bool Help { get; init; }
 
@@ -57,6 +59,7 @@ public sealed record EvalOptions
                 case "--script": o = o with { Script = Value() }; break;
                 case "--retrieval": o = o with { Retrieval = Value() }; break;
                 case "--workspace": o = o with { Workspace = Value() }; break;
+                case "--validate-sources": o = o with { ValidateSources = true }; break;
                 case "--list": o = o with { List = true }; break;
                 case "-h" or "--help": o = o with { Help = true }; break;
                 default: throw new ArgumentException($"Unknown argument '{args[i]}'.");
@@ -86,6 +89,7 @@ public sealed record EvalOptions
           --script <json>        with --dry-run: what the scripted model answers ({ "default": [steps], "tasks": { "<name>": [steps] } })
           --retrieval <file>     measure how well search_code finds files ("query => file|file" per line); no model, no key
           --workspace <dir>      with --retrieval: the directory searched (default: cwd)
+          --validate-sources     check without a model that tasks made from commits fail before the commit and pass after it
           --list                 list tasks and exit
         Exit code: 0 every run succeeded, 1 at least one run failed, 2 no API key, 64 bad arguments, 66 bad tasks, baseline or script.
         Requires ASS_API_KEY (or OPENAI_API_KEY) for a real run.

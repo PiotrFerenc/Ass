@@ -16,8 +16,22 @@ dotnet run --project src/Ass.Cli -- [path]      # path = solution directory, def
 ```
 
 The assembly/tool name is `ass` and the project is `PackAsTool`-ready (`dotnet pack src/Ass.Cli`), but no package is published.
-The only argument is the optional positional path. There are no options: `-h`/`--help` prints the usage, any other flag or a
-second argument prints the usage and exits with code 64, and a path that is not a directory exits with code 66.
+`-h`/`--help` prints the usage; an unknown option or a second path prints it and exits with code 64, and a path that is not a
+directory exits with code 66.
+
+### Without interaction
+
+`ass [path] -p "<request>"` runs one request and prints the answer to standard output; progress and warnings go to standard error, so
+the output can be piped. `-p -` reads the request from standard input.
+
+| Option | Meaning |
+|---|---|
+| `--mode plan\|execute` | Default `execute`. The agent cannot leave `plan` by itself. |
+| `--approve none\|edits\|all` | What is approved without asking. `none` (default): reading, building, testing and allow-listed shell commands work, everything else is refused. `edits`: also changing, moving and creating files. `all`: also deletions, shell commands, git and packages; use it only in a disposable environment. Denied commands stay denied and checkpoints are made as usual. |
+| `--json` | Prints one JSON object: `success`, `result`, `error`, `notApproved` (tools that were refused), `mode`, `model`, `sessionId`, `toolCalls`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `cost`, `seconds`. |
+
+Exit codes: 0 done, 1 the turn failed, 2 not configured, 3 finished but something was not approved, 130 cancelled with Ctrl+C.
+Project skills you have not trusted yet are not loaded, and `git init` is not offered. The session is saved and can be continued with `/resume`.
 
 ## Configuration
 
@@ -74,7 +88,10 @@ are superseded (a file read of a file that was read again with the same argument
 `run_affected_tests`, `get_diagnostics`, `git_status` or `git_diff` result when the same call was repeated later) or older than the
 last 60 tool results are replaced by a one-line marker, in batches of at least 30 000 characters and never in the two most recent turns.
 Results shorter than 500 characters are left alone. The turn shows `trimmed N old tool result(s) from the history` when it happens.
-`false` keeps every result (use `/compact` instead).
+A single turn can also outgrow the context window. Before every model call the size of the request is therefore estimated (corrected with
+the token counts the endpoint reports); from 80% of `MaxContextWindowTokens` on, the oldest tool results are left out of the request until it
+is down to 50%, the newest ones last. The stored conversation keeps them. The same `trimmed N ...` line is shown.
+`false` switches both off and keeps every result (use `/compact` instead).
 
 Tool groups that cannot work in the workspace are not offered to the model: `knowledge_*` needs
 `KnowledgeBasePath`, `openspec_*` needs the `openspec/` directory. The choice is made
@@ -289,7 +306,7 @@ in front of it.
 | `/clear` | Clears the screen and starts a fresh conversation (pending previews are dropped). |
 | `/todos` | Shows the current plan / todo list. |
 | `/mode [plan\|execute]` | Shows or switches the mode. |
-| `/resume [id]` | Resumes a saved session: picks from a list, or takes an id. |
+| `/resume [id]` | Resumes a saved session: picks from a list, or takes an id. When the model, the tools or the instructions have changed since, it offers to continue the conversation in a new session (plan mode, empty todo list, no standing approvals); the stored session is not changed. |
 | `/model [name]` | Shows or changes the model and saves the choice to `appsettings.json`. After the first turn it asks before starting a new session (the old one stays saved). Refused when the model is pinned by `ASS_Ass__Model`. |
 | `/compact` | Summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes. |
 | `/undo` | Restores the latest checkpoint after a confirmation (see *Security model*). |
@@ -331,7 +348,17 @@ The set of skills directories and the trust decision are fixed when the agent is
 skills directory created later, or a project set you declined, needs a restart. Inside a directory that is loaded, skills are read
 again on every turn and by `/skills`, so a new or edited user skill is available at once; the completion menu shows the list as of
 the last `/skills`, `/skill` or `/<name>`.
-Ctrl+C cancels the running turn; pressing it twice within two seconds exits.
+Ctrl+C cancels the running turn; pressing it twice within two seconds exits. After a cancelled or failed turn the conversation goes on
+where it stopped: finished tool calls keep their results, calls waiting for approval are recorded as not run.
+
+### Shell commands and background processes
+
+Of a long `run_shell` output the agent sees the beginning and the end; the whole output (up to 10 MB) is saved in `.ass/state/output/`
+(git-ignored, the newest 20 files), where the agent can read or search it instead of running the command again.
+
+`run_shell` ends everything it started when the command returns. For a server or a watcher the agent uses `shell_start` (always asks for
+approval, whatever the allow list says), `shell_output` (new output, optionally waiting for a text such as `Now listening`) and
+`shell_stop`. At most 5 run at the same time, and all of them are stopped when Ass exits; after a hard kill of Ass they can survive.
 
 ## Security model
 
@@ -398,7 +425,7 @@ Clean Architecture; dependencies point inwards and every agent tool is a thin ad
 
 Roslyn workspace freshness (AR-3a, AR-3f, AR-3g): one loaded workspace is kept for the whole session; loading starts in the
 background at start-up. At the start of a turn and
-after a tool call that may change files behind Roslyn's back (`run_shell` commands not on a short read-only list, `copy_path`/`move_path`/`delete_path` and their list forms, git branch
+after a tool call that may change files behind Roslyn's back (`run_shell` and `shell_start` commands not on a short read-only list, `copy_path`/`move_path`/`delete_path` and their list forms, git branch
 switches, package and project edits, `dotnet build/test` and the dedicated build/test tools because of their implicit restore)
 it is checked against the disk in the background: changed `.cs` files are re-read in place, new and deleted `.cs` files are
 added to or removed from their project when that project uses the SDK's default globs (files under no loaded project are

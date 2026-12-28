@@ -281,7 +281,7 @@ public sealed class EvalCoreTests
     [Fact]
     public void Shipped_tasks_run_checks_without_rebuilding_after_the_solution_build()
     {
-        foreach (var t in TaskLoader.LoadAll(ShippedTasks()))
+        foreach (var t in TaskLoader.LoadAll(ShippedTasks()).Where(t => t.Source is null))   // tasks from commits have no fixture
         {
             var build = t.SuccessCommands.ToList().FindIndex(c => c.StartsWith("dotnet build Fixture.slnx"));
             var slnx = File.ReadAllText(Path.Combine(t.FixtureDirectory, "Fixture.slnx"));

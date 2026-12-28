@@ -51,8 +51,47 @@ public class ShellRunnerTests
         using var d = new TestDir();
         var r = await Runner(d).RunAsync(new ShellRequest("head -c 500000 /dev/zero | tr '\\0' 'a'", MaxOutputBytes: 2048), default);
         Assert.True(r.Value.OutputTruncated);
-        Assert.Equal(2048, r.Value.Output.Length);
+        Assert.Equal(2048, r.Value.Output.Count(c => c == 'a') - "omitted bytes of output".Count(c => c == 'a'));
+        Assert.Contains($"[... {500000 - 2048} bytes of output omitted ...]", r.Value.Output);
+        Assert.Null(r.Value.OutputFile);
         Assert.Equal(0, r.Value.ExitCode);
+    }
+
+    [Fact]
+    public async Task The_end_of_a_long_output_is_kept_and_all_of_it_is_saved()
+    {
+        if (!Unix) return;
+        using var d = new TestDir();
+        var request = new ShellRequest("echo FIRST; seq 1 20000; echo 'error: LAST' 1>&2; sleep 0.2", MaxOutputBytes: 4096) { SaveOutputOver = 2000 };
+        var r = (await Runner(d).RunAsync(request, default)).Value;
+        Assert.StartsWith("FIRST\n1\n", r.Output);
+        Assert.Contains("error: LAST", r.Output);
+        Assert.StartsWith(ShellRunner.OutputDirectory + "/", r.OutputFile);
+        var saved = File.ReadAllText(d.InRoot(r.OutputFile!)).Split('\n');
+        Assert.Equal("FIRST", saved[0]);
+        Assert.Contains("10000", saved);
+        Assert.Contains("20000", saved);
+        for (var i = 0; i < ShellRunner.KeepOutputFiles + 2; i++) await Runner(d).RunAsync(request with { Command = "seq 1 2000" }, default);
+        Assert.Equal(ShellRunner.KeepOutputFiles, Directory.GetFiles(d.InRoot(ShellRunner.OutputDirectory)).Length);
+        Assert.Null((await Runner(d).RunAsync(request with { Command = "echo short" }, default)).Value.OutputFile);
+    }
+
+    [Theory]
+    [InlineData(1)] [InlineData(7)] [InlineData(1000)]
+    public void Capture_keeps_whole_characters_and_loses_nothing_that_fits(int chunk)
+    {
+        var text = string.Concat(Enumerable.Range(0, 300).Select(i => i % 3 == 0 ? "ż" : i % 3 == 1 ? "a" : "€"));
+        string Run(int cap)
+        {
+            using var c = new OutputCapture(cap);
+            for (var i = 0; i < text.Length; i += chunk) c.Append(text.AsSpan(i, Math.Min(chunk, text.Length - i)));
+            return c.ToString();
+        }
+        Assert.Equal(text, Run(600));
+        var cut = Run(100);
+        Assert.StartsWith(text[..10], cut);
+        Assert.EndsWith(text[^20..], cut);
+        Assert.DoesNotContain('\uFFFD', cut);
     }
 
     [Fact]
@@ -134,7 +173,7 @@ public class ShellRunnerTests
         Assert.Contains("done", r.Value.Output);
     }
 
-    private static async Task<bool> Gone(int pid)
+    internal static async Task<bool> Gone(int pid)
     {
         for (var i = 0; i < 30; i++)
         {

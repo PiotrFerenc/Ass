@@ -45,9 +45,11 @@ internal sealed class AgentRunnerFactory(
             subAgents.Client = client.Value; // sub-agents run on the same model
             subAgents.Tools = selected;      // and choose from the same tool set
         }
-        var bundle = await harness.CreateAsync(client.Value, s, selected, ct).ConfigureAwait(false);
+        // The main conversation only: a sub-agent has its own short one and its own limits.
+        var guard = s.HistoryPruning ? new ContextGuard(client.Value, new ContextGuardOptions(s.MaxContextWindowTokens, s.MaxOutputTokens)) : null;
+        var bundle = await harness.CreateAsync(guard ?? client.Value, s, selected, ct).ConfigureAwait(false);
         var runner = new AgentRunner(bundle.Agent, s.EffectiveProvider, s.Model!, bundle.ConfigHash, store, approvals, hooks, previews, autoResolver: autoResolver, planGuard: planGuard, lessons: lessons,
-            pruning: s.HistoryPruning ? HistoryPruningOptions.Default : HistoryPruningOptions.Disabled, subAgentUsage: subAgents?.Usage, subAgentProgress: subAgents?.Progress);
+            pruning: s.HistoryPruning ? HistoryPruningOptions.Default : HistoryPruningOptions.Disabled, subAgentUsage: subAgents?.Usage, subAgentProgress: subAgents?.Progress, contextGuard: guard);
         return Result<AgentRuntime>.Ok(new AgentRuntime(runner, bundle.SkillsStatus, subAgents?.Usage));
     }
 }

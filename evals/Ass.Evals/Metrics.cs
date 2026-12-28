@@ -44,6 +44,8 @@ public sealed record RunMetrics
     public long OutputTokens { get; init; }
     /// <summary>Part of <see cref="InputTokens"/> the endpoint reported as read from its prompt cache (0 = not cached or not reported).</summary>
     public long CachedInputTokens { get; init; }
+    /// <summary>Old tool results the agent left out to stay inside the context window.</summary>
+    public int TrimmedResults { get; init; }
     public double WallSeconds { get; init; }
     public string? Error { get; init; }
     public IReadOnlyList<CheckResult> Checks { get; init; } = [];
@@ -96,6 +98,7 @@ public sealed class MetricsCollector
     public long InputTokens { get; private set; }
     public long OutputTokens { get; private set; }
     public long CachedInputTokens { get; private set; }
+    public int TrimmedResults { get; private set; }
     public string? Error { get; private set; }
 
     public IReadOnlyDictionary<string, ToolStat> Tools
@@ -168,6 +171,7 @@ public sealed class MetricsCollector
                 break;
             // The model answered, was sent back to verify and answered again: keep the two answers apart.
             case VerificationRequested when _tailText.Length > 0: _turnText.Append('\n'); _tailText.Append('\n'); break;
+            case HistoryPruned p: TrimmedResults += p.Results; break;
             case TurnError err: Error = err.Error.Message; break;
         }
     }

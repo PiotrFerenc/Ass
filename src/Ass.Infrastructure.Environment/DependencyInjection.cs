@@ -17,6 +17,7 @@ public static class EnvironmentInfrastructureExtensions
         services.TryAddSingleton<IWorkspaceFiles, WorkspaceFiles>();
         services.TryAddSingleton<IPathOperations, PathOperationsService>();
         services.TryAddSingleton<IShellRunner, ShellRunner>();
+        services.TryAddSingleton<IBackgroundShell, BackgroundShell>();   // disposed with the container, which stops the processes
         services.TryAddSingleton<IKnowledgeBase>(sp =>
         {
             // Read-only, optional. Settings are loaded once; changing Ass:KnowledgeBasePath needs a restart (like the command policy).

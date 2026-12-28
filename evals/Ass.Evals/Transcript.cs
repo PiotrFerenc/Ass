@@ -57,6 +57,7 @@ public sealed class TranscriptRecorder(Func<string, string>? scrub = null, int m
         switch (e)
         {
             case TextDelta t: _text.Append(t.Text); break;
+            case HistoryPruned p: FlushText(); Line($"- {p.Results} old tool result(s) trimmed ({p.Characters} characters)"); break;
             case ToolCallStarted s:
                 FlushText();
                 Line($"- tool call `{s.ToolName}` {Arguments(s.Arguments)}");

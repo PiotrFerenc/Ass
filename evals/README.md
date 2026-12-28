@@ -15,6 +15,7 @@ dotnet run --project evals/Ass.Evals -- --repeat 3 --parallel 4       # up to 4 
 dotnet run --project evals/Ass.Evals -- --repeat 3 --baseline evals/results/<earlier>.jsonl
 dotnet run --project evals/Ass.Evals -- --dry-run                     # no endpoint, no key: checks the harness and the tasks' plumbing
 dotnet run --project evals/Ass.Evals -- --list
+dotnet run --project evals/Ass.Evals -- --validate-sources            # no model: proves that the tasks made from commits can fail and can pass
 ```
 
 Options: `--tasks a,b`, `--tag`, `--repeat N`, `--parallel N` (default 1), `--with-lessons` (default) / `--without-lessons`, `--model`, `--timeout <min>` (default 15),
@@ -41,6 +42,28 @@ inflates the per-run time: compare times only between runs made with the same `-
 number of user turns: after each turn the commands run, and if they fail the agent gets a follow-up message listing the failing
 commands, until `maxTurns` is used. All commands run even after one fails, so `dotnet run --no-build` is fine for a project that the
 preceding `dotnet build` of the solution covers (a failed build already fails the run). Fixtures use plain console "checks" projects instead of xunit so they build without NuGet access.
+
+### Tasks made from this repository's history
+
+Small fixtures say little about work in a large solution. A task with `source` instead of `fixture/` starts from the parent of a real commit
+of this repository (the whole solution at that time) and is judged by the tests of that commit:
+
+```json
+{ "prompt": "...", "successCommands": ["dotnet test tests/Ass.Cli.Tests --nologo --filter \"FullyQualifiedName~RendererTests\""], "maxTurns": 1,
+  "source": { "commit": "<full commit id>", "hiddenFiles": ["tests/Ass.Cli.Tests/Ui/RendererTests.cs"] } }
+```
+
+- The workspace is `git archive <commit>^`: no history, so the agent cannot look the answer up. Lessons are never copied into it either
+  (they were learned from these commits). It needs a clone with the full history.
+- `hiddenFiles` are written into the workspace only while the success commands run; afterwards the agent's own versions are back.
+- The prompt has to state everything the hidden tests ask for (texts, error codes). Do not use commits whose tests need new internal names.
+- `--validate-sources` checks each such task without a model: the commands must fail on the parent and pass with the commit's `src/`.
+  Run it after adding a task: `dotnet test` with a filter that matches nothing exits with 0, for example.
+
+| Field | Meaning |
+|---|---|
+| `interruptAfterToolCalls` | Cancels the first turn after that many finished tool calls, as Ctrl+C would; the agent then gets `followUpPrompt` (default: "I interrupted you. Check what is already done and finish the original task."). The interrupted turn does not count towards `maxTurns`. |
+| `maxContextWindowTokens` | A smaller context window than configured (at least 20000), so that one turn has to live with a full one. The result column `trimmedResults` in the `.jsonl` says how many old tool results were left out. |
 
 ### Constraints (all optional)
 

@@ -41,6 +41,14 @@ internal sealed class FakeShell : IShellRunner
     { Runs++; Last = r; return Task.FromResult(Result<ShellResult>.Ok(new ShellResult(0, "out", false, false, TimeSpan.Zero))); }
 }
 
+internal sealed class FakeBackgroundShell : IBackgroundShell
+{
+    public Result<BackgroundProcess> Start(string command, string? workingDirectory) => new BackgroundProcess("p1", command, true, null, DateTimeOffset.UnixEpoch);
+    public IReadOnlyList<BackgroundProcess> List() => [];
+    public Task<Result<BackgroundOutput>> ReadAsync(string id, TimeSpan wait, string? until, CancellationToken ct) => Task.FromResult(Result<BackgroundOutput>.Fail("process.not_found", id));
+    public Task<Result<BackgroundOutput>> StopAsync(string id, CancellationToken ct) => ReadAsync(id, default, null, ct);
+}
+
 internal sealed class FakeGit : IGitService
 {
     public Error? Fail { get; set; }

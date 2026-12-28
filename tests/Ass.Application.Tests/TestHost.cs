@@ -33,6 +33,7 @@ internal sealed class TestHost
         s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<ICommandPolicy>(new FakePolicy(decision));
         s.AddSingleton<IShellRunner>(Shell);
+        s.AddSingleton<IBackgroundShell, FakeBackgroundShell>();
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<IOpenSpec>(new NoOpenSpec());
         s.AddSingleton<IRepoMapSource, EmptyRepoMapSource>();

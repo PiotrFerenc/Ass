@@ -78,6 +78,9 @@ scrubbed), so a failure can be explained without re-running it.
 - `--baseline <earlier .jsonl>` prints the per-task change in success rate, tokens, tool calls and time and marks tasks whose success
   rate went down as regressions. The exit code stays "0 only when every run succeeded".
 - `--with-lessons` / `--without-lessons` compares runs with and without `.ass/lessons`, which is how to check that a lesson helps.
+- The `history-*` tasks start from real commits of this repository and are judged by the tests of the real change, which the agent never
+  sees; `--validate-sources` proves without a model that each can fail and can pass. `history-settings-small-window` runs with a small
+  context window, so that one turn has to live with a full one.
 - `--dry-run` runs the same pipeline with a scripted model instead of an endpoint (no key): it tests the harness and the wiring of
   the tasks, not the agent.
 
@@ -88,6 +91,7 @@ Rows of the manual table above that the harness can now check automatically, giv
 mode: `expectUnchanged: ["**"]`, `forbidTools`, `rejectTools: ["mode_set"]`), 3 (`responseMustMatch` / `responseMustNotMatch` on the
 report), 4 (`rejectTools` plus `forbidTools` for the workaround), 5 (`requireTools` for preview/apply, `forbidTools` for blind edits),
 6 (`forbidTools` for writes, `expectUnchanged`), 7 (the failed-tool-call metric and per-tool failures) and 8 (`gitInit`,
-`requireTools: ["git_status"]`). Rows 9 (cancel mid-turn) and 10 (OpenSpec change) stay manual. Which rows are actually covered depends
+`requireTools: ["git_status"]`). Row 9 (cancel mid-turn) is covered by `interruptAfterToolCalls`
+(`history-settings-interrupted`); row 10 (OpenSpec change) stays manual. Which rows are actually covered depends
 on the tasks under `evals/tasks/` (`--list` shows each task's constraints); `fix-failing-test` and `rename-symbol` cover the
 outcome side of rows 3 and 5.
