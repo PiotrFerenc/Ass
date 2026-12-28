@@ -14,3 +14,5 @@ TestResults/
 *.pfx
 # eval results (generated)
 evals/results/
+# Claude Code agent worktrees (copies of the repository)
+.claude/worktrees/
