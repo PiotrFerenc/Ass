@@ -1,4 +1,5 @@
 using Ass.Application.Abstractions;
+using Ass.Application.Common;
 using Ass.Application.Models;
 using Ass.Domain.Common;
 using Mediator;
@@ -9,6 +10,20 @@ internal sealed class ReadFileHandler(IFileSystem fs) : IRequestHandler<ReadFile
 {
     public async ValueTask<Result<FileContent>> Handle(ReadFileQuery r, CancellationToken ct) =>
         await fs.ReadAsync(r.Path, r.OffsetLine, r.MaxLines, ct);
+}
+
+internal sealed class ReadFilesHandler(IFileSystem fs) : IRequestHandler<ReadFilesQuery, Result<IReadOnlyList<Result<FileContent>>>>
+{
+    public async ValueTask<Result<IReadOnlyList<Result<FileContent>>>> Handle(ReadFilesQuery r, CancellationToken ct) =>
+        await Bounded.ComputeAsync(r.Files, Bounded.Files, ReadAsync, ct);
+
+    private async Task<Result<FileContent>> ReadAsync(FileRange? f, CancellationToken ct)
+    {
+        if (f is null) return Result<FileContent>.Fail(Guard.InvalidCode, "The entry is empty.");
+        if (new ReadFileQuery(f.Path, f.OffsetLine, f.MaxLines).Validate() is { } invalid) return Result<FileContent>.Fail(invalid);
+        try { return await fs.ReadAsync(f.Path, f.OffsetLine, f.MaxLines, ct); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Result<FileContent>.Fail("file.read_failed", ex.Message); }
+    }
 }
 
 internal sealed class PreviewWriteFileHandler(IFileSystem fs) : IRequestHandler<PreviewWriteFileQuery, Result<FileDiff>>
@@ -54,8 +69,8 @@ internal sealed class GlobFilesHandler(IFileSystem fs) : IRequestHandler<GlobFil
         await fs.GlobAsync(r.Pattern, ct);
 }
 
-internal sealed class GrepFilesHandler(IFileSystem fs) : IRequestHandler<GrepFilesQuery, Result<IReadOnlyList<GrepMatch>>>
+internal sealed class GrepFilesHandler(IFileSystem fs) : IRequestHandler<GrepFilesQuery, Result<GrepResult>>
 {
-    public async ValueTask<Result<IReadOnlyList<GrepMatch>>> Handle(GrepFilesQuery r, CancellationToken ct) =>
+    public async ValueTask<Result<GrepResult>> Handle(GrepFilesQuery r, CancellationToken ct) =>
         await fs.GrepAsync(r.Options, ct);
 }

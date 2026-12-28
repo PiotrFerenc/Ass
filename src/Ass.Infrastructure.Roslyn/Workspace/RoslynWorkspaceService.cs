@@ -99,6 +99,24 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
         }
     }
 
+    public Task<IWorkspaceLease?> TryAcquireLoadedAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_gate.Wait(0, CancellationToken.None)) { return Task.FromResult<IWorkspaceLease?>(null); } // in use, or loading
+        var leased = false;
+        try
+        {
+            LoadedState? cur;
+            lock (_stateLock) { cur = _disposed ? null : _state; }
+            if (cur is not { Kind: WorkspaceScopeKind.Solution }) { return Task.FromResult<IWorkspaceLease?>(null); }
+            if (Interlocked.Exchange(ref _stale, 0) == 1 && DropIfOutdated(cur, ct)) { return Task.FromResult<IWorkspaceLease?>(null); }
+            lock (_stateLock) { cur.Leases++; }
+            leased = true;
+            return Task.FromResult<IWorkspaceLease?>(new Lease(this, cur));
+        }
+        finally { if (!leased) { _gate.Release(); } }
+    }
+
     public void Prefetch(WorkspaceScope scope)
     {
         lock (_stateLock)
@@ -307,20 +325,7 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
 
         if (cur is not null && check)
         {
-            string? reason;
-            try { reason = Revalidate(cur, ct); }
-            catch
-            {
-                // Cancelled before anything was applied: the state is as it was and still has to be checked.
-                Invalidate();
-                throw;
-            }
-            if (reason is not null)
-            {
-                _log.LogInformation("Workspace reload needed ({Reason})", reason);
-                lock (_stateLock) { Retire(cur); _state = null; }
-                cur = null;
-            }
+            if (DropIfOutdated(cur, ct)) { cur = null; }
         }
 
         if (scope.Kind == WorkspaceScopeKind.Solution)
@@ -340,6 +345,23 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
             return await AddProjectAsync(cur, csproj, ct).ConfigureAwait(false);
         }
         return await LoadProjectsAsync([csproj], null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Checks the state against the disk and gives it up when only a reload can bring it up to date; true when it did.</summary>
+    private bool DropIfOutdated(LoadedState state, CancellationToken ct)
+    {
+        string? reason;
+        try { reason = Revalidate(state, ct); }
+        catch
+        {
+            // Cancelled before anything was applied: the state is as it was and still has to be checked.
+            Invalidate();
+            throw;
+        }
+        if (reason is null) { return false; }
+        _log.LogInformation("Workspace reload needed ({Reason})", reason);
+        lock (_stateLock) { Retire(state); _state = null; }
+        return true;
     }
 
     /// <summary>

@@ -171,6 +171,20 @@ Script lookup per task: the task's entry in `--script`, then `dry-run.json` (an 
   "tasks": { "fix-failing-test": [ { "call": "read_file", "args": { "path": "Lib/Statistics.cs" } }, { "say": "Found it." } ] } }
 ```
 
+## Retrieval
+
+`--retrieval <file>` measures without a model whether `search_code` finds the right file: no key, no cost, a few seconds. The question file has
+one `query => file|file` per line (any of the files counts); `--workspace <dir>` names the solution searched (default: the current directory).
+
+```
+dotnet run --project evals/Ass.Evals -- --retrieval evals/retrieval/ass.txt
+dotnet run --project evals/Ass.Evals -- --retrieval my-questions.txt --workspace ~/src/BigSolution
+```
+
+It prints the rank of the first right file per question for `search_code` and, as a baseline, for a grep for the same words ordered by match
+count. It says how good the tool is, not how many calls the agent needs: that takes a real run with transcripts. `ass.txt` asks about this
+repository; write questions as concepts, without looking at the ranking first.
+
 ## Tests
 
 `tests/Ass.Evals.Tests` covers task loading (every field, load errors), glob matching, workspace comparison, constraint evaluation,

@@ -36,6 +36,7 @@ internal sealed class TestHost
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<IOpenSpec>(new NoOpenSpec());
         s.AddSingleton<IRepoMapSource, EmptyRepoMapSource>();
+        s.AddSingleton<ICodeSearch, RecordingCodeSearch>();
         s.AddSingleton<IGitService>(Git);
         s.AddSingleton<ICheckpointService>(Checkpoints);
         s.AddSingleton<ICodeNavigation>(Nav);

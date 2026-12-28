@@ -209,6 +209,20 @@ endpoint with prompt caching can reuse it. Whether it does depends on the endpoi
 - **EXECUTE** carries out the plan one todo item at a time: smallest change, build and tests after each step, no scope creep. If the code contradicts
   the plan it stops and goes back to plan mode. It ends with an honest report of build and test results. Nothing is blocked beyond the usual approvals.
 
+## Finding code
+
+Several read-only tools locate code; which one fits depends on what is known:
+
+| Known | Tool | Notes |
+|---|---|---|
+| A concept ("where is the discount computed") | `search_code` | Ranked search over declarations (names split into words, signatures, comments, string literals, identifiers in bodies). The best hits come with their source. The index is built on first use by parsing alone, so it does not wait for the solution to load; it lives in memory and only changed files are parsed again. No embeddings: nothing leaves the machine except the results shown to the model. |
+| A symbol name | `find_symbols` | Several names per call, filters by kind and path, optional source. |
+| Exact text, non-C# files | `grep` | Too many matches give totals per project and a sample from all of them instead of the first files alphabetically; `context_lines`, `files_only`. |
+| A symbol, and its users are wanted | `find_references` | Many references are summarised per project; `within` limits them. |
+| Nothing yet, structure is wanted | `repo_map` | In a large solution the projects only; `path` or `focus` shows files and types. |
+
+`read_files` reads up to 20 files or ranges in one call. `evals/retrieval/` measures how well `search_code` finds files, see `evals/README.md`.
+
 ## Sub-agents (`delegate`)
 
 The agent can hand one self-contained task to a sub-agent with the `delegate` tool. The sub-agent is created for that task, works in a fresh conversation
@@ -217,7 +231,7 @@ the expected output; what the sub-agent may do is fixed in code by its profile (
 
 | Profile | For | Limits |
 |---|---|---|
-| `research` (default) | Finding something out across many files. | 60 s, 12 iterations, answer of 1500 characters |
+| `research` (default) | Finding something out across many files. | 120 s, 12 iterations, answer of 1500 characters |
 | `review` | An independent look at changes; also has `get_diagnostics`. | 120 s, 16 iterations, answer of 3000 characters |
 
 - Both profiles are read-only, so they need no approval and work the same in plan and execute mode. A sub-agent has no shell, build or test tools and cannot delegate further.

@@ -19,6 +19,12 @@ public sealed record WorkspaceScope(WorkspaceScopeKind Kind, string? Path = null
 public interface IWorkspaceService
 {
     Task<IWorkspaceLease> AcquireAsync(WorkspaceScope scope, CancellationToken ct);
+    /// <summary>
+    /// A lease on the whole solution when it is loaded and nobody is using it, otherwise null. For work that is only worth doing when it
+    /// is cheap: never starts a load and never waits for one or for another lease. The solution is checked against the disk like in
+    /// <see cref="AcquireAsync"/>; when that says a reload is needed the answer is null too.
+    /// </summary>
+    Task<IWorkspaceLease?> TryAcquireLoadedAsync(CancellationToken ct) => Task.FromResult<IWorkspaceLease?>(null);
     /// <summary>Starts loading in the background (AR-3d). Safe to call repeatedly.</summary>
     void Prefetch(WorkspaceScope scope);
     /// <summary>

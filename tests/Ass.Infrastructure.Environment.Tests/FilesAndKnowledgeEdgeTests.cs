@@ -143,10 +143,10 @@ public class FileSystemEdgeTests
         Assert.Equal("path.outside_root", (await fs.GrepAsync(new GrepOptions("class", "../**/*.cs"), Ct)).Error?.Code);
         Assert.Equal("glob.invalid", (await fs.GrepAsync(new GrepOptions("class", "[z-a].cs"), Ct)).Error?.Code);
         // a blank glob is no filter, and the result cap has a floor of one
-        Assert.Equal(["a.cs"], (await fs.GrepAsync(new GrepOptions("class", " "), Ct)).Value.Select(m => m.Path));
+        Assert.Equal(["a.cs"], (await fs.GrepAsync(new GrepOptions("class", " "), Ct)).Value.Matches.Select(m => m.Path));
         d.Write("b.cs", "class B {}\nclass C {}\n");
-        Assert.Single((await fs.GrepAsync(new GrepOptions("class", null, false, 0), Ct)).Value);
-        Assert.Single((await fs.GrepAsync(new GrepOptions("class", null, false, -5), Ct)).Value);
+        Assert.Single((await fs.GrepAsync(new GrepOptions("class", null, false, 0), Ct)).Value.Matches);
+        Assert.Single((await fs.GrepAsync(new GrepOptions("class", null, false, -5), Ct)).Value.Matches);
     }
 
     [Fact]
@@ -183,7 +183,7 @@ public class FileSystemEdgeTests
         try
         {
             var fs = d.Fs();
-            Assert.Equal(["ok.txt"], (await fs.GrepAsync(new GrepOptions("needle"), Ct)).Value.Select(m => m.Path));
+            Assert.Equal(["ok.txt"], (await fs.GrepAsync(new GrepOptions("needle"), Ct)).Value.Matches.Select(m => m.Path));
             Assert.Equal(["ok.txt", "secret.txt"], (await fs.GlobAsync("*.txt", Ct)).Value.Select(m => m.Path).Order(StringComparer.Ordinal));
         }
         finally

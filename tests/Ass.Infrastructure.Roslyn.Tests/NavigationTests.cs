@@ -72,9 +72,9 @@ public sealed class NavigationTests : IDisposable
     [Fact]
     public async Task FindReferences_AcrossProjects()
     {
-        var r = await _nav.FindReferencesAsync(new SymbolRef(null, null, null, "Lib.Circle"), default);
+        var r = await _nav.FindReferencesAsync(new SymbolRef(null, null, null, "Lib.Circle"), null, default);
         Assert.True(r.IsSuccess, r.Error?.ToString());
-        Assert.Contains(r.Value, x => x.Location.Path == "App/Program.cs" && x.LineText.Contains("new Circle"));
+        Assert.Contains(r.Value.Items, x => x.Location.Path == "App/Program.cs" && x.LineText.Contains("new Circle"));
     }
 
     [Fact]

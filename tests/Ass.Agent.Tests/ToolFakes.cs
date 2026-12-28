@@ -49,8 +49,12 @@ internal sealed class FakeFileSystem(string root) : IFileSystem
     }
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct) =>
         Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Ok([new GlobMatch("a.cs"), new GlobMatch("b.cs")]));
-    public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct) =>
-        Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Ok([new GrepMatch("a.cs", 3, "  hit")]));
+    public GrepOptions? LastGrep { get; private set; }
+    public Task<Result<GrepResult>> GrepAsync(GrepOptions options, CancellationToken ct)
+    {
+        LastGrep = options;
+        return Task.FromResult(Result<GrepResult>.Ok(new GrepResult(options.FilesOnly ? [] : [new GrepMatch("a.cs", 3, "  hit")], [new GrepFile("a.cs", 1, ".")])));
+    }
 }
 
 internal sealed class FakePolicy : ICommandPolicy
@@ -114,12 +118,24 @@ internal sealed class FakeNav : ICodeNavigation
         Task.FromResult(Result<IReadOnlyList<SymbolInfo>>.Ok([
             new SymbolInfo("Foo", "Class", "Ns", "public class Foo", new SourceLocation("Foo.cs", 3, 14, 3, 17)),
             new SymbolInfo("...", "truncated", "", "Output truncated: showing 1 of 5 results. Narrow the query.", null)]));
+    public SymbolSearch? LastSearch { get; private set; }
+    /// <summary>Answer of find_symbols; without one every name matches Foo.</summary>
+    public IReadOnlyList<SymbolMatches>? Matches { get; set; }
+    public Task<Result<IReadOnlyList<SymbolMatches>>> SearchSymbolsAsync(SymbolSearch search, CancellationToken ct)
+    {
+        LastSearch = search;
+        return Task.FromResult(Result<IReadOnlyList<SymbolMatches>>.Ok(Matches ?? search.Names.Select(n => new SymbolMatches(n, 1, 1,
+            [new SymbolHit(new SymbolInfo("Foo", "Class", "Ns", "public class Foo", new SourceLocation("Foo.cs", 3, 14, 3, 17)))], new([new("App.csproj", 1)], []))).ToList()));
+    }
     public Task<Result<SymbolInfo>> GoToDefinitionAsync(SymbolRef symbol, CancellationToken ct) =>
         Task.FromResult(Result<SymbolInfo>.Fail("symbol.not_found", "No symbol"));
-    public Task<Result<IReadOnlyList<ReferenceInfo>>> FindReferencesAsync(SymbolRef symbol, CancellationToken ct) =>
-        Task.FromResult(Result<IReadOnlyList<ReferenceInfo>>.Ok([
-            new ReferenceInfo(new SourceLocation("A.cs", 5, 2, 5, 5), "  new Foo();"),
-            new ReferenceInfo(new SourceLocation("", 0, 0, 0, 0), "Output truncated: showing 1 of 9 results. Narrow the query.")]));
+    public string? LastWithin { get; private set; }
+    public ReferenceList References { get; set; } = new("Ns.Foo", 1, 1, [new ReferenceInfo(new SourceLocation("A.cs", 5, 2, 5, 5), "  new Foo();")], new([new("App.csproj", 1)], []));
+    public Task<Result<ReferenceList>> FindReferencesAsync(SymbolRef symbol, string? within, CancellationToken ct)
+    {
+        LastWithin = within;
+        return Task.FromResult(Result<ReferenceList>.Ok(References));
+    }
     public Task<Result<IReadOnlyList<OutlineNode>>> GetOutlineAsync(string path, CancellationToken ct) =>
         Task.FromResult(Result<IReadOnlyList<OutlineNode>>.Ok([new OutlineNode("Foo", "Class", 3, [new OutlineNode("Bar", "Method", 5, [])])]));
     public Task<Result<IReadOnlyList<SymbolInfo>>> GetTypeHierarchyAsync(SymbolRef type, CancellationToken ct) =>
@@ -179,6 +195,8 @@ internal sealed class ToolHost : IDisposable
     public FakeOpenSpec OpenSpec { get; } = new();
     public FakeLessonStore Lessons { get; } = new();
     public FakeRepoMapSource RepoMapSource { get; } = new();
+    public FakeNav Nav { get; } = new();
+    public FakeCodeSearch CodeSearch { get; } = new();
     public FakeCheckpoints Checkpoints { get; } = new();
     public ServiceProvider Services { get; }
 
@@ -195,8 +213,9 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<ILessonStore>(Lessons);
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
-        s.AddSingleton<ICodeNavigation, FakeNav>();
+        s.AddSingleton<ICodeNavigation>(Nav);
         s.AddSingleton<IRepoMapSource>(RepoMapSource);
+        s.AddSingleton<ICodeSearch>(CodeSearch);
         s.AddSingleton<IDiagnosticsService, FakeDiagnostics>();
         s.AddSingleton<IRefactoringService, FakeRefactoring>();
         s.AddSingleton<ICodeGenerators, FakeCodeGenerators>();

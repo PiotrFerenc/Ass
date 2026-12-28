@@ -80,7 +80,7 @@ public sealed class SymbolAtPositionTests(NavigationSample sample)
         Domain.Common.Error?[] errors =
         [
             (await _nav.GoToDefinitionAsync(reference, default)).Error,
-            (await _nav.FindReferencesAsync(reference, default)).Error,
+            (await _nav.FindReferencesAsync(reference, null, default)).Error,
             (await _nav.GetTypeHierarchyAsync(reference, default)).Error,
             (await _nav.FindImplementationsAsync(reference, default)).Error,
             (await _nav.GetCallHierarchyAsync(reference, 1, true, default)).Error,
@@ -147,28 +147,27 @@ public sealed class NavigationLimitTests(NavigationSample sample)
     [Fact]
     public async Task FindReferences_StopsAtTheLimit_AndSaysSo()
     {
-        var r = await _nav.FindReferencesAsync(NavigationSample.Named("Lib.Bulk.Hit"), default);
+        var r = await _nav.FindReferencesAsync(NavigationSample.Named("Lib.Bulk.Hit"), null, default);
         Assert.True(r.IsSuccess, r.Error?.ToString());
-        Assert.Equal(Mapping.MaxReferences + 1, r.Value.Count);
-        Assert.All(r.Value.Take(Mapping.MaxReferences), x =>
+        Assert.Equal(NavigationSample.BulkMethods, r.Value.Total);
+        Assert.Equal(Mapping.MaxReferences, r.Value.Items.Count);
+        Assert.All(r.Value.Items, x =>
         {
             Assert.Equal("Lib/Bulk.cs", x.Location.Path);
             Assert.Matches(@"^public static int Zq\d{3}\(\) => Hit\(\);$", x.LineText); // the whole line, without its indentation
         });
-        var marker = r.Value[^1];
-        Assert.Equal(new SourceLocation("", 0, 0, 0, 0), marker.Location);
-        Assert.Equal(TruncationMarker.Message(Mapping.MaxReferences, NavigationSample.BulkMethods), marker.LineText);
+        Assert.Equal([new PathCount("Lib/Lib.csproj", NavigationSample.BulkMethods)], r.Value.Where.Projects);
     }
 
     [Fact]
     public async Task FindReferences_PointsAtTheReferenceItself()
     {
-        var r = await _nav.FindReferencesAsync(NavigationSample.Named("Lib.Chain.Level"), default);
+        var r = await _nav.FindReferencesAsync(NavigationSample.Named("Lib.Chain.Level"), null, default);
         Assert.True(r.IsSuccess, r.Error?.ToString());
         var (line, column) = sample.Find("Lib/Calls.cs", "Level + Level");
         Assert.Equal(
             [new SourceLocation("Lib/Calls.cs", line, column, line, column + 5), new SourceLocation("Lib/Calls.cs", line, column + 8, line, column + 13)],
-            r.Value.Select(x => x.Location).OrderBy(l => l.Column));
+            r.Value.Items.Select(x => x.Location).OrderBy(l => l.Column));
     }
 
     [Fact]

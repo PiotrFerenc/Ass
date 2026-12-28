@@ -30,7 +30,7 @@ public sealed record HistoryPruneResult(int Results, int Characters)
 
 /// <summary>
 /// Cheap context relief that is independent of summarising (/compact): every model call re-sends all earlier tool results, and many of
-/// them are dead weight. A result is replaced by a one-line marker when it is SUPERSEDED (a file read of a file that was changed
+/// them are dead weight. A result is replaced by a one-line marker when it is SUPERSEDED (a file read of a file (for read_files: of files that all) that was changed
 /// (edit_file(s), write_file, a *_path(s) tool or an apply_* tool) or read again later; an older result of a state query such as build_project that was repeated later with the same arguments) or OLD
 /// (many tool results ago). Rules that keep this safe:
 /// only the text of a tool result changes, so every call keeps its result (pairs stay intact, nothing is removed or reordered);
@@ -83,7 +83,7 @@ public static class HistoryPruner
         {
             if (r.Call is null) continue;
             foreach (var changed in ChangedPaths(r)) lastChange[changed] = r.Order;
-            if ((r.Call.Name == ToolNames.ReadFile || SnapshotTools.Contains(r.Call.Name)) && r.Content.Exception is null) lastSame[AgentRunner.CallKey(r.Call)] = r.Order;
+            if ((r.Call.Name is ToolNames.ReadFile or ToolNames.ReadFiles || SnapshotTools.Contains(r.Call.Name)) && r.Content.Exception is null) lastSame[AgentRunner.CallKey(r.Call)] = r.Order;
         }
 
         var plan = new List<(ResultRef Result, string Reason)>();
@@ -113,9 +113,12 @@ public static class HistoryPruner
     {
         if (r.Call is { } call)
         {
-            if (call.Name == ToolNames.ReadFile)
+            if (call.Name is ToolNames.ReadFile or ToolNames.ReadFiles)
             {
-                if (Path(call) is { } path && lastChange.TryGetValue(path, out var changedAt) && changedAt > r.Order) return $"'{path}' was changed after this read";
+                // A read_files result goes as a whole, so it stays as long as one of its files is still as it was read.
+                var paths = call.Name == ToolNames.ReadFile ? new[] { Path(call) }.OfType<string>().ToList() : ReadBatch.Paths(call).Select(Normalize).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+                if (paths.Count > 0 && paths.All(p => lastChange.TryGetValue(p, out var changedAt) && changedAt > r.Order))
+                    return paths.Count == 1 ? $"'{paths[0]}' was changed after this read" : $"all {paths.Count} files were changed after this read";
                 if (lastSame.TryGetValue(AgentRunner.CallKey(call), out var again) && again > r.Order) return "the same read was repeated later";
             }
             else if (SnapshotTools.Contains(call.Name) && lastSame.TryGetValue(AgentRunner.CallKey(call), out var newer) && newer > r.Order)

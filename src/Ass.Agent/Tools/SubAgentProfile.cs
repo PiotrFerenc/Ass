@@ -14,14 +14,14 @@ internal sealed record SubAgentProfile(string Name, string Instructions, IReadOn
     // "lessons_search" belongs to the lessons feature and is simply absent when that feature is not registered.
     private static readonly string[] ReadOnly =
     [
-        ToolNames.ReadFile, ToolNames.ListDirectory, ToolNames.Glob, ToolNames.Grep, ToolNames.FindSymbols, ToolNames.GoToDefinition, ToolNames.FindReferences,
+        ToolNames.ReadFile, ToolNames.ReadFiles, ToolNames.SearchCode, ToolNames.RepoMap, ToolNames.ListDirectory, ToolNames.Glob, ToolNames.Grep, ToolNames.FindSymbols, ToolNames.GoToDefinition, ToolNames.FindReferences,
         ToolNames.GetOutline, ToolNames.GetTypeHierarchy, ToolNames.KnowledgeSearch, ToolNames.KnowledgeRead, ToolNames.KnowledgeList,
         "lessons_search", ToolNames.GitStatus, ToolNames.GitDiff,
     ];
 
     /// <summary>Finds something out about the workspace.</summary>
     public static SubAgentProfile Research { get; } = new("research", SystemPromptBuilder.ResearchAgent, Set(ReadOnly),
-        TimeSpan.FromSeconds(60), MaxIterations: 12, MaxOutputTokens: 1500, MaxAnswerChars: 1500, MaxToolResultChars: 6_000);
+        TimeSpan.FromSeconds(120), MaxIterations: 12, MaxOutputTokens: 1500, MaxAnswerChars: 1500, MaxToolResultChars: 6_000);
 
     /// <summary>Looks for defects in changes: needs more of a diff at once, more time, and room for several findings.</summary>
     public static SubAgentProfile Review { get; } = new("review", SystemPromptBuilder.ReviewAgent, Set([..ReadOnly, ToolNames.GetDiagnostics]),

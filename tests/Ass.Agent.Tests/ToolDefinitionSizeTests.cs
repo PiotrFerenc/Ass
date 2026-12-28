@@ -49,17 +49,20 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         // preview_edit_members replaced three member tools: 58 description characters more, 52 parameter description and 209 schema characters fewer.
         // Lists for nuget_add, run_tests, preview_edit_project_files and preview_move_files: 67 description, 54 parameter description and 301 schema characters more.
         // Lists for preview_rename and apply_refactoring: 140 description characters more, 81 parameter description characters fewer.
+        // read_files plus context_lines and files_only for grep: 127 description, 127 parameter description and 564 schema characters more.
+        // find_symbols (kind, path, include_code) and find_references (within) took 505 schema characters, 238 of them parameter descriptions; with repo_map 115 description characters.
+        // search_code added exactly 180 description, 231 parameter description and 532 schema characters.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
-        Assert.True(all.Descriptions <= 13_941, $"descriptions: {all.Descriptions}");
-        Assert.True(all.ParameterDescriptions <= 7_812, $"parameter descriptions: {all.ParameterDescriptions}");
-        Assert.True(all.Schemas <= 24_048, $"schemas: {all.Schemas}");
+        Assert.True(all.Descriptions <= 14_363, $"descriptions: {all.Descriptions}");
+        Assert.True(all.ParameterDescriptions <= 8_408, $"parameter descriptions: {all.ParameterDescriptions}");
+        Assert.True(all.Schemas <= 25_649, $"schemas: {all.Schemas}");
 
         // A workspace without knowledge base and openspec/ gets 6 tools fewer.
         var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false).Select(host.Tools));
         Assert.Equal(all.Count - 6, core.Count);
-        Assert.True(core.Descriptions <= 12_403, $"descriptions: {core.Descriptions}");
-        Assert.True(core.Schemas <= 22_534, $"schemas: {core.Schemas}");
+        Assert.True(core.Descriptions <= 12_825, $"descriptions: {core.Descriptions}");
+        Assert.True(core.Schemas <= 24_135, $"schemas: {core.Schemas}");
     }
 
     [Fact]

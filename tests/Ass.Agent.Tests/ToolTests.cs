@@ -88,16 +88,6 @@ public class ToolAdapterTests
     public async Task Roslyn_truncation_markers_become_plain_sentences()
     {
         using var host = new ToolHost();
-        var sym = await host.Call("find_symbols", ("query", "Foo"));
-        Assert.Contains("Class Foo in Ns at Foo.cs:3:14", sym);
-        Assert.Contains("results truncated", sym);
-        Assert.DoesNotContain("...", sym.Replace("results truncated.", ""));
-
-        var refs = await host.Call("find_references", ("qualified_name", "Ns.Foo"));
-        Assert.Contains("A.cs:5:2", refs);
-        Assert.Contains("results truncated", refs);
-        Assert.DoesNotContain(":0:0", refs);
-
         var diags = await host.Call("get_diagnostics");
         Assert.Contains("Warning CS0168 A.cs:7:9", diags);
         Assert.Contains("results truncated", diags);

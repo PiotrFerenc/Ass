@@ -192,7 +192,7 @@ public class TestingHandlerTests
         public Task<Result<FileDiff>> EditAsync(string p, string o, string n, bool a, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<FileDiff>>> PreviewEditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<FileDiff>>> EditManyAsync(IReadOnlyList<FileEdit> edits, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions o, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GrepResult>> GrepAsync(GrepOptions o, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class Git(params string[] changed) : IGitService
@@ -218,6 +218,7 @@ public class TestingHandlerTests
         s.AddSingleton<IKnowledgeBase>(new NoKnowledgeBase());
         s.AddSingleton<IOpenSpec>(new NoOpenSpec());
         s.AddSingleton<IRepoMapSource, EmptyRepoMapSource>();
+        s.AddSingleton<ICodeSearch, RecordingCodeSearch>();
         s.AddSingleton<ICommandPolicy>(new Policy(decide ?? (_ => CommandDecision.Allow)));
         s.AddSingleton<ISettingsProvider>(new FakeSettings(new AssSettings()));
         s.AddSingleton<IFileSystem>(fs);

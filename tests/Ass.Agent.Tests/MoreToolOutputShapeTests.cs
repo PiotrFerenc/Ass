@@ -203,7 +203,7 @@ public class NavigationAndListOutputTests
     {
         Assert.Equal("Namespace Ns at (no source location)", ToolOutput.Symbol(new SymbolInfo("Ns", "Namespace", "", "", null)));
         Assert.Equal("No implementations or overrides found.", ToolOutput.Implementations([]));
-        Assert.Equal("No references found.", ToolOutput.References([]));
+        Assert.Equal("No references found.", ToolOutput.References(new ReferenceList("Ns.Foo", 0, 0, [], Distribution.Empty), null));
         Assert.Equal("No declarations found.", ToolOutput.Outline([]));
         Assert.Equal("No diagnostics.", ToolOutput.Diagnostics([]));
     }

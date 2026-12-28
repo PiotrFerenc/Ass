@@ -77,13 +77,13 @@ internal static partial class ToolOutput
     /// Numbered lines of a file range. The text is cut on a line boundary to fit <paramref name="max"/> characters and, whenever the
     /// file continues past what is shown, ends with the exact offset to continue from (the hint is never cut off).
     /// </summary>
-    public static string File(FileContent f, int? offsetLine, int max = MaxChars)
+    public static string File(FileContent f, int? offsetLine, int max = MaxChars, Func<FileContent, string>? header = null)
     {
         var start = offsetLine is > 0 ? offsetLine.Value : 1;
         var lines = f.Text.Split('\n');
         if (lines.Length > 0 && lines[^1].Length == 0) lines = lines[..^1];
         var sb = new StringBuilder();
-        sb.Append($"{f.Path} ({f.TotalLines} lines total; line numbers are 1-based and not part of the file)");
+        sb.Append(header?.Invoke(f) ?? $"{f.Path} ({f.TotalLines} lines total; line numbers are 1-based and not part of the file)");
         var budget = max - FileHintReserve;
         var shown = 0;
         var cutLine = false;
@@ -188,11 +188,6 @@ internal static partial class ToolOutput
             ? $"Note: results truncated. {s.Signature}"
             : $"{s.Kind} {s.Name}{(string.IsNullOrEmpty(s.ContainingSymbol) ? "" : " in " + s.ContainingSymbol)} at {Location(s.Location)}"
               + (string.IsNullOrEmpty(s.Signature) ? "" : $"\n    {s.Signature}");
-
-    public static string References(IReadOnlyList<ReferenceInfo> refs) => Lines(refs.Select(r =>
-        string.IsNullOrEmpty(r.Location.Path)
-            ? $"Note: results truncated. {r.LineText}"
-            : $"{Location(r.Location)}: {r.LineText.Trim()}"), "No references found.");
 
     public static string Outline(IReadOnlyList<OutlineNode> nodes)
     {

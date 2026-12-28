@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
@@ -8,7 +7,7 @@ using Ass.Domain.Common;
 
 namespace Ass.Infrastructure.Environment;
 
-internal sealed class FileSystemService : IFileSystem
+internal sealed partial class FileSystemService : IFileSystem
 {
     private const long MaxFileBytes = 10 * 1024 * 1024;
     private const int DefaultMaxLines = 2000;
@@ -17,9 +16,6 @@ internal sealed class FileSystemService : IFileSystem
     private const long MaxCachedDiffChars = 4_000_000;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly UTF8Encoding Utf8Strict = new(false, true);
-
-    /// <summary>Upper bound on files scanned at once by grep. 1 scans sequentially; the results are identical either way.</summary>
-    internal static int GrepParallelism { get; set; } = Math.Min(System.Environment.ProcessorCount, 8);
 
     private readonly WorkspaceRoot _root;
 
@@ -323,7 +319,7 @@ internal sealed class FileSystemService : IFileSystem
         return Result<IReadOnlyList<FileDiff>>.Ok(diffs);
     }
 
-    // ---- glob / grep ---------------------------------------------------------------------
+    // ---- glob ----------------------------------------------------------------------------
 
     private static string NormalizeFileGlob(string pattern)
     {
@@ -360,88 +356,5 @@ internal sealed class FileSystemService : IFileSystem
             }
             return Result<IReadOnlyList<GlobMatch>>.Ok(list);
         }, ct);
-    }
-
-    public Task<Result<IReadOnlyList<GrepMatch>>> GrepAsync(GrepOptions options, CancellationToken ct)
-    {
-        Regex rx;
-        try
-        {
-            rx = new Regex(options.Pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant | (options.IgnoreCase ? RegexOptions.IgnoreCase : 0), TimeSpan.FromSeconds(2));
-        }
-        catch (ArgumentException ex) { return Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Fail("grep.invalid_pattern", ex.Message)); }
-
-        Regex? fileFilter = null;
-        IReadOnlyList<string>? prefix = null;
-        if (!string.IsNullOrWhiteSpace(options.Glob))
-        {
-            if (options.Glob.Contains("..")) return Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Fail("path.outside_root", "Glob must not contain '..'."));
-            try { (fileFilter, prefix) = CompileFileGlob(options.Glob); }
-            catch (ArgumentException ex) { return Task.FromResult(Result<IReadOnlyList<GrepMatch>>.Fail("glob.invalid", ex.Message)); }
-        }
-        var max = Math.Clamp(options.MaxResults, 1, 5000);
-        var parallelism = Math.Max(1, GrepParallelism);
-
-        return Task.Run(() =>
-        {
-            var files = WorkspaceWalker.EnumerateFiles(_root.RootPath, ct, directoryPrefix: prefix, prefixIgnoreCase: GlobIgnoresCase)
-                .Where(rel => fileFilter is null || fileFilter.IsMatch(rel));
-            // Files are scanned concurrently but merged strictly in walk order, so matches, the result cap and the point at which a timeout is
-            // reported are the same as for a sequential scan.
-            var scans = parallelism == 1
-                ? files.Select(rel => ScanFile(rel, rx, max, ct))
-                : files.AsParallel().AsOrdered().WithDegreeOfParallelism(parallelism).WithCancellation(ct).Select(rel => ScanFile(rel, rx, max, ct));
-
-            var results = new List<GrepMatch>();
-            try
-            {
-                foreach (var scan in scans)
-                {
-                    if (scan.Matches is not null)
-                    {
-                        foreach (var m in scan.Matches)
-                        {
-                            results.Add(m);
-                            if (results.Count >= max) return Result<IReadOnlyList<GrepMatch>>.Ok(results);
-                        }
-                    }
-                    if (scan.TimedOut) return Result<IReadOnlyList<GrepMatch>>.Fail("grep.timeout", "Regex evaluation timed out.");
-                }
-            }
-            catch (AggregateException) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
-            return Result<IReadOnlyList<GrepMatch>>.Ok(results);
-        }, ct);
-    }
-
-    /// <summary>Matches of one file in line order (at most <paramref name="max"/>), and whether the regex timed out after them.</summary>
-    private (List<GrepMatch>? Matches, bool TimedOut) ScanFile(string rel, Regex rx, int max, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (!TextFileReader.TryRead(Path.Combine(_root.RootPath, rel), MaxFileBytes, out var chars, out var length)) return (null, false);
-        try
-        {
-            List<GrepMatch>? matches = null;
-            var rest = chars.AsSpan(0, length);
-            var lineNo = 0;
-            while (true)
-            {
-                // Like Split('\n'): text after the last line feed is a line too, even when empty.
-                var nl = rest.IndexOf('\n');
-                var line = (nl < 0 ? rest : rest[..nl]).TrimEnd('\r');
-                lineNo++;
-                bool hit;
-                try { hit = rx.IsMatch(line); }
-                catch (RegexMatchTimeoutException) { return (matches, true); }
-                if (hit)
-                {
-                    (matches ??= []).Add(new GrepMatch(rel, lineNo, line.Length > MaxLineChars ? string.Concat(line[..MaxLineChars], "...") : line.ToString()));
-                    if (matches.Count >= max) break;
-                }
-                if (nl < 0) break;
-                rest = rest[(nl + 1)..];
-            }
-            return (matches, false);
-        }
-        finally { ArrayPool<char>.Shared.Return(chars); }
     }
 }
