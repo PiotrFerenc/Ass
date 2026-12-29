@@ -26,7 +26,7 @@ public class DelegateToolTests
     public void Every_profile_is_read_only_and_cannot_delegate_further()
     {
         using var host = new ToolHost();
-        string[] forbidden = [..ToolNames.AlwaysApproval, ToolNames.RunShell, ToolNames.Delegate, ToolNames.BuildProject, ToolNames.RunTests];
+        string[] forbidden = [..ToolNames.AlwaysApproval, ToolNames.RunShell, ..ToolNames.DelegateAll, ToolNames.BuildProject, ToolNames.RunTests];
         Assert.All(SubAgentProfile.All, p =>
         {
             Assert.Empty(p.AllowedTools.Intersect(forbidden));

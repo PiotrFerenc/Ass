@@ -1,3 +1,4 @@
+using Ass.Application.Common;
 using Ass.Domain.Common;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -177,7 +178,8 @@ public sealed class SubAgentProgress
 }
 
 /// <summary>What the main agent hands over; the sub-agent knows nothing else.</summary>
-internal sealed record SubAgentTask(string Task, string? Context = null, string? Profile = null, string? ExpectedOutput = null)
+internal sealed record SubAgentTask(string Task, string? Context = null, string? Profile = null, string? ExpectedOutput = null,
+    string? Instructions = null, IReadOnlyList<string>? Tools = null, string? Effort = null)
 {
     internal string ToPrompt()
     {
@@ -204,6 +206,9 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
 {
     /// <summary>Delegations per turn: far more than sensible use needs, but a model that delegates in circles is stopped.</summary>
     internal const int MaxRunsPerTurn = 8;
+    /// <summary>Sub-agents of one <see cref="RunManyAsync"/> call that work at the same time: each sends its own model requests, and endpoints limit those.</summary>
+    internal const int MaxParallelRuns = 4;
+    private const int MaxTaskTitleChars = 100;
     internal static readonly TimeSpan DefaultFinalAnswerTimeout = TimeSpan.FromSeconds(20);
 
     internal const string FinalAnswerRequest =
@@ -219,11 +224,35 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
     internal static IReadOnlyList<AITool> SelectTools(IEnumerable<AITool> all, IReadOnlySet<string> allowed) =>
         all.Where(t => t is AIFunction && t is not ApprovalRequiredAIFunction && allowed.Contains(t.Name)).ToList();
 
+    /// <summary>
+    /// Runs independent tasks side by side, at most <see cref="MaxParallelRuns"/> at a time; the answers keep the order of the tasks. A task
+    /// that fails gives its error text in its place, and its time limit starts when it starts, not while it waits. Safe because sub-agents
+    /// only read: the services behind their tools serialise access to what they share. Caller cancellation stops all of them.
+    /// </summary>
+    public async Task<string> RunManyAsync(IReadOnlyList<SubAgentTask> tasks, CancellationToken ct)
+    {
+        if (tasks.Count == 0) return Fail("tasks must not be empty.");
+        if (tasks.Count > MaxRunsPerTurn) return Fail($"{tasks.Count} tasks given; at most {MaxRunsPerTurn} are allowed per turn.");
+        var answers = await Bounded.MapAsync(tasks, MaxParallelRuns, t => RunAsync(t, ct), ct).ConfigureAwait(false);
+        // An error alone must look like one: the runner, the renderer and the evals recognise a failed call by its first characters.
+        var failed = answers.All(a => a.StartsWith(FailPrefix, StringComparison.Ordinal)) ? Fail("no task was completed.") + "\n" : "";
+        return failed + string.Join("\n\n", answers.Select((a, i) => $"=== {i + 1}. {Title(tasks[i].Task)} ===\n{a}"));
+    }
+
+    /// <summary>The start of the task on one line, so that the main agent can match the answer to it.</summary>
+    private static string Title(string task)
+    {
+        var line = task.ReplaceLineEndings(" ").Trim();
+        return line.Length == 0 ? "(no task)" : line.Length <= MaxTaskTitleChars ? line : line[..(MaxTaskTitleChars - 1)] + "…";
+    }
+
     public async Task<string> RunAsync(SubAgentTask task, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(task.Task)) return Fail("task must not be empty.");
-        if (SubAgentProfile.Find(task.Profile) is not { } profile)
-            return Fail($"unknown profile '{task.Profile}'; use one of: {string.Join(", ", SubAgentProfile.All.Select(p => p.Name))}.");
+        var all = host.Tools ?? services.GetServices<AITool>().ToList();
+        var shaped = SubAgentProfile.For(task, SelectTools(all, SubAgentProfile.Permitted).Select(t => t.Name));
+        if (shaped.IsFailure) return ToolOutput.Error(shaped.Error!);
+        var profile = shaped.Value;
         var client = host.Client;
         if (client is null) return Fail("no chat client available.");
         // Stamped once, before the first model call: a call that completes after the turn was closed must not be booked on a later turn.
@@ -232,7 +261,7 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
             return Fail($"the limit of {MaxRunsPerTurn} delegations per turn is reached; continue with your own tools.");
         // The call this run belongs to; read here, because inside the sub-agent the current context is that of its own tool calls.
         var callId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId;
-        var tools = SelectTools(host.Tools ?? services.GetServices<AITool>(), profile.AllowedTools)
+        var tools = SelectTools(all, profile.AllowedTools)
             .Select(t => (AITool)new SubAgentFunction((AIFunction)t, profile.MaxToolResultChars, host.Progress, callId)).ToList();
         var recorder = new RecordingChatClient(client, usage);
         var limit = Timeout ?? profile.Timeout;
@@ -296,7 +325,9 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
         return usage?.TotalTokenCount is > 0 ? $"{text}\n[delegate used {usage.TotalTokenCount} tokens]" : text;
     }
 
-    private static string Fail(string message) => ToolOutput.Error(new Error("delegate.failed", message));
+    private const string FailCode = "delegate.failed";
+    private const string FailPrefix = $"ERROR [{FailCode}]";
+    private static string Fail(string message) => ToolOutput.Error(new Error(FailCode, message));
 
     /// <summary>
     /// Remembers the messages of the latest request: after a timeout they are the findings so far (a consistent prefix of the conversation).

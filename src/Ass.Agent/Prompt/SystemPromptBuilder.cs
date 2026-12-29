@@ -22,6 +22,13 @@ internal static partial class SystemPromptBuilder
     public static string ResearchAgent => Research.Value;
     public static string ReviewAgent => Review.Value;
 
+    private static readonly Lazy<string> Custom = new(() => Load("CustomAgent.md"));
+
+    /// <summary>Instructions of a sub-agent whose role the main agent wrote: the fixed rules come first and hold whatever the role says.</summary>
+    public static string CustomAgent(string role, int maxAnswerChars) => Custom.Value
+        .Replace("{{MAX_ANSWER}}", maxAnswerChars.ToString(System.Globalization.CultureInfo.InvariantCulture))
+        .Replace("{{ROLE}}", role.Trim());   // last: the role is not a template
+
     /// <summary>Instructions of the EXECUTE mode, see <see cref="PlanMode"/>.</summary>
     public static string ExecuteMode => ExecuteModeFor(ToolFeatures.All);
 

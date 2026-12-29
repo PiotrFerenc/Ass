@@ -106,7 +106,7 @@ internal sealed class AgentRunner(
 
     /// <summary>Catalog tools that only read state and need no approval; build/test runs are excluded (an identical failing build IS the loop to stop).</summary>
     private static readonly HashSet<string> ReadOnlyQueryTools = Tools.ToolNames.All
-        .Where(n => !Tools.ToolNames.AlwaysApproval.Contains(n) && n != Tools.ToolNames.RunShell && !VerifyingTools.Contains(n) && n != Tools.ToolNames.Delegate)
+        .Where(n => !Tools.ToolNames.AlwaysApproval.Contains(n) && n != Tools.ToolNames.RunShell && !VerifyingTools.Contains(n) && !Tools.ToolNames.DelegateAll.Contains(n))
         .ToHashSet(StringComparer.Ordinal);
 
     internal static int LoopLimit(string toolName, bool failed) => !failed && ReadOnlyQueryTools.Contains(toolName) ? ReadOnlyLoopThreshold : LoopThreshold;
