@@ -28,6 +28,19 @@ public sealed class ConsoleGate
         return new Releaser(_gate);
     }
 
+    /// <summary>
+    /// Entry for a writer that leaves no trace where others write: it puts the cursor back and only touches rows of its own (the status
+    /// bar). It does not count as a write, so an animated line keeps running and finished tool lines can still be rewound.
+    /// </summary>
+    public IDisposable EnterAside()
+    {
+        _gate.Wait();
+        return new Releaser(_gate);
+    }
+
+    /// <summary>Non-blocking <see cref="EnterAside"/>; null when somebody is writing or a prompt is open.</summary>
+    public IDisposable? TryEnterAside() => _gate.Wait(0) ? new Releaser(_gate) : null;
+
     public async Task<IDisposable> EnterAsync(CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);

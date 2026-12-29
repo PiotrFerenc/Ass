@@ -43,7 +43,8 @@ public interface IEditorLauncher
     Task<bool> OpenAsync(string path, CancellationToken ct);
 }
 
-public sealed class EnvironmentEditorLauncher : IEditorLauncher
+/// <param name="gate">Held while the editor runs, so that the status bar is not drawn into the editor's screen.</param>
+public sealed class EnvironmentEditorLauncher(ConsoleGate? gate = null) : IEditorLauncher
 {
     public async Task<bool> OpenAsync(string path, CancellationToken ct)
     {
@@ -57,6 +58,7 @@ public sealed class EnvironmentEditorLauncher : IEditorLauncher
             var psi = new ProcessStartInfo(parts[0]) { UseShellExecute = false };
             foreach (var a in parts.Skip(1)) psi.ArgumentList.Add(a);
             psi.ArgumentList.Add(path);
+            using var screen = gate is null ? null : await gate.EnterAsync(ct).ConfigureAwait(false);
             using var p = Process.Start(psi);
             if (p is null) return false;
             await p.WaitForExitAsync(ct).ConfigureAwait(false);

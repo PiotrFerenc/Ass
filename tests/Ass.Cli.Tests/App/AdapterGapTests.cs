@@ -221,7 +221,7 @@ public class AdapterGapTests
         var lines = c.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         Assert.Equal(3, lines.Length);   // an approved call gets no line of its own
         Assert.Equal("- recalled 2 lesson(s): Run tests per project; Never edit generated files", lines[0]);
-        Assert.Equal("x run_shell rejected", lines[1]);
+        Assert.Equal("x Shell rejected", lines[1]);
         Assert.Equal("edits not verified: asking the agent to build/test before finishing", lines[2]);
     }
 
@@ -266,13 +266,13 @@ public class AdapterGapTests
         r.Render(new TurnCompleted(false, null, null));
 
         var o = c.Output;
-        var running = o.LastIndexOf(" run_tests(project=A.Tests) ...", StringComparison.Ordinal);
+        var running = o.LastIndexOf(" Test A.Tests ...", StringComparison.Ordinal);
         var text = o.IndexOf("meanwhile", StringComparison.Ordinal);
-        var done = o.IndexOf("v run_tests(project=A.Tests)", StringComparison.Ordinal);
+        var done = o.IndexOf("v Test A.Tests", StringComparison.Ordinal);
         Assert.True(running >= 0, o);
         Assert.True(running < text && text < done, o);
         Assert.EndsWith("\r\u001b[2K", o[..text]);   // the running line is erased, not left behind above the text
-        Assert.DoesNotContain("- run_tests", o);
+        Assert.DoesNotContain("- Test", o);
     }
 
     // ---- journal ----

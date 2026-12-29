@@ -24,6 +24,7 @@ public sealed class SlashServices
     public ISettingsProvider? Settings { get; init; }
     /// <summary>Environment variables (replaced in tests).</summary>
     public Func<string, string?> ReadEnvironment { get; init; } = Environment.GetEnvironmentVariable;
+    public ToolOutputLog? Outputs { get; init; }
 }
 
 public sealed record DiffStatEntry(string Path, int Added, int Removed);
@@ -67,7 +68,7 @@ public static class DiffStat
 internal static class ExtraCommands
 {
     public static IEnumerable<ISlashCommand> All() =>
-        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand()];
+        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand(), new OutputCommand()];
 
     private static string N(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
 

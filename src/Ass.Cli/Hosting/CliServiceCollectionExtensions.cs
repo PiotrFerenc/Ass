@@ -57,6 +57,9 @@ public static class CliServiceCollectionExtensions
             setting: sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult().Theme));
         services.AddSingleton<ConsoleGate>();
         services.AddSingleton(sp => StatusBar.Create(sp.GetRequiredService<IAnsiConsole>(), sp.GetRequiredService<Theme>()));
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<StatusLine>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
+        services.AddSingleton(sp => TerminalNotifier.Create(sp.GetRequiredService<IAnsiConsole>()));
+        services.AddSingleton<ToolOutputLog>();
         services.AddSingleton<IApprovalPresenter, ApprovalPrompt>();
         services.AddSingleton<IApprovalHandler, ApprovalHandlerAdapter>();
         services.AddSingleton<Agent.Skills.ISkillTrustPrompt, SkillTrustPromptAdapter>();
@@ -105,6 +108,7 @@ public static class CliServiceCollectionExtensions
             SharedLessons = sp.GetService<ISharedLessons>(),
             Secrets = sp.GetService<SecretRegistry>(),
             Settings = sp.GetRequiredService<ISettingsProvider>(),
+            Outputs = sp.GetRequiredService<ToolOutputLog>(),
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();

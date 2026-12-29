@@ -201,7 +201,7 @@ public class ExtraCommandTests
         var bar = new StatusBar(o, new Theme(false, true), true, () => 30, () => 100);
         bar.Enable();
         o.GetStringBuilder().Clear();
-        bar.Render("m", AgentMode.Plan, "/w/Shop", "12.4k/3.1k tok · $0.12");
+        bar.Render(new("m", AgentMode.Plan, "/w/Shop", "12.4k/3.1k tok · $0.12"));
         Assert.Contains("12.4k/3.1k tok · $0.12", o.ToString());
         Assert.Contains("Shop", o.ToString());
     }

@@ -1,10 +1,15 @@
 using System.Text;
+using System.Text.Json;
+using Ass.Cli.Ui;
 
 namespace Ass.Cli.Adapters;
 
 internal static class ToolArguments
 {
-    /// <summary>One-line "key=value, ..." summary; long values are shortened (the renderer truncates the total).</summary>
+    /// <summary>
+    /// One-line "key=value, ..." summary; long values are shortened (the renderer truncates the total). Control characters are made
+    /// visible instead of reaching the terminal.
+    /// </summary>
     public static string Summarize(IReadOnlyDictionary<string, object?>? args, int maxValue = 60)
     {
         if (args is null || args.Count == 0) return "";
@@ -12,7 +17,7 @@ internal static class ToolArguments
         foreach (var (k, v) in args)
         {
             if (sb.Length > 0) sb.Append(", ");
-            sb.Append(k).Append('=').Append(Shorten(v?.ToString() ?? "null", maxValue));
+            sb.Append(TerminalText.OneLine(k)).Append('=').Append(Clean(v?.ToString() ?? "null", maxValue));
         }
         return sb.ToString();
     }
@@ -26,6 +31,21 @@ internal static class ToolArguments
         var head = value.Length > 2 * max + 2 ? value[..(2 * max + 2)] : value;
         var text = head.ReplaceLineEndings(" ");
         return text.Length > max ? text[..(max - 1)] + "…" : text;
+    }
+
+    /// <summary><see cref="Shorten"/> without control characters, for the screen.</summary>
+    internal static string Clean(string value, int max) => TerminalText.OneLine(Shorten(value, max));
+
+    /// <summary>The entries of a list argument, however the call was deserialised; empty when there is none.</summary>
+    internal static IReadOnlyList<JsonElement> Items(IReadOnlyDictionary<string, object?>? args, string key)
+    {
+        if (args is null || !args.TryGetValue(key, out var value) || value is null) return [];
+        try
+        {
+            var json = value as JsonElement? ?? JsonSerializer.SerializeToElement(value);
+            return json.ValueKind == JsonValueKind.Array ? json.EnumerateArray().ToList() : [];
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException) { return []; }
     }
 
     public static string? GetString(IReadOnlyDictionary<string, object?>? args, string key)

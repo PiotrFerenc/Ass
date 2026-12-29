@@ -35,6 +35,7 @@ public sealed record AssSettings
     public bool HistoryPruning { get; init; } = true;         // replace superseded/old tool results of earlier turns by one-line markers once the history is large; false keeps every result
     public BannerSetting Banner { get; init; } = BannerSetting.Compact; // start screen: a few lines, the same with the big logo, or nothing
     public ThemeSetting Theme { get; init; } = ThemeSetting.Auto; // written by /theme; the ASS_THEME environment variable wins over it
+    public bool Notifications { get; init; } = true;          // terminal bell (and a desktop notification where the terminal is known to support it) when an approval waits or a long turn ends; interactive terminals only
     public bool OfferGitInit { get; init; } = true;           // computed: false when the current root is in Ass:GitInitDeclinedRoots
     public IReadOnlyList<string> TrustedSkillSets { get; init; } = []; // from appsettings.json (or env) only, never from the project: "<dir>#<hash>"
 

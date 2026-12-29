@@ -69,7 +69,7 @@ public class ChatLoopTests
 
     private sealed record Sut(ChatLoop Loop, TestConsole Console, Session Session, Turns Turns, Reader Reader, SessionUsage Usage, StringWriter Bar);
 
-    private static Sut Make(Reader reader, Turns turns, AssSettings? settings = null, string keys = "", bool statusBar = false, SessionJournal? journal = null)
+    private static Sut Make(Reader reader, Turns turns, AssSettings? settings = null, string keys = "", bool statusBar = false, SessionJournal? journal = null, TerminalNotifier? notifier = null)
     {
         var console = T.Console(interactive: true, width: 200);
         foreach (var k in keys) console.Input.PushCharacter(k);
@@ -78,10 +78,10 @@ public class ChatLoopTests
         var session = new Session();
         var usage = new SessionUsage();
         var barOut = new StringWriter();
-        var bar = statusBar ? new StatusBar(barOut, theme, true, () => 24, () => 80) : null;
+        var bar = statusBar ? new StatusLine(new StatusBar(barOut, theme, true, () => 24, () => 80), session, gate, "/w", usage) : null;
         var events = new AgentEventRenderer(console, theme, gate, session, new WorkspaceInvalidator(new FakeWorkspace()), null, usage, animate: false);
         var loop = new ChatLoop(console, theme, reader, SlashCommandRegistry.CreateDefault(), session, session, session, turns, events,
-            new TurnCancellation(), gate, "/w", bar, usage, new SlashServices { Usage = usage }, new FakeSettings(settings ?? new AssSettings()), journal);
+            new TurnCancellation(), gate, "/w", bar, usage, new SlashServices { Usage = usage }, new FakeSettings(settings ?? new AssSettings()), journal, notifier);
         return new Sut(loop, console, session, turns, reader, usage, barOut);
     }
 
@@ -104,6 +104,35 @@ public class ChatLoopTests
 
         Assert.Equal([AgentMode.Execute, AgentMode.Plan], seen);
         Assert.True(reader.Saved);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Notifications_setting_reaches_the_notifier(bool on)
+    {
+        var notifier = new TerminalNotifier(new StringWriter(), true, _ => null) { Enabled = !on };
+        await Make(new Reader(), new Turns(), new AssSettings { Notifications = on }, notifier: notifier).Loop.RunAsync(default);
+        Assert.Equal(on, notifier.Enabled);
+    }
+
+    [Fact]
+    public async Task Shift_tab_keeps_the_usage_on_the_status_bar()
+    {
+        Sut sut = null!;
+        var painted = "";
+        var reader = new Reader("go", (Action<Reader>)(r =>
+        {
+            var before = sut.Bar.ToString().Length;
+            r.OnToggleMode!();
+            painted = sut.Bar.ToString()[before..];
+        }), null);
+        sut = Make(reader, new Turns((object)new AgentEvent[] { new TurnCompleted(false, 1500, 20) }), statusBar: true);
+
+        await sut.Loop.RunAsync(default);
+
+        Assert.Contains("EXECUTE", painted);
+        Assert.Contains("1.5k/20 tok", painted);
     }
 
     [Fact]
@@ -204,7 +233,7 @@ public class ChatLoopTests
         await sut.Loop.RunAsync(default);
 
         Assert.DoesNotContain("/learn can turn them", sut.Console.Output);
-        Assert.Contains("read_file", sut.Console.Output);   // the turn did run
+        Assert.Contains("Read a failed", sut.Console.Output);   // the turn did run
     }
 
     // ---- context warning / compaction offer ----

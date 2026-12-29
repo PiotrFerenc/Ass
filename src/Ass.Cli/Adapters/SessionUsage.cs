@@ -144,6 +144,19 @@ public sealed class SessionUsage
         }
     }
 
+    /// <summary>
+    /// Share of the context window the last reported model call filled, or null before the first one. The agent reports it once per turn
+    /// (with <c>TurnCompleted</c>), so it does not move while a turn runs.
+    /// </summary>
+    public int? ContextPercent { get { lock (_lock) return _contextWindow <= 0 || _lastIn <= 0 ? null : (int)(_lastIn * 100 / _contextWindow); } }
+
+    /// <summary>True from <see cref="ContextNearPercent"/> points below the threshold at which compaction is offered (or, without the offer, the warning shown).</summary>
+    public bool ContextNearLimit
+    {
+        get { lock (_lock) return _contextWindow > 0 && _lastIn * 100 / _contextWindow >= (_compactionPercent > 0 ? _compactionPercent : ContextWarnPercent) - ContextNearPercent; }
+    }
+
+    private const int ContextNearPercent = 10;
     public const int ContextWarnPercent = 75;
 
     /// <summary>True when automatic compaction is offered (Ass:CompactionThresholdPercent greater than 0).</summary>

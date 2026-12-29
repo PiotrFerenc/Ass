@@ -58,7 +58,18 @@ public class SettingsTests
         Assert.Equal(new AssSettings().MaxOutputTokens, s.MaxOutputTokens);
         Assert.Null(s.ApiKey);
         Assert.True(s.OfferGitInit);
+        Assert.True(s.Notifications);
         Assert.Empty(s.AllowedCommands);
+    }
+
+    [Fact]
+    public async Task Notifications_can_be_turned_off_in_the_file_and_back_on_by_the_environment()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("""{"Ass":{"Notifications":false}}""");
+        Assert.False((await e.Settings().LoadAsync(default)).Notifications);
+        e.Env["ASS_Ass__Notifications"] = "true";
+        Assert.True((await e.Settings().LoadAsync(default)).Notifications);
     }
 
     [Fact]

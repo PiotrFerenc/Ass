@@ -20,11 +20,12 @@ public sealed class ChatLoop(
     TurnCancellation cancellation,
     ConsoleGate gate,
     string workspaceRoot,
-    StatusBar? statusBar = null,
+    StatusLine? statusBar = null,
     SessionUsage? usage = null,
     SlashServices? services = null,
     ISettingsProvider? settings = null,
-    SessionJournal? journal = null)
+    SessionJournal? journal = null,
+    TerminalNotifier? notifier = null)
 {
     private bool _gapWritten;
 
@@ -46,7 +47,7 @@ public sealed class ChatLoop(
     {
         var next = session.Mode == AgentMode.Plan ? AgentMode.Execute : AgentMode.Plan;
         session.SetModeAsync(next, CancellationToken.None).GetAwaiter().GetResult();
-        using (gate.Enter()) statusBar?.Render(session.Model, session.Mode, workspaceRoot);
+        statusBar?.Refresh();
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -59,8 +60,13 @@ public sealed class ChatLoop(
             while (!ct.IsCancellationRequested && !cancellation.ExitToken.IsCancellationRequested)
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellation.ExitToken);
-                if (usage is not null && settings is not null) usage.Configure(await settings.LoadAsync(ct).ConfigureAwait(false));
-                using (gate.Enter()) { WriteRule(); statusBar?.Render(session.Model, session.Mode, workspaceRoot, usage?.FormatCompact()); }
+                if (settings is not null)
+                {
+                    var current = await settings.LoadAsync(ct).ConfigureAwait(false);
+                    usage?.Configure(current);
+                    if (notifier is not null) notifier.Enabled = current.Notifications;
+                }
+                using (gate.Enter()) { WriteRule(); statusBar?.Paint(); }
                 var line = await input.ReadAsync(theme.Prompt, linked.Token).ConfigureAwait(false);
                 if (line is null) break;                       // EOF (Ctrl+D) or exit requested
                 if (string.IsNullOrWhiteSpace(line)) continue;

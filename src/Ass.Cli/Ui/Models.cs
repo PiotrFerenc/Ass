@@ -8,8 +8,11 @@ public sealed record TodoItem(string Text, TodoStatus Status);
 
 public enum ToolCallState { Started, Completed, Failed }
 
-/// <summary>UI-level description of a tool call status change.</summary>
-public sealed record ToolCallStatus(string ToolName, string? ArgumentsSummary, ToolCallState State, TimeSpan? Duration = null, string? Error = null);
+/// <summary>
+/// UI-level description of a tool call status change. A tool the UI knows has a <paramref name="Target"/> and reads "Read src/a.cs";
+/// any other one shows its arguments: "name(key=value)".
+/// </summary>
+public sealed record ToolCallStatus(string ToolName, string? ArgumentsSummary, ToolCallState State, TimeSpan? Duration = null, string? Error = null, string? Target = null);
 
 public enum ApprovalChoice { Accept, Reject, AlwaysAllow }
 
