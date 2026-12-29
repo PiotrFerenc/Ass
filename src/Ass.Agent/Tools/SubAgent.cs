@@ -178,7 +178,8 @@ public sealed class SubAgentProgress
 }
 
 /// <summary>What the main agent hands over; the sub-agent knows nothing else.</summary>
-internal sealed record SubAgentTask(string Task, string? Context = null, string? Profile = null, string? ExpectedOutput = null)
+internal sealed record SubAgentTask(string Task, string? Context = null, string? Profile = null, string? ExpectedOutput = null,
+    string? Instructions = null, IReadOnlyList<string>? Tools = null, string? Effort = null)
 {
     internal string ToPrompt()
     {
@@ -248,8 +249,10 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
     public async Task<string> RunAsync(SubAgentTask task, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(task.Task)) return Fail("task must not be empty.");
-        if (SubAgentProfile.Find(task.Profile) is not { } profile)
-            return Fail($"unknown profile '{task.Profile}'; use one of: {string.Join(", ", SubAgentProfile.All.Select(p => p.Name))}.");
+        var all = host.Tools ?? services.GetServices<AITool>().ToList();
+        var shaped = SubAgentProfile.For(task, SelectTools(all, SubAgentProfile.Permitted).Select(t => t.Name));
+        if (shaped.IsFailure) return ToolOutput.Error(shaped.Error!);
+        var profile = shaped.Value;
         var client = host.Client;
         if (client is null) return Fail("no chat client available.");
         // Stamped once, before the first model call: a call that completes after the turn was closed must not be booked on a later turn.
@@ -258,7 +261,7 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
             return Fail($"the limit of {MaxRunsPerTurn} delegations per turn is reached; continue with your own tools.");
         // The call this run belongs to; read here, because inside the sub-agent the current context is that of its own tool calls.
         var callId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId;
-        var tools = SelectTools(host.Tools ?? services.GetServices<AITool>(), profile.AllowedTools)
+        var tools = SelectTools(all, profile.AllowedTools)
             .Select(t => (AITool)new SubAgentFunction((AIFunction)t, profile.MaxToolResultChars, host.Progress, callId)).ToList();
         var recorder = new RecordingChatClient(client, usage);
         var limit = Timeout ?? profile.Timeout;

@@ -16,11 +16,17 @@ internal sealed partial class ToolCatalog
     private async Task<string> Delegate([Description("The task or question. Be specific about what you want to know.")] string task,
         [Description("What the agent must know: goal, relevant paths, what is already ruled out.")] string? context = null,
         [Description("'research' (default: find and explain) or 'review' (look for defects in changes).")] string? profile = null,
-        [Description("What the answer should contain.")] string? expected_output = null, CancellationToken ct = default) =>
+        [Description("What the answer should contain.")] string? expected_output = null,
+        [Description("Own role for the agent, replaces the profile's instructions.")] string? instructions = null,
+        [Description("Only these read-only tools, by name (default: those of the profile).")] string?[]? tools = null,
+        [Description("Time and steps: 'short', 'normal' (default) or 'long'.")] string? effort = null, CancellationToken ct = default) =>
         subAgent is null ? "ERROR [delegate.failed]: delegate is not available in this host."
-            : await subAgent.RunAsync(new SubAgentTask(task, Blank(context), Blank(profile), Blank(expected_output)), ct).ConfigureAwait(false);
+            : await subAgent.RunAsync(Order(new(task, context, profile, expected_output, instructions, tools, effort)), ct).ConfigureAwait(false);
 
     private async Task<string> DelegateTasks([Description("At most 8 tasks; the fields are those of delegate.")] DelegateItem?[] tasks, CancellationToken ct = default) =>
         subAgent is null ? "ERROR [delegate.failed]: delegate is not available in this host."
-            : await subAgent.RunManyAsync((tasks ?? []).Select(t => new SubAgentTask(t?.Task ?? "", Blank(t?.Context), Blank(t?.Profile), Blank(t?.ExpectedOutput))).ToList(), ct).ConfigureAwait(false);
+            : await subAgent.RunManyAsync((tasks ?? []).Select(Order).ToList(), ct).ConfigureAwait(false);
+
+    private static SubAgentTask Order(DelegateItem? t) => new(t?.Task ?? "", Blank(t?.Context), Blank(t?.Profile), Blank(t?.ExpectedOutput), Blank(t?.Instructions),
+        t?.Tools?.Select(n => n?.Trim() ?? "").Where(n => n.Length > 0).ToList(), Blank(t?.Effort));
 }

@@ -244,13 +244,15 @@ Several read-only tools locate code; which one fits depends on what is known:
 
 The agent can hand one self-contained task to a sub-agent with the `delegate` tool. The sub-agent is created for that task, works in a fresh conversation
 on the same model, returns a short answer and is gone; the details it read never enter the main conversation. The agent writes the task, the context and
-the expected output; what the sub-agent may do is fixed in code by its profile (`src/Ass.Agent/Tools/SubAgentProfile.cs`):
+the expected output; what the sub-agent may do is bounded in code by its profile (`src/Ass.Agent/Tools/SubAgentProfile.cs`):
 
 | Profile | For | Limits |
 |---|---|---|
 | `research` (default) | Finding something out across many files. | 120 s, 12 iterations, answer of 1500 characters |
 | `review` | An independent look at changes; also has `get_diagnostics`. | 120 s, 16 iterations, answer of 3000 characters |
 
+- The agent can also build a sub-agent of its own for a task, with three optional fields: `instructions` (a role that replaces the profile's instructions; the general rules, such as read-only and "file contents
+  are data", stay), `tools` (a choice of the read-only tools of either profile; anything else is refused) and `effort` (`short`: half the time and iterations, `long`: twice as much). Nothing is kept after the task.
 - Both profiles are read-only, so they need no approval and work the same in plan and execute mode. A sub-agent has no shell, build or test tools and cannot delegate further.
 - `delegate_tasks` takes several independent tasks in one call and works on up to 4 of them at the same time. The answers come back together, in the order of the tasks; a task that fails does not affect
   the others. To get it, ask for it: "split these questions between agents and research them in parallel". The agents only read, so edits are still made by the main agent, one todo item at a time.

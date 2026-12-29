@@ -54,17 +54,18 @@ public class ToolDefinitionSizeTests(ITestOutputHelper output)
         // search_code added exactly 180 description, 231 parameter description and 532 schema characters.
         // shell_start, shell_output and shell_stop added exactly 325 description, 156 parameter description and 661 schema characters.
         // delegate_tasks added exactly 140 description, 50 parameter description and 395 schema characters.
+        // instructions, tools and effort for both added exactly 182 parameter description and 643 schema characters.
         using var host = new ToolHost();
         var all = Measure(host.Tools);
         Assert.True(all.Descriptions <= 14_828, $"descriptions: {all.Descriptions}");
-        Assert.True(all.ParameterDescriptions <= 8_614, $"parameter descriptions: {all.ParameterDescriptions}");
-        Assert.True(all.Schemas <= 26_705, $"schemas: {all.Schemas}");
+        Assert.True(all.ParameterDescriptions <= 8_796, $"parameter descriptions: {all.ParameterDescriptions}");
+        Assert.True(all.Schemas <= 27_348, $"schemas: {all.Schemas}");
 
         // A workspace without knowledge base and openspec/ gets 6 tools fewer.
         var core = Measure(new Ass.Agent.Tools.ToolFeatures(false, false).Select(host.Tools));
         Assert.Equal(all.Count - 6, core.Count);
         Assert.True(core.Descriptions <= 13_290, $"descriptions: {core.Descriptions}");
-        Assert.True(core.Schemas <= 25_191, $"schemas: {core.Schemas}");
+        Assert.True(core.Schemas <= 25_834, $"schemas: {core.Schemas}");
     }
 
     [Fact]
