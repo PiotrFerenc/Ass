@@ -33,10 +33,11 @@ public static class CliServiceCollectionExtensions
         // Infrastructure (ports).
         services.AddEnvironmentInfrastructure(o => o.RootPath = paths.WorkspaceRoot);
         var ansi = console ?? AnsiConsole.Console;
+        Theme? theme = null;   // set when the container creates it; the warning below may come earlier
         services.AddPersistenceInfrastructure(o =>
         {
             o.AppSettingsDirectory = paths.ResolvedProgramDirectory;
-            o.WriteWarning = msg => { ansi.Write(new Text(msg, Theme.For(ansi).Warning)); ansi.WriteLine(); };
+            o.WriteWarning = msg => { ansi.Write(new Text(msg, (theme ?? Theme.For(ansi)).Warning)); ansi.WriteLine(); };
         });
         services.AddGitInfrastructure(paths.WorkspaceRoot);
         // Registered before AddRoslynInfrastructure, whose own default options are added with TryAdd and so give way to this one.
@@ -52,7 +53,8 @@ public static class CliServiceCollectionExtensions
 
         // UI / adapters. Registered before AddAgent so these win over its safe defaults (TryAdd).
         services.AddSingleton(ansi);
-        services.AddSingleton(sp => Theme.For(sp.GetRequiredService<IAnsiConsole>()));
+        services.AddSingleton(sp => theme = Theme.For(sp.GetRequiredService<IAnsiConsole>(),
+            setting: sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult().Theme));
         services.AddSingleton<ConsoleGate>();
         services.AddSingleton(sp => StatusBar.Create(sp.GetRequiredService<IAnsiConsole>(), sp.GetRequiredService<Theme>()));
         services.AddSingleton<IApprovalPresenter, ApprovalPrompt>();
@@ -102,6 +104,7 @@ public static class CliServiceCollectionExtensions
             LessonHealth = sp.GetRequiredService<ILessonHealth>(),
             SharedLessons = sp.GetService<ISharedLessons>(),
             Secrets = sp.GetService<SecretRegistry>(),
+            Settings = sp.GetRequiredService<ISettingsProvider>(),
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();

@@ -256,6 +256,8 @@ public sealed class SessionHost(
         }
     }
 
+    public IReadOnlyList<ConversationExchange> RecentExchanges(int count) => _session is null ? [] : Runner.GetRecentExchanges(_session, count);
+
     private void Adopt(AgentSessionHandle handle)
     {
         _session = handle;

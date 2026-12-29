@@ -75,6 +75,9 @@ public sealed partial class StreamingRenderer
     [GeneratedRegex("""^(\d{1,3})([.)]) """, RegexOptions.CultureInvariant)] private static partial Regex NumberedRx();
     [GeneratedRegex("""^\d{1,3}[.)]?$""", RegexOptions.CultureInvariant)] private static partial Regex NumberHoldRx();
     [GeneratedRegex("""^(?:-{3,}|\*{3,}|_{3,})$""", RegexOptions.CultureInvariant)] private static partial Regex HRuleRx();
+    // Inline code: closed by as many backticks as opened it.
+    [GeneratedRegex("""\G(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)""", RegexOptions.CultureInvariant)] private static partial Regex CodeSpanRx();
+    [GeneratedRegex("""(?<!`)(`+)(?!`)(?<code>.*?)(?<!`)\1(?!`)""", RegexOptions.CultureInvariant)] private static partial Regex InlineCodeRx();
     [GeneratedRegex("""^:?-+:?$""", RegexOptions.CultureInvariant)] private static partial Regex TableSepRx();
 
     /// <summary>
@@ -378,58 +381,135 @@ public sealed partial class StreamingRenderer
 
     // ---- tables ----
 
-    private static string[] SplitRow(string raw)
+    /// <summary>Narrowest column that is still worth wrapping text in; when not every column gets this much, the rows are written as lists.</summary>
+    private const int MinColumn = 6;
+
+    private enum Align { Left, Right, Center }
+
+    /// <summary>The cells of a row. A pipe written as \| or inside inline code is text, not a border.</summary>
+    private static List<string> SplitRow(string raw)
     {
         var t = raw.Trim();
-        if (t.StartsWith('|')) t = t[1..];
-        if (t.EndsWith('|')) t = t[..^1];
-        return t.Split('|').Select(c => c.Trim()).ToArray();
+        var cells = new List<string>();
+        var cell = new StringBuilder();
+        for (var i = t.StartsWith('|') ? 1 : 0; i < t.Length;)
+        {
+            if (t[i] == '\\' && i + 1 < t.Length && t[i + 1] == '|') { cell.Append('|'); i += 2; }
+            else if (CodeSpanRx().Match(t, i) is { Success: true } code) { cell.Append(code.Value.Replace("\\|", "|")); i += code.Length; }
+            else if (t[i] == '|') { cells.Add(cell.ToString().Trim()); cell.Clear(); i++; }
+            else cell.Append(t[i++]);
+        }
+        var last = cell.ToString().Trim();
+        if (last.Length > 0 || cells.Count == 0) cells.Add(last);
+        return cells;
     }
 
-    private static string StripInline(string cell) =>
-        InlineLinkRx().Replace(cell.Replace("**", "").Replace("`", ""), m => m.Groups[2].Length > 0 ? $"{m.Groups[1].Value} ({m.Groups[2].Value})" : m.Groups[1].Value);
+    /// <summary>The text of a cell without Markdown marks; inline code is kept exactly as written.</summary>
+    private static string StripInline(string cell)
+    {
+        var sb = new StringBuilder();
+        var pos = 0;
+        foreach (Match code in InlineCodeRx().Matches(cell))
+        {
+            sb.Append(Prose(cell[pos..code.Index])).Append(code.Groups["code"].Value.Trim());
+            pos = code.Index + code.Length;
+        }
+        return Band.ExpandTabs(sb.Append(Prose(cell[pos..])).ToString());
+
+        static string Prose(string text) =>
+            InlineLinkRx().Replace(text.Replace("**", ""), m => m.Groups[2].Length > 0 ? $"{m.Groups[1].Value} ({m.Groups[2].Value})" : m.Groups[1].Value);
+    }
 
     private void FlushTable()
     {
         if (_table.Count == 0) return;
-        var raw = _table.ToList();
+        var rows = _table.Select(SplitRow).ToList();
         _table.Clear();
-        var rows = raw.Select(SplitRow).ToList();
-        var isSep = rows.Select(r => r.Length > 0 && r.All(c => TableSepRx().IsMatch(c))).ToArray();
-        var cols = rows.Max(r => r.Length);
-        var cells = rows.Select(r => Enumerable.Range(0, cols).Select(i => i < r.Length ? StripInline(r[i]) : "").ToArray()).ToList();
-        var widths = new int[cols];
-        for (var r = 0; r < cells.Count; r++)
-            if (!isSep[r]) for (var c = 0; c < cols; c++) widths[c] = Math.Max(widths[c], cells[r][c].Length);
-        for (var c = 0; c < cols; c++) widths[c] = Math.Max(widths[c], 1);
-        var avail = Math.Max(20, _console.Profile.Width - 1);
-        const int sepW = 3;
-        while (widths.Sum() + sepW * (cols - 1) > avail)
-        {
-            var big = Array.IndexOf(widths, widths.Max());
-            if (widths[big] <= 4) break;
-            widths[big]--;
-        }
+        // Below the header a row of single dashes is data ("nothing here"); only a drawn-out one is meant as a line.
+        var isSep = rows.Select((r, i) => r.All(c => TableSepRx().IsMatch(c) && (i <= 1 || c.Length >= 3))).ToArray();
+        var cols = rows.Max(r => r.Count);
+        var cells = rows.Select(r => Enumerable.Range(0, cols).Select(i => i < r.Count ? StripInline(r[i]) : "").ToArray()).ToList();
+        var hasHeader = isSep.Length > 1 && isSep[1] && !isSep[0];
+        var align = new Align[cols];
+        if (Array.IndexOf(isSep, true) is var sep and >= 0)
+            for (var c = 0; c < rows[sep].Count; c++)
+                align[c] = rows[sep][c].EndsWith(':') ? rows[sep][c].StartsWith(':') ? Align.Center : Align.Right : Align.Left;
+
+        var natural = Enumerable.Range(0, cols).Select(c => Math.Max(1, cells.Where((_, r) => !isSep[r]).Select(row => Band.Cells(row[c])).DefaultIfEmpty().Max())).ToArray();
+        var avail = Math.Max(1, _console.Profile.Width - 1);
+        if (FitColumns(natural, avail - 3 * (cols - 1)) is not { } widths) { WriteStacked(cells, isSep, hasHeader, avail); return; }
+
         var vbar = _theme.Unicode ? " │ " : " | ";
         var cross = _theme.Unicode ? "─┼─" : "-+-";
-        var hasHeader = isSep.Length > 1 && isSep[1];
         for (var r = 0; r < cells.Count; r++)
         {
-            if (isSep[r])
-            {
-                _console.Write(new Text(string.Join(cross, widths.Select(w => new string(_theme.Rule[0], w))), _theme.Dim));
-            }
+            var batch = new Batch();
+            if (isSep[r]) batch.Add(string.Join(cross, widths.Select(w => new string(_theme.Rule[0], w))), _theme.Dim);
             else
             {
                 var style = r == 0 && hasHeader ? _theme.Plain.Combine(new Style(decoration: Decoration.Bold)) : _theme.Plain;
-                for (var c = 0; c < cols; c++)
+                var wrapped = cells[r].Select((cell, c) => Band.Wrap(cell, widths[c])).ToArray();
+                var height = wrapped.Max(w => w.Count);
+                for (var line = 0; line < height; line++)
                 {
-                    if (c > 0) _console.Write(new Text(vbar, _theme.Dim));
-                    var cell = cells[r][c].Length > widths[c] ? Truncate(cells[r][c], widths[c]) : cells[r][c];
-                    _console.Write(new Text(c < cols - 1 ? cell.PadRight(widths[c]) : cell, style));
+                    if (line > 0) batch.Add("\n", Style.Plain);
+                    for (var c = 0; c < cols; c++)
+                    {
+                        if (c > 0) batch.Add(vbar, _theme.Dim);
+                        var text = line < wrapped[c].Count ? wrapped[c][line] : "";
+                        var free = Math.Max(0, widths[c] - Band.Cells(text));
+                        var before = align[c] switch { Align.Right => free, Align.Center => free / 2, _ => 0 };
+                        batch.Add(new string(' ', before) + text + (c < cols - 1 ? new string(' ', free - before) : ""), style);
+                    }
                 }
             }
-            _console.WriteLine();
+            batch.NewLine();
+            _console.Write(batch);
+        }
+    }
+
+    /// <summary>
+    /// Column widths that add up to at most <paramref name="room"/> cells: narrow columns keep their natural width, the wide ones share the
+    /// rest evenly. Null when some column would get less than <see cref="MinColumn"/>.
+    /// </summary>
+    private static int[]? FitColumns(int[] natural, int room)
+    {
+        int Total(int cap) => natural.Sum(w => Math.Min(w, cap));
+        if (Total(MinColumn) > room) return null;
+        var cap = MinColumn;
+        while (cap < room && Total(cap + 1) <= room) cap++;
+        var widths = natural.Select(w => Math.Min(w, cap)).ToArray();
+        var left = room - widths.Sum();
+        for (var c = 0; c < widths.Length && left > 0; c++)
+            if (widths[c] < natural[c]) { widths[c]++; left--; }
+        return widths;
+    }
+
+    /// <summary>A table the terminal is too narrow for: each row as a list of "column: value" lines, with a rule between the rows.</summary>
+    private void WriteStacked(List<string[]> cells, bool[] isSep, bool hasHeader, int width)
+    {
+        var header = hasHeader && isSep.Count(s => !s) > 1 ? cells[0] : null;   // a header alone is written like a row
+        var first = true;
+        for (var r = header is null ? 0 : 1; r < cells.Count; r++)
+        {
+            if (isSep[r]) continue;
+            if (!first) { WriteRule(); _console.WriteLine(); }
+            first = false;
+            for (var c = 0; c < cells[r].Length; c++)
+            {
+                var label = header is { } h && h[c].Length > 0 ? h[c] + ": " : "";
+                if (label.Length + cells[r][c].Length == 0) continue;
+                var batch = new Batch();
+                foreach (var row in Band.Wrap(label + cells[r][c], width))
+                {
+                    var bold = label.Length > 0 && row.StartsWith(label, StringComparison.Ordinal) ? label.Length : 0;
+                    batch.Add(row[..bold], _theme.Heading);
+                    batch.Add(row[bold..], _theme.Plain);
+                    batch.Add("\n", Style.Plain);
+                    label = "";
+                }
+                _console.Write(batch);
+            }
         }
     }
 

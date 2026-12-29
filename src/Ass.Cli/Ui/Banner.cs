@@ -1,4 +1,5 @@
 using System.Reflection;
+using Ass.Application.Models;
 using Spectre.Console;
 
 namespace Ass.Cli.Ui;
@@ -14,10 +15,11 @@ public static class Banner
         return (plus >= 0 ? v[..plus] : v).Trim();
     }
 
-    public static void Render(IAnsiConsole console, Theme theme, string model, AgentMode mode, string workspaceRoot)
+    public static void Render(IAnsiConsole console, Theme theme, string model, AgentMode mode, string workspaceRoot, BannerSetting style = BannerSetting.Compact)
     {
+        if (style == BannerSetting.None) return;
         console.WriteLine();
-        RenderLogo(console, theme);
+        if (style == BannerSetting.Full) RenderLogo(console, theme);
         console.Write(new Text("ass", theme.Accent));
         var version = Version();
         if (version.Length > 0) console.Write(new Text($" v{version}", theme.Dim));
@@ -26,7 +28,7 @@ public static class Banner
         console.WriteLine();
         console.Write(new Text(workspaceRoot, theme.Dim));
         console.WriteLine();
-        console.Write(new Text($"/help for commands {theme.Bullet} /mode plan|execute {theme.Bullet} Ctrl+C cancels the turn", theme.Dim));
+        console.Write(new Text($"/help for commands {theme.Bullet} /mode plan|execute or Shift+Tab {theme.Bullet} Ctrl+C cancels the turn", theme.Dim));
         console.WriteLine();
         console.WriteLine();
     }

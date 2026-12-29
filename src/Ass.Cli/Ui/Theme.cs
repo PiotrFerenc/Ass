@@ -1,13 +1,90 @@
+using Ass.Application.Models;
 using Spectre.Console;
 
 namespace Ass.Cli.Ui;
 
-/// <summary>Colour palette. With NO_COLOR or colourless terminals only text decorations are used.</summary>
-public sealed class Theme
+/// <summary>
+/// The look of the user interface: glyphs and the current palette. There is one instance, which every component keeps, so /theme takes effect
+/// everywhere at once. A style is several words long and could be read half-written by the spinner's timer; that is why
+/// the palette is immutable and replaced as a whole. Read the styles when drawing, do not store them.
+/// </summary>
+public sealed class Theme(bool useColor, bool unicode, bool light = false)
 {
-    public bool UseColor { get; }
-    public bool Unicode { get; }
+    private volatile Palette _palette = new(useColor, light);
 
+    public bool UseColor => useColor;
+    public bool Unicode => unicode;
+    public bool Light => _palette.Light;
+
+    public Style Plain => _palette.Plain;
+    public Style Accent => _palette.Accent;
+    public Style Dim => _palette.Dim;
+    public Style Success => _palette.Success;
+    public Style Error => _palette.Error;
+    public Style Warning => _palette.Warning;
+    public Style Added => _palette.Added;
+    public Style Removed => _palette.Removed;
+    public Style Hunk => _palette.Hunk;
+    public Style Heading => _palette.Heading;
+    public Style Keyword => _palette.Keyword;
+    public Style StringLiteral => _palette.StringLiteral;
+    public Style Comment => _palette.Comment;
+    public Style Number => _palette.Number;
+    public Style Code => _palette.Code;
+    public Style AddedLine => _palette.AddedLine;
+    public Style RemovedLine => _palette.RemovedLine;
+    public Style DiffBlock => _palette.DiffBlock;
+    public Style CodeBlock => _palette.CodeBlock;
+    public Style Alert => _palette.Alert;
+
+    public string Bullet => Unicode ? "·" : "-";
+    public string Check => Unicode ? "✓" : "v";
+    public string Cross => Unicode ? "✗" : "x";
+    public string Rule => Unicode ? "─" : "-";
+    public string Prompt => Unicode ? "› " : "> ";
+    public string Ellipsis => Unicode ? "…" : "...";
+
+    public void SwitchTo(bool light) => _palette = new Palette(useColor, light);
+
+    /// <summary>The style on the background of a block; the terminal's default text colour becomes the block's own.</summary>
+    public static Style On(Style style, Style block) =>
+        new(style.Foreground == Color.Default ? block.Foreground : style.Foreground, block.Background, style.Decoration);
+
+    /// <param name="setting">Ass:Theme; the environment variable ASS_THEME wins over it.</param>
+    public static Theme For(IAnsiConsole console, Func<string, string?>? getEnv = null, ThemeSetting setting = ThemeSetting.Auto)
+    {
+        getEnv ??= Environment.GetEnvironmentVariable;
+        var noColorEnv = !string.IsNullOrEmpty(getEnv("NO_COLOR"));
+        var caps = console.Profile.Capabilities;
+        var color = !noColorEnv && caps.ColorSystem != ColorSystem.NoColors;
+        return new Theme(color, caps.Unicode, DetectLight(getEnv, setting));
+    }
+
+    /// <summary>The theme a start would use: ASS_THEME, then the setting, then what is known about the terminal.</summary>
+    internal static bool DetectLight(Func<string, string?> getEnv, ThemeSetting setting = ThemeSetting.Auto) => IsLight(FromEnvironment(getEnv) ?? setting, getEnv);
+
+    /// <summary>ASS_THEME=light|dark|auto; null when it is not set or has another value.</summary>
+    internal static ThemeSetting? FromEnvironment(Func<string, string?> getEnv) => Parse(getEnv("ASS_THEME"));
+
+    /// <summary>Only the names count: Enum.TryParse alone would take numbers too.</summary>
+    internal static ThemeSetting? Parse(string? name) =>
+        Enum.TryParse<ThemeSetting>(name?.Trim(), ignoreCase: true, out var setting) && string.Equals(setting.ToString(), name!.Trim(), StringComparison.OrdinalIgnoreCase) ? setting : null;
+
+    /// <summary>Auto reads COLORFGBG ("fg;bg" or "fg;default;bg"); unknown means dark.</summary>
+    internal static bool IsLight(ThemeSetting setting, Func<string, string?> getEnv)
+    {
+        if (setting == ThemeSetting.Light) return true;
+        if (setting == ThemeSetting.Dark) return false;
+        var fgbg = getEnv("COLORFGBG");
+        if (string.IsNullOrWhiteSpace(fgbg)) return false;
+        var parts = fgbg.Split(';');
+        return int.TryParse(parts[^1], out var bg) && bg is 7 or 15;
+    }
+}
+
+/// <summary>The styles of one variant of the theme. With NO_COLOR or colourless terminals only text decorations are used.</summary>
+internal sealed class Palette
+{
     public Style Plain { get; }
     public Style Accent { get; }
     public Style Dim { get; }
@@ -33,18 +110,9 @@ public sealed class Theme
     public Style Alert { get; }
     public bool Light { get; }
 
-    public string Bullet => Unicode ? "·" : "-";
-    public string Check => Unicode ? "✓" : "v";
-    public string Cross => Unicode ? "✗" : "x";
-    public string Rule => Unicode ? "─" : "-";
-    public string Prompt => Unicode ? "› " : "> ";
-    public string Ellipsis => Unicode ? "…" : "...";
-
-    public Theme(bool useColor, bool unicode, bool light = false)
+    public Palette(bool useColor, bool light)
     {
-        UseColor = useColor;
         Light = light;
-        Unicode = unicode;
         Plain = Style.Plain;
         if (useColor)
         {
@@ -102,30 +170,5 @@ public sealed class Theme
             CodeBlock = Plain;
             Alert = new Style(decoration: Decoration.Invert | Decoration.Bold);
         }
-    }
-
-    /// <summary>The style on the background of a block; the terminal's default text colour becomes the block's own.</summary>
-    public static Style On(Style style, Style block) =>
-        new(style.Foreground == Color.Default ? block.Foreground : style.Foreground, block.Background, style.Decoration);
-
-    public static Theme For(IAnsiConsole console, Func<string, string?>? getEnv = null)
-    {
-        getEnv ??= Environment.GetEnvironmentVariable;
-        var noColorEnv = !string.IsNullOrEmpty(getEnv("NO_COLOR"));
-        var caps = console.Profile.Capabilities;
-        var color = !noColorEnv && caps.ColorSystem != ColorSystem.NoColors;
-        return new Theme(color, caps.Unicode, DetectLight(getEnv));
-    }
-
-    /// <summary>ASS_THEME=light|dark|auto (default auto). Auto reads COLORFGBG ("fg;bg" or "fg;default;bg"); unknown means dark.</summary>
-    internal static bool DetectLight(Func<string, string?> getEnv)
-    {
-        var mode = getEnv("ASS_THEME")?.Trim();
-        if (string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase)) return false;
-        var fgbg = getEnv("COLORFGBG");
-        if (string.IsNullOrWhiteSpace(fgbg)) return false;
-        var parts = fgbg.Split(';');
-        return int.TryParse(parts[^1], out var bg) && bg is 7 or 15;
     }
 }

@@ -1,3 +1,4 @@
+using Ass.Application.Models;
 using Spectre.Console;
 
 namespace Ass.Cli.Ui.Commands;
@@ -24,6 +25,8 @@ public interface ISessionControl
     /// <summary>Summarises the conversation into a fresh session (old one stays saved); returns the message to show, also on failure.</summary>
     Task<string> CompactAsync(CancellationToken ct);
     Task<bool> ResumeAsync(string sessionId, CancellationToken ct);
+    /// <summary>The last requests of the current session with their answers, oldest first.</summary>
+    IReadOnlyList<Agent.Runtime.ConversationExchange> RecentExchanges(int count) => [];
 }
 
 public sealed class SlashContext
@@ -62,11 +65,15 @@ public sealed class SlashContext
     }
 }
 
+/// <summary>Sections of /help, in the order they are shown.</summary>
+public enum CommandGroup { Session, ModelAndMode, Changes, Knowledge, Other }
+
 public interface ISlashCommand
 {
     string Name { get; }
     string Description { get; }
     string Usage => "/" + Name;
+    CommandGroup Group => CommandGroup.Other;
     Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx);
 }
 
@@ -252,7 +259,7 @@ public static class BuiltInCommands
     public static IEnumerable<ISlashCommand> All(SlashCommandRegistry registry) =>
     [
         new HelpCommand(registry), new ExitCommand(), new ClearCommand(), new TodosCommand(), new ModeCommand(),
-        new ResumeCommand(), new ModelCommand(), new CompactCommand(), new UndoCommand(),
+        new ResumeCommand(), new ModelCommand(), new CompactCommand(), new UndoCommand(), new ThemeCommand(),
         .. ExtraCommands.All(),
         .. SkillCommands.All(),
     ];
@@ -263,15 +270,60 @@ public static class BuiltInCommands
         public string Description => "List available commands";
         public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
-            foreach (var c in registry.Commands) ctx.Say($"  {c.Usage,-24} {c.Description}");
-            ctx.Say("  End a line with \\ to continue input on the next line.", ctx.Theme.Dim);
+            foreach (var group in registry.Commands.GroupBy(c => c.Group).OrderBy(g => g.Key))
+                Section(ctx, Title(group.Key), group.Select(c => (c.Usage, c.Description)));
+            Section(ctx, "Keyboard shortcuts", Shortcuts);
             return Task.CompletedTask;
+        }
+
+        private static readonly (string, string)[] Shortcuts =
+        [
+            ("Shift+Tab", "Switch between plan and execute mode"),
+            ("Tab", "Complete the command or skill"),
+            ("@", "Complete a file path"),
+            ("Up / Down", "Go through the history"),
+            ("Ctrl+R", "Search the history"),
+            ("Ctrl+A / Ctrl+E", "Go to the start / end of the line"),
+            ("Ctrl+Left / Ctrl+Right", "Move by word"),
+            ("Ctrl+W / Ctrl+K / Ctrl+U", "Delete the word / to the end / the line"),
+            ("Shift+Enter or trailing \\", "Start a new line"),
+            ("Ctrl+C", "Cancel the turn; twice to exit"),
+            ("Ctrl+D", "Exit"),
+        ];
+
+        private static string Title(CommandGroup group) => group switch
+        {
+            CommandGroup.Session => "Session",
+            CommandGroup.ModelAndMode => "Model and mode",
+            CommandGroup.Changes => "Changes and git",
+            CommandGroup.Knowledge => "Knowledge and skills",
+            _ => "Other",
+        };
+
+        /// <summary>Two columns; an entry too long for the first one gets a line of its own, and descriptions wrap within the second.</summary>
+        private static void Section(SlashContext ctx, string title, IEnumerable<(string Left, string Right)> entries)
+        {
+            const int left = 26;
+            ctx.Say(title, ctx.Theme.Heading);
+            var width = Math.Max(20, ctx.Console.Profile.Width - left - 4);
+            foreach (var (name, text) in entries)
+            {
+                var first = name;
+                if (name.Length > left) { ctx.Say("  " + name); first = ""; }
+                foreach (var row in Band.Wrap(text, width))
+                {
+                    ctx.Say($"  {first.PadRight(left)} {row}");
+                    first = "";
+                }
+            }
+            ctx.Console.WriteLine();
         }
     }
 
     private sealed class ExitCommand : ISlashCommand
     {
         public string Name => "exit";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Exit the application";
         public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx) { ctx.RequestExit(); return Task.CompletedTask; }
     }
@@ -279,6 +331,7 @@ public static class BuiltInCommands
     private sealed class ClearCommand : ISlashCommand
     {
         public string Name => "clear";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Clear the screen and start a fresh conversation context";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
@@ -291,6 +344,7 @@ public static class BuiltInCommands
     private sealed class TodosCommand : ISlashCommand
     {
         public string Name => "todos";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Show the current plan / todo list";
         public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
@@ -302,6 +356,7 @@ public static class BuiltInCommands
     private sealed class ModeCommand : ISlashCommand
     {
         public string Name => "mode";
+        public CommandGroup Group => CommandGroup.ModelAndMode;
         public string Description => "Show or switch mode (plan|execute)";
         public string Usage => "/mode [plan|execute]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
@@ -318,9 +373,20 @@ public static class BuiltInCommands
         }
     }
 
+    internal static string RelativeTime(DateTimeOffset then, DateTimeOffset now) => (now - then) switch
+    {
+        { TotalMinutes: < 1 } => "just now",   // also a clock that was set back
+        { TotalHours: < 1 } d => $"{(int)d.TotalMinutes} min ago",
+        { TotalDays: < 1 } d => $"{(int)d.TotalHours} h ago",
+        { TotalDays: < 2 } => "1 day ago",
+        { TotalDays: < 14 } d => $"{(int)d.TotalDays} days ago",
+        _ => then.LocalDateTime.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+    };
+
     private sealed class ResumeCommand : ISlashCommand
     {
         public string Name => "resume";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Resume a previous session (pick from a list or give an id)";
         public string Usage => "/resume [id]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
@@ -337,22 +403,95 @@ public static class BuiltInCommands
                     foreach (var s in list) ctx.Say($"  {s.Id}  {s.Title}");
                     return;
                 }
+                var now = DateTimeOffset.UtcNow;
+                var room = Math.Max(20, ctx.Console.Profile.Width - 4);   // one row per session: the list marks the selected one in front
                 var picked = await new SelectionPrompt<SessionSummary>()
-                    .Title("Select a session to resume")
+                    .Title("Select a session to resume (Esc cancels)")
                     .PageSize(12)
-                    .UseConverter(s => $"{s.LastUsed.LocalDateTime:yyyy-MM-dd HH:mm}  {s.Title}  ({s.Id})")
+                    .EnableSearch()
+                    .SearchPlaceholderText("(type to search)")
+                    .HighlightStyle(ctx.Theme.Accent)
+                    .UseConverter(s => Band.Fit($"{RelativeTime(s.LastUsed, now),-12}  {SkillCommands.OneLine(s.Title)}", room, ctx.Theme.Ellipsis).EscapeMarkup())
                     .AddChoices(list.OrderByDescending(s => s.LastUsed))
+                    .AddCancelResult(() => null!)
                     .ShowAsync(ctx.Console, ctx.CancellationToken);
+                if (picked is null) { ctx.Say("Cancelled.", ctx.Theme.Dim); return; }
                 id = picked.Id;
             }
             var ok = await ctx.Session.ResumeAsync(id, ctx.CancellationToken);
             ctx.Say(ok ? $"Resumed session {id}." : $"Could not resume session {id}.", ok ? ctx.Theme.Success : ctx.Theme.Error);
+            if (ok) ShowRecent(ctx);
         }
+
+        /// <summary>Where the conversation stopped: the last exchanges, each side cut to a few lines.</summary>
+        private static void ShowRecent(SlashContext ctx)
+        {
+            foreach (var (request, answer) in ctx.Session.RecentExchanges(2))
+            {
+                ctx.Console.WriteLine();
+                ctx.Say(ctx.Theme.Prompt + Shorten(request, 6, 500, ctx.Theme.Ellipsis), ctx.Theme.Dim);
+                if (answer is null) continue;
+                ctx.Console.WriteLine();
+                var renderer = new StreamingRenderer(ctx.Console, ctx.Theme);
+                renderer.Append(Shorten(answer, 24, 2000, ctx.Theme.Ellipsis));
+                renderer.Complete();
+            }
+        }
+
+        private static string Shorten(string text, int maxLines, int maxChars, string ellipsis)
+        {
+            var lines = text.ReplaceLineEndings("\n").Split('\n');
+            var kept = string.Join('\n', lines.Take(maxLines));
+            if (kept.Length > maxChars) kept = kept[..(char.IsHighSurrogate(kept[maxChars - 1]) ? maxChars - 1 : maxChars)];
+            else if (lines.Length <= maxLines) return text;
+            // A cut inside a code block closes it, so that the ellipsis is not part of the code.
+            var fenced = kept.Split('\n').Count(l => l.TrimStart().StartsWith("```", StringComparison.Ordinal)) % 2 == 1;
+            return kept + (fenced ? "\n```\n" : "\n") + ellipsis;
+        }
+    }
+
+    /// <summary>Switches the one shared <see cref="Theme"/>, so every component draws with the new colours from the next line on.</summary>
+    private sealed class ThemeCommand : ISlashCommand
+    {
+        public string Name => "theme";
+        public string Description => "Show or switch the colour theme";
+        public string Usage => "/theme [light|dark|auto]";
+        public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
+        {
+            if (ctx.Services.Settings is not { } settings) { ctx.Say("Settings are not available.", ctx.Theme.Warning); return; }
+            var env = ctx.Services.ReadEnvironment;
+            var pinned = Theme.FromEnvironment(env);
+            if (args.Count == 0)
+            {
+                var saved = (await settings.LoadAsync(ctx.CancellationToken)).Theme;
+                ctx.Say($"Theme: {Current(ctx)} (setting: {Text(saved)}{(pinned is { } p ? $", ASS_THEME: {Text(p)}" : "")})");
+            }
+            else if (Theme.Parse(args[0]) is { } choice)
+            {
+                await settings.SaveSettingAsync("Theme", Text(choice), ctx.CancellationToken);
+                ctx.Theme.SwitchTo(Theme.IsLight(choice, env));
+                ctx.Say($"Theme set to {Text(choice)}{(choice == ThemeSetting.Auto ? $" ({Current(ctx)})" : "")}.", ctx.Theme.Success);
+                if (pinned is { } p && p != choice)
+                    ctx.Say($"The environment variable ASS_THEME={Text(p)} wins over the saved setting: the next start uses it again. Change or unset it.", ctx.Theme.Warning);
+                else if (pinned is null && (await settings.LoadAsync(ctx.CancellationToken)).Theme != choice)
+                    ctx.Say("The saved setting is overridden by the environment variable ASS_Ass__Theme: the next start uses it again. Change or unset it.", ctx.Theme.Warning);
+            }
+            else
+            {
+                ctx.Say($"Unknown theme '{args[0]}'. Use light, dark or auto.", ctx.Theme.Warning);
+                return;
+            }
+            if (!ctx.Theme.UseColor) ctx.Say("Colours are off (NO_COLOR or a terminal without colours), so the themes look the same.", ctx.Theme.Dim);
+        }
+
+        private static string Current(SlashContext ctx) => ctx.Theme.Light ? "light" : "dark";
+        private static string Text(ThemeSetting setting) => setting.ToString().ToLowerInvariant();
     }
 
     private sealed class ModelCommand : ISlashCommand
     {
         public string Name => "model";
+        public CommandGroup Group => CommandGroup.ModelAndMode;
         public string Description => "Show or change the model";
         public string Usage => "/model [name]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
@@ -367,6 +506,7 @@ public static class BuiltInCommands
     private sealed class CompactCommand : ISlashCommand
     {
         public string Name => "compact";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Summarise the conversation and continue in a fresh session";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
@@ -378,6 +518,7 @@ public static class BuiltInCommands
     private sealed class UndoCommand : ISlashCommand
     {
         public string Name => "undo";
+        public CommandGroup Group => CommandGroup.Changes;
         public string Description => "Undo the last change set";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {

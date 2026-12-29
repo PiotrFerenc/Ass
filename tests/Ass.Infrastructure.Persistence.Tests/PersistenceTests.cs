@@ -837,4 +837,33 @@ public class SessionSummaryStoreTests
         await Assert.ThrowsAsync<ArgumentException>(() => s.SaveSummaryAsync("../evil", "x", default));
         Assert.Null(await s.LoadSummaryAsync("../evil", default));
     }
+
+    [Theory]
+    [InlineData(null, "Compact", "Auto")]
+    [InlineData("\"Banner\": \"full\", \"Theme\": \"light\"", "Full", "Light")]
+    [InlineData("\"Banner\": \"NONE\", \"Theme\": \"Dark\"", "None", "Dark")]
+    [InlineData("\"Banner\": \"huge\", \"Theme\": [1]", "Compact", "Auto")]
+    [InlineData("\"Banner\": true, \"Theme\": \"pink\"", "Compact", "Auto")]
+    [InlineData("\"Banner\": null, \"Theme\": \"\"", "Compact", "Auto")]
+    public async Task Banner_and_theme_bind_by_name_and_fall_back_to_their_defaults(string? keys, string banner, string theme)
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\"" + (keys is null ? "" : ", " + keys) + " } }");
+        var s = await e.Settings().LoadAsync(default);
+        Assert.Equal("m", s.Model);
+        Assert.Equal(banner, s.Banner.ToString());
+        Assert.Equal(theme, s.Theme.ToString());
+    }
+
+    [Fact]
+    public async Task Theme_is_saved_beside_the_other_keys()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"theme\": \"dark\" } }");
+        var settings = e.Settings();
+        await settings.SaveSettingAsync("Theme", "light", default);
+        var s = await settings.LoadAsync(default);
+        Assert.Equal(("m", Ass.Application.Models.ThemeSetting.Light), (s.Model, s.Theme));
+        Assert.DoesNotContain("dark", File.ReadAllText(e.ProgramFile));
+    }
 }

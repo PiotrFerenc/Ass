@@ -1,3 +1,4 @@
+using Ass.Application.Models;
 using Ass.Cli.Ui;
 using Spectre.Console;
 
@@ -145,5 +146,40 @@ public class ThemeAndDiffTests
         Style[] inCode = [t.Plain, t.Dim, t.Keyword, t.StringLiteral, t.Comment, t.Number, t.Added, t.Removed, t.Hunk];
         Assert.All(inCode, s => Assert.True(Contrast(Theme.On(s, t.CodeBlock).Foreground, t.CodeBlock.Background) >= 4.5));
         Assert.All(new[] { t.Plain, t.Dim }, s => Assert.True(Contrast(Theme.On(s, t.DiffBlock).Foreground, t.DiffBlock.Background) >= 4.5));
+    }
+
+    [Theory]
+    [InlineData(null, null, ThemeSetting.Light, true)]
+    [InlineData(null, "0;15", ThemeSetting.Dark, false)]
+    [InlineData(null, "0;15", ThemeSetting.Auto, true)]
+    [InlineData("dark", null, ThemeSetting.Light, false)]
+    [InlineData("auto", "0;15", ThemeSetting.Dark, true)]      // the variable wins over the setting, also when it asks for detection
+    [InlineData("1", null, ThemeSetting.Auto, false)]          // not a name
+    [InlineData("pink", null, ThemeSetting.Light, true)]
+    public void Environment_wins_over_the_setting_and_the_setting_over_detection(string? assTheme, string? fgbg, ThemeSetting setting, bool light) =>
+        Assert.Equal(light, Theme.DetectLight(k => k == "ASS_THEME" ? assTheme : k == "COLORFGBG" ? fgbg : null, setting));
+
+    [Fact]
+    public void Switching_changes_every_style_of_the_same_instance()
+    {
+        var theme = new Theme(true, true);
+        var styles = typeof(Theme).GetProperties().Where(p => p.PropertyType == typeof(Style)).ToList();
+        theme.SwitchTo(light: true);
+        var fresh = new Theme(true, true, light: true);
+        Assert.True(theme.Light);
+        Assert.All(styles, p => Assert.Equal(p.GetValue(fresh), p.GetValue(theme)));
+        Assert.NotEqual(new Theme(true, true).Accent, theme.Accent);
+    }
+
+    [Fact]
+    public async Task Styles_read_during_a_switch_are_never_mixed()
+    {
+        var theme = new Theme(true, true);
+        Style[] valid = [new Theme(true, true).Alert, new Theme(true, true, light: true).Alert];
+        using var stop = new CancellationTokenSource();
+        var switching = Task.Run(() => { for (var i = 0; !stop.IsCancellationRequested; i++) theme.SwitchTo(i % 2 == 0); });
+        for (var i = 0; i < 200_000; i++) Assert.True(valid.Contains(theme.Alert));
+        stop.Cancel();
+        await switching;
     }
 }

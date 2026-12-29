@@ -45,6 +45,8 @@ public interface IAgentRunner
     Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct);
     /// <summary>The session's conversation as bounded plain text for summarisation (compaction); null when the history cannot be read.</summary>
     string? GetTranscript(AgentSessionHandle session, int maxChars);
+    /// <summary>The last requests of the user with the agent's answers, oldest first, without tool traffic and injected notes; empty when the history cannot be read.</summary>
+    IReadOnlyList<ConversationExchange> GetRecentExchanges(AgentSessionHandle session, int count);
 }
 
 internal sealed class AgentRunner(
@@ -169,6 +171,9 @@ internal sealed class AgentRunner(
 
     public string? GetTranscript(AgentSessionHandle session, int maxChars) =>
         session.Session.TryGetInMemoryChatHistory(out var messages) && messages is { Count: > 0 } ? TranscriptRenderer.Render(messages, maxChars) : null;
+
+    public IReadOnlyList<ConversationExchange> GetRecentExchanges(AgentSessionHandle session, int count) =>
+        session.Session.TryGetInMemoryChatHistory(out var messages) && messages is { Count: > 0 } ? RecentConversation.Extract(messages, count) : [];
 
     public async Task<bool> SetModeAsync(AgentSessionHandle session, string mode, CancellationToken ct)
     {
@@ -433,14 +438,17 @@ internal sealed class AgentRunner(
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException or ArgumentException) { }
     }
 
+    /// <summary>How every note starts that the application puts before, or sends instead of, the user's own text.</summary>
+    internal const string NotePrefix = "[Note from the application:";
+
     /// <summary>What the user typed: a /mode switch prepends "[Note from the application: ...]\n\n" that is not part of the request.</summary>
     internal static string WithoutNote(string input)
     {
         // A compaction summary note (SessionHost) is followed by a marker line; strip it first, then a /mode switch note.
         var source = input;
-        if (source.StartsWith("[Note from the application:", StringComparison.Ordinal) && source.IndexOf(CompactionNote.End, StringComparison.Ordinal) is var cEnd and >= 0)
+        if (source.StartsWith(NotePrefix, StringComparison.Ordinal) && source.IndexOf(CompactionNote.End, StringComparison.Ordinal) is var cEnd and >= 0)
             source = source[(cEnd + CompactionNote.End.Length)..];
-        return source.StartsWith("[Note from the application:", StringComparison.Ordinal) && source.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
+        return source.StartsWith(NotePrefix, StringComparison.Ordinal) && source.IndexOf("]\n\n", StringComparison.Ordinal) is var end and >= 0
             ? source[(end + 3)..] : source;
     }
 

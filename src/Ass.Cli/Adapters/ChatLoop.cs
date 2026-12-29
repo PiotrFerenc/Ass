@@ -53,7 +53,7 @@ public sealed class ChatLoop(
     {
         input.OnToggleMode = ToggleMode;
         using (gate.Enter()) statusBar?.Enable();
-        using (gate.Enter()) Banner.Render(console, theme, session.Model, session.Mode, workspaceRoot);
+        using (gate.Enter()) Banner.Render(console, theme, session.Model, session.Mode, workspaceRoot, settings is null ? default : (await settings.LoadAsync(CancellationToken.None).ConfigureAwait(false)).Banner);
         try
         {
             while (!ct.IsCancellationRequested && !cancellation.ExitToken.IsCancellationRequested)
