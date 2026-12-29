@@ -389,6 +389,20 @@ public sealed class DryRunEdgeTests
 public sealed class WorkspaceEdgeTests
 {
     [Fact]
+    public async Task A_background_process_that_keeps_the_output_open_does_not_hold_up_the_result()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = HarnessTests.Temp();
+        const string script = "echo before; sleep 20 & exit 3";   // like a build server left behind by dotnet
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var run = ProcessRunner.RunAsync("sh", ["-c", script], dir, TimeSpan.FromSeconds(30));
+        var checks = SuccessChecker.RunAsync([script], dir, TimeSpan.FromSeconds(30));
+        Assert.Equal((3, "before\n"), await run);
+        Assert.Equal(3, (await checks).Single().ExitCode);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(15), $"took {watch.Elapsed}");
+    }
+
+    [Fact]
     public async Task Process_runner_reports_a_program_that_cannot_start_and_passes_arguments_and_environment_without_a_shell()
     {
         var dir = HarnessTests.Temp();

@@ -112,16 +112,49 @@ public static class ProcessRunner
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
-            var stdout = p.StandardOutput.ReadToEndAsync(CancellationToken.None);
-            var stderr = p.StandardError.ReadToEndAsync(CancellationToken.None);
+            var output = new ProcessOutput(p);
             try { await p.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
                 try { p.Kill(entireProcessTree: true); } catch { }
                 return (-1, "timed out");
             }
-            return (p.ExitCode, await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false));
+            return (p.ExitCode, await output.CompleteAsync().ConfigureAwait(false));
         }
+    }
+}
+
+/// <summary>
+/// Reads both output streams of a process while it runs. They close only when every process that inherited them is gone, and a program can
+/// leave one behind (dotnet: MSBuild nodes and the compiler server, which stay for 15 minutes and more), so once the process itself has
+/// ended the rest is waited for only briefly.
+/// </summary>
+internal sealed class ProcessOutput
+{
+    private static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(3);
+    private readonly StringBuilder _stdout = new(), _stderr = new();
+    private readonly Task _reading;
+
+    public ProcessOutput(Process process) =>
+        _reading = Task.WhenAll(ReadAsync(process.StandardOutput, _stdout), ReadAsync(process.StandardError, _stderr));
+
+    /// <summary>Standard output followed by standard error, as far as they have arrived. Call it after the process has ended.</summary>
+    public async Task<string> CompleteAsync()
+    {
+        try { await _reading.WaitAsync(DrainGrace).ConfigureAwait(false); } catch (TimeoutException) { }
+        lock (_stdout) lock (_stderr) return _stdout.ToString() + _stderr;
+    }
+
+    private static async Task ReadAsync(StreamReader reader, StringBuilder text)
+    {
+        var buffer = new char[4096];
+        try
+        {
+            int n;
+            while ((n = await reader.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                lock (text) text.Append(buffer, 0, n);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }   // the process was disposed under a late reader
     }
 }
 
@@ -149,17 +182,18 @@ public static class SuccessChecker
         psi.ArgumentList.Add(command);
         psi.Environment["DOTNET_NOLOGO"] = "1";
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";   // no build nodes left behind for a workspace that is about to be deleted
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("Cannot start shell.");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
-        var drain = Task.WhenAll(p.StandardOutput.ReadToEndAsync(CancellationToken.None), p.StandardError.ReadToEndAsync(CancellationToken.None));
+        var output = new ProcessOutput(p);
         try { await p.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
         catch (OperationCanceledException)
         {
             try { p.Kill(entireProcessTree: true); } catch { }
             return -1;
         }
-        await drain.ConfigureAwait(false);
+        await output.CompleteAsync().ConfigureAwait(false);
         return p.ExitCode;
     }
 }
