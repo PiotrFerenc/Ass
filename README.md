@@ -240,7 +240,7 @@ Several read-only tools locate code; which one fits depends on what is known:
 
 `read_files` reads up to 20 files or ranges in one call. `evals/retrieval/` measures how well `search_code` finds files, see `evals/README.md`.
 
-## Sub-agents (`delegate`)
+## Sub-agents (`delegate`, `delegate_tasks`)
 
 The agent can hand one self-contained task to a sub-agent with the `delegate` tool. The sub-agent is created for that task, works in a fresh conversation
 on the same model, returns a short answer and is gone; the details it read never enter the main conversation. The agent writes the task, the context and
@@ -252,7 +252,9 @@ the expected output; what the sub-agent may do is fixed in code by its profile (
 | `review` | An independent look at changes; also has `get_diagnostics`. | 120 s, 16 iterations, answer of 3000 characters |
 
 - Both profiles are read-only, so they need no approval and work the same in plan and execute mode. A sub-agent has no shell, build or test tools and cannot delegate further.
-- At most 8 delegations per turn. When time or iterations run out, the sub-agent answers from what it has found so far.
+- `delegate_tasks` takes several independent tasks in one call and works on up to 4 of them at the same time. The answers come back together, in the order of the tasks; a task that fails does not affect
+  the others. To get it, ask for it: "split these questions between agents and research them in parallel". The agents only read, so edits are still made by the main agent, one todo item at a time.
+- At most 8 delegated tasks per turn, counting both tools. When time or iterations run out, the sub-agent answers from what it has found so far.
 - The running line shows the current step (`delegate › grep(pattern=…)`). The tokens count towards the session totals, cost and budget; `/usage` also shows them separately.
 
 ## Lessons (teaching the agent)

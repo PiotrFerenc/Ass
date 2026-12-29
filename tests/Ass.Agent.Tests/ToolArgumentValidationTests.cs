@@ -146,6 +146,9 @@ public class ToolArgumentValidationTests
         { "search_code", """{"query":"x","max_results":0}""" },
         { "delegate", """{"task":" "}""" },
         { "delegate", """{"task":"q","profile":"edit"}""" },
+        { "delegate_tasks", """{"tasks":[]}""" },
+        { "delegate_tasks", """{"tasks":[null,{"task":" "},{"task":"q","profile":"edit"}]}""" },
+        { "delegate_tasks", $$"""{"tasks":[{{string.Join(",", Enumerable.Repeat("{\"task\":\"q\"}", 9))}}]}""" },
     };
 
     private static async Task<string> CallJson(ToolHost host, string name, string json)

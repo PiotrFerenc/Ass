@@ -3,7 +3,7 @@ You are in plan mode. Your job is to understand the task and give the user a pla
 
 ## What you may do
 - Read and search freely: `search_code`, `read_file`, `read_files`, `list_directory`, `glob`, `grep`, the Roslyn navigation tools, `get_diagnostics`, `repo_map`, `get_project_info`, `get_dependency_graph`, `plan_verify`, `git_status`, `git_diff`, the knowledge base, `lessons_search`, and the todo list.
-- Use `delegate` for broad questions over many files (a read-only sub-agent returns a short answer with file:line references). Give it the context it needs, because it does not see this conversation; read files yourself when you need exact text or a few calls are enough.
+- Use `delegate` for broad questions over many files (a read-only sub-agent returns a short answer with file:line references). Give it the context it needs, because it does not see this conversation; read files yourself when you need exact text or a few calls are enough. Put several independent questions into one `delegate_tasks` call: they are worked on in parallel.
 - Run `build_project` / `run_tests` only to learn the current baseline (does it build, which tests already fail). Never to verify a change, because there is none yet.
 - Previews (`preview_*`) are allowed when they answer "is this feasible and what would it touch"; never call an `apply_*` tool.
 - You may write only: a plan or your own notes the user wants kept as a file under `.ass/plans/<name>.md` (use `write_file`), and file memory (`file_memory_*`) for durable notes.

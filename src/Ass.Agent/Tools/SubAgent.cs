@@ -1,3 +1,4 @@
+using Ass.Application.Common;
 using Ass.Domain.Common;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -204,6 +205,9 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
 {
     /// <summary>Delegations per turn: far more than sensible use needs, but a model that delegates in circles is stopped.</summary>
     internal const int MaxRunsPerTurn = 8;
+    /// <summary>Sub-agents of one <see cref="RunManyAsync"/> call that work at the same time: each sends its own model requests, and endpoints limit those.</summary>
+    internal const int MaxParallelRuns = 4;
+    private const int MaxTaskTitleChars = 100;
     internal static readonly TimeSpan DefaultFinalAnswerTimeout = TimeSpan.FromSeconds(20);
 
     internal const string FinalAnswerRequest =
@@ -218,6 +222,28 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
     /// <summary>Structural filter: allow-listed plain functions only; anything approval-gated is dropped, whatever the list says.</summary>
     internal static IReadOnlyList<AITool> SelectTools(IEnumerable<AITool> all, IReadOnlySet<string> allowed) =>
         all.Where(t => t is AIFunction && t is not ApprovalRequiredAIFunction && allowed.Contains(t.Name)).ToList();
+
+    /// <summary>
+    /// Runs independent tasks side by side, at most <see cref="MaxParallelRuns"/> at a time; the answers keep the order of the tasks. A task
+    /// that fails gives its error text in its place, and its time limit starts when it starts, not while it waits. Safe because sub-agents
+    /// only read: the services behind their tools serialise access to what they share. Caller cancellation stops all of them.
+    /// </summary>
+    public async Task<string> RunManyAsync(IReadOnlyList<SubAgentTask> tasks, CancellationToken ct)
+    {
+        if (tasks.Count == 0) return Fail("tasks must not be empty.");
+        if (tasks.Count > MaxRunsPerTurn) return Fail($"{tasks.Count} tasks given; at most {MaxRunsPerTurn} are allowed per turn.");
+        var answers = await Bounded.MapAsync(tasks, MaxParallelRuns, t => RunAsync(t, ct), ct).ConfigureAwait(false);
+        // An error alone must look like one: the runner, the renderer and the evals recognise a failed call by its first characters.
+        var failed = answers.All(a => a.StartsWith(FailPrefix, StringComparison.Ordinal)) ? Fail("no task was completed.") + "\n" : "";
+        return failed + string.Join("\n\n", answers.Select((a, i) => $"=== {i + 1}. {Title(tasks[i].Task)} ===\n{a}"));
+    }
+
+    /// <summary>The start of the task on one line, so that the main agent can match the answer to it.</summary>
+    private static string Title(string task)
+    {
+        var line = task.ReplaceLineEndings(" ").Trim();
+        return line.Length == 0 ? "(no task)" : line.Length <= MaxTaskTitleChars ? line : line[..(MaxTaskTitleChars - 1)] + "…";
+    }
 
     public async Task<string> RunAsync(SubAgentTask task, CancellationToken ct)
     {
@@ -296,7 +322,9 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
         return usage?.TotalTokenCount is > 0 ? $"{text}\n[delegate used {usage.TotalTokenCount} tokens]" : text;
     }
 
-    private static string Fail(string message) => ToolOutput.Error(new Error("delegate.failed", message));
+    private const string FailCode = "delegate.failed";
+    private const string FailPrefix = $"ERROR [{FailCode}]";
+    private static string Fail(string message) => ToolOutput.Error(new Error(FailCode, message));
 
     /// <summary>
     /// Remembers the messages of the latest request: after a timeout they are the findings so far (a consistent prefix of the conversation).
