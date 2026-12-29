@@ -18,13 +18,14 @@ public class EditAgentsTests
     {
         public Dictionary<string, List<ChatOptions?>> Options { get; } = scripts.Keys.ToDictionary(k => k, _ => new List<ChatOptions?>());
         public Dictionary<string, string> System { get; } = [];
+        public Dictionary<string, string> User { get; } = [];
 
         public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
         {
             var list = messages.ToList();
             var task = list.First(m => m.Role == ChatRole.User).Text.Split('\n')[0];
             int step;
-            lock (Options) { step = Options[task].Count; Options[task].Add(options); System[task] = list[0].Text; }
+            lock (Options) { step = Options[task].Count; Options[task].Add(options); System[task] = list[0].Text; User[task] = list.First(m => m.Role == ChatRole.User).Text; }
             await Task.Yield();
             return new(new ChatMessage(ChatRole.Assistant, [await scripts[task][step](list, ct)])) { Usage = new UsageDetails { InputTokenCount = 10, OutputTokenCount = 5, TotalTokenCount = 15 } };
         }
@@ -221,5 +222,35 @@ public class EditAgentsTests
         Assert.StartsWith("Starts 2 agent(s), each in its own copy of the repository.", preview);
         Assert.Contains("1. Add a cache\n\nContext from the calling agent:\nin Lib", preview);
         Assert.Contains("Role:\nTechnical writer", preview);
+    }
+
+    [Fact]
+    public async Task Unfinished_work_outlives_the_program_and_another_agent_goes_on_from_it()
+    {
+        await using var app = await NewAppAsync();
+        Use(app, new() { ["half"] = [Do(ToolNames.WriteFile, ("path", "b.txt"), ("content", "half\n")), (_, _) => throw new InvalidOperationException("HTTP 402")] });
+        var first = await Call(app, "delegate_edits", """{"tasks":[{"task":"half"}]}""");
+        Assert.Contains("unfinished work: continue_change goes on from it", first);
+        var id = Assert.Single(Ids(first));
+
+        // A new container over the same directory is what the next start of the program sees.
+        await using var next = app.Restart();
+        var client = Use(next, new()
+        {
+            ["rest"] = [Do(ToolNames.ReadFile, ("path", "b.txt")), Do(ToolNames.EditFile, ("path", "b.txt"), ("old_text", "half"), ("new_text", "whole")), Report()],
+        });
+        var args = JsonSerializer.Serialize(new { tasks = new[] { new { task = "rest", continue_change = id } } });
+        using var doc = JsonDocument.Parse(args);
+        Assert.Contains($"Goes on from the unfinished change {id}.",
+            await next.Get<IApprovalPreviewProvider>().GetDiffAsync("delegate_edits", new Dictionary<string, object?> { ["tasks"] = doc.RootElement.GetProperty("tasks") }, default));
+        var second = await Call(next, "delegate_edits", args);
+
+        Assert.Contains("half", second);
+        Assert.Contains("already contains the unfinished work", client.User["rest"]);
+        Assert.Contains("A b.txt +1 -0", second);
+        next.Get<Ass.Application.Common.ITurnContext>().BeginTurn();
+        Assert.StartsWith("ERROR [worktree.unknown_change]", await Call(next, "apply_delegated_edits", JsonSerializer.Serialize(new { change_ids = new[] { id } })));
+        Assert.StartsWith("Applied.", await Call(next, "apply_delegated_edits", JsonSerializer.Serialize(new { change_ids = Ids(second) })));
+        Assert.Equal("whole\n", File.ReadAllText(Path.Combine(app.Root, "b.txt")));
     }
 }

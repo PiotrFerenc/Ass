@@ -266,14 +266,18 @@ In execute mode the agent can also hand over coding work. It decides itself what
 
 1. **Start.** You approve the tasks. Each agent gets its own copy of the repository, a git worktree under `.ass/state/worktrees/`, made from your files as they are now, uncommitted changes included. There it edits,
    builds and runs tests without asking, at most 3 agents at a time, 10 minutes and 40 iterations each (`effort`: half or twice that).
-2. **Result.** Every agent returns an answer, the changed files and a `change_id`. The copy is deleted; your files have not changed. Work of an agent that ran out of time is kept and marked as unfinished.
+2. **Result.** Every agent returns an answer, the changed files and a `change_id`. The copy is deleted; your files have not changed. Work of an agent that ran out of time or failed is kept and marked as unfinished;
+   the agent can let a new one go on from it (`continue_change`), on top of your files as they are then.
 3. **Apply.** The agent picks the changes it accepts and calls `apply_delegated_edits`; you see the whole diff and approve it. All changes of the call are merged three-way, also with what you edited meanwhile, or
    none: a conflict is reported and nothing is written. It is an ordinary edit of the working tree: nothing is committed or staged, and `/undo` takes it back.
 
 - Needs a git repository. Files that git ignores (local settings, `node_modules`) and submodules are not in the copy, so a build that needs them fails there.
 - The agents have no shell, git writes, NuGet installation or further delegation, and their file tools cannot leave the copy. A build or test run executes the code they wrote with your rights, as any build does; that is what the first
   approval is for.
-- Changes that were not applied are forgotten with `/clear` or when Ass ends. With `-p --approve edits` both steps are approved.
+- Changes that were not applied survive the end of Ass (as git refs under `refs/ass/changes/`, which are not pushed by default): after `/resume` the agent can still apply them. They are forgotten after 14 days, or when there are more than 32.
+- When the endpoint refuses a request because too many run at once (429, or 402 while others are in flight), the agents send fewer at a time and repeat it.
+- Each agent loads the solution and builds on its own. Measured on Ass itself (550 C# files, 8 cores): about 2 GB for three agents; building and analysing the whole solution in all three took as long as doing it three times in a row.
+- With `-p --approve edits` both steps are approved.
 
 ## Lessons (teaching the agent)
 

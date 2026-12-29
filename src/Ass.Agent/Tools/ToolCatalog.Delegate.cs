@@ -17,7 +17,7 @@ internal sealed partial class ToolCatalog
         Fn(ToolNames.ApplyDelegatedEdits, "Merges changes of delegate_edits into the workspace, all or none; a conflict is reported and writes nothing. Requires user approval. Build and test afterwards.", ApplyDelegatedEdits),
     ];
 
-    private async Task<string> DelegateEdits([Description("At most 8 tasks that do not depend on each other and touch different code. context: everything the agent must know, it does not see this conversation. instructions: its role. effort: 'short', 'normal' or 'long'.")] EditTaskItem?[] tasks, CancellationToken ct = default) =>
+    private async Task<string> DelegateEdits([Description("At most 8 tasks that do not depend on each other and touch different code. context: everything the agent must know, it does not see this conversation. instructions: its role. effort: 'short', 'normal' or 'long'. continue_change: change_id of unfinished work to go on from; the new change replaces it.")] EditTaskItem?[] tasks, CancellationToken ct = default) =>
         editAgents is null ? "ERROR [delegate.failed]: edit agents are not available in this host." : await editAgents.RunAsync(EditTaskItem.ToTasks(tasks), ct).ConfigureAwait(false);
 
     private async Task<string> ApplyDelegatedEdits([Description("Ids returned by delegate_edits.")] string[] change_ids, CancellationToken ct = default) =>

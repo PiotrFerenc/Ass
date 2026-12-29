@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Ass.Application.Abstractions;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -7,14 +8,18 @@ namespace Ass.Infrastructure.Git;
 
 /// <summary>
 /// Git worktrees under .ass/state/worktrees (never committed, skipped by every search). Each starts from a snapshot of the working tree, not
-/// from HEAD, so a sub-agent sees what the user sees. A collected change is a pair of trees in the object database: the worktree is gone by
-/// the time the change is applied. Merging happens in a temporary index, so a conflict leaves the workspace as it was.
+/// from HEAD, so a sub-agent sees what the user sees. A collected change is a commit on refs/ass/changes/&lt;id&gt; whose parent holds the state the
+/// copy started from: the worktree is gone by the time the change is applied, and a change nobody applied yet outlives the program.
+/// Merging happens in a temporary index, so a conflict leaves the workspace as it was.
 /// </summary>
-internal sealed class WorktreeService(GitCli git, GitGate gate, GitOptions options) : IWorktreeService
+internal sealed partial class WorktreeService(GitCli git, GitGate gate, GitOptions options) : IWorktreeService
 {
     internal const string Directory_ = ".ass/state/worktrees";
+    internal const string RefPrefix = "refs/ass/changes/";
     /// <summary>Changes kept; the oldest are forgotten first.</summary>
     internal const int Capacity = 32;
+    /// <summary>A change nobody applied for so long is forgotten.</summary>
+    internal static readonly TimeSpan KeepFor = TimeSpan.FromDays(14);
     /// <summary>A copy older than this was left behind by a process that ended abruptly.</summary>
     private static readonly TimeSpan Abandoned = TimeSpan.FromDays(1);
     // Hooks of the user (post-checkout) are not meant for our copies.
@@ -23,13 +28,23 @@ internal sealed class WorktreeService(GitCli git, GitGate gate, GitOptions optio
     private sealed record Change(string Id, string BaseTree, string Tree);
 
     private readonly WorkingTree _files = new(git);
-    private readonly List<Change> _changes = [];
 
-    public async Task<Result<Worktree>> CreateAsync(CancellationToken ct)
+    public async Task<Result<Worktree>> CreateAsync(string? continueChange, CancellationToken ct)
     {
         using var _ = await gate.EnterAsync(ct);
-        var snapshot = await _files.SnapshotAsync(ct);
-        if (snapshot.IsFailure) return Result<Worktree>.Fail(snapshot.Error!);
+        string baseTree, startTree;
+        if (continueChange is null)
+        {
+            var snapshot = await _files.SnapshotAsync(ct);
+            if (snapshot.IsFailure) return Result<Worktree>.Fail(snapshot.Error!);
+            baseTree = startTree = snapshot.Value;
+        }
+        else
+        {
+            var merged = await MergeAsync([continueChange], ct);
+            if (merged.IsFailure) return Result<Worktree>.Fail(merged.Error!);
+            (baseTree, startTree) = merged.Value;
+        }
         var parent = Path.Combine(git.WorkingDirectory, Directory_.Replace('/', Path.DirectorySeparatorChar));
         var id = "edit-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
         var path = Path.Combine(parent, id);
@@ -45,18 +60,30 @@ internal sealed class WorktreeService(GitCli git, GitGate gate, GitOptions optio
 
         var prefix = await git.RunAsync(ct, "rev-parse", "--show-prefix");
         if (!prefix.Ok) return Result<Worktree>.Fail("worktree.create_failed", prefix.Error);
-        var commit = await git.RunAsync([.. GitCli.AssIdentity, "commit-tree", snapshot.Value, "-m", id], ct);
+        var commit = await git.RunAsync([.. GitCli.AssIdentity, "commit-tree", baseTree, "-m", id], ct);
         if (!commit.Ok) return Result<Worktree>.Fail("worktree.create_failed", commit.Error);
         try
         {
             var add = await git.RunAsync([.. NoHooks, "worktree", "add", "--detach", "--quiet", path, commit.Stdout.Trim()], ct);
             ct.ThrowIfCancellationRequested();
             if (!add.Ok) { await DeleteAsync(path); return Result<Worktree>.Fail("worktree.create_failed", add.Error); }
+            if (startTree != baseTree)
+            {
+                // The earlier work lies in the copy as uncommitted changes, so that git_status and git_diff show it.
+                var copy = At(path);
+                foreach (var args in new string[][] { [.. NoHooks, "read-tree", "--reset", "-u", startTree], [.. NoHooks, "reset", "--mixed", "--quiet"] })
+                    if (await copy.RunAsync(args, ct) is { Ok: false } failed)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        await DeleteAsync(path);
+                        return Result<Worktree>.Fail("worktree.create_failed", failed.Error);
+                    }
+            }
         }
         catch (OperationCanceledException) { await DeleteAsync(path); throw; }
         var root = Path.GetFullPath(Path.Combine(path, prefix.Stdout.Trim().Replace('/', Path.DirectorySeparatorChar))).TrimEnd(Path.DirectorySeparatorChar);
         Directory.CreateDirectory(root);   // a workspace directory without any file is not in the tree
-        return new Worktree(id, path, root, snapshot.Value);
+        return new Worktree(id, path, root, baseTree, continueChange);
     }
 
     public async Task<Result<WorktreeChange>> CollectAsync(Worktree worktree, CancellationToken ct)
@@ -71,9 +98,8 @@ internal sealed class WorktreeService(GitCli git, GitGate gate, GitOptions optio
         if (files.IsFailure) return Result<WorktreeChange>.Fail(files.Error!);
         if (files.Value.Count > 0)
         {
-            _changes.RemoveAll(c => c.Id == worktree.Id);
-            _changes.Add(new Change(worktree.Id, worktree.BaseTree, tree.Value));
-            if (_changes.Count > Capacity) _changes.RemoveAt(0);
+            if (await KeepAsync(new Change(worktree.Id, worktree.BaseTree, tree.Value), ct) is { } error) return Result<WorktreeChange>.Fail(error);
+            if (worktree.Continues is { } earlier) await ForgetAsync([earlier]);   // the new change contains it
         }
         return new WorktreeChange(worktree.Id, files.Value);
     }
@@ -106,14 +132,42 @@ internal sealed class WorktreeService(GitCli git, GitGate gate, GitOptions optio
         if (written.IsFailure) return Result<AppliedRefactoring>.Fail(written.Error!);
         if (written.Value.Errors.Count > 0)
             return Result<AppliedRefactoring>.Fail("worktree.write_failed", $"some files could not be written, the others were: {string.Join("; ", written.Value.Errors)}");
-        _changes.RemoveAll(c => changeIds.Contains(c.Id));
+        await ForgetAsync(changeIds.Distinct(StringComparer.Ordinal));
         return new AppliedRefactoring(string.Join(", ", changeIds), files.Value.Select(f => f.Path).ToList());
     }
 
-    public void Clear()
+    [GeneratedRegex("^edit-[0-9a-f]{8}$", RegexOptions.CultureInvariant)]
+    private static partial Regex IdPattern();
+
+    /// <summary>Stores the change and makes room: the oldest beyond <see cref="Capacity"/> and those older than <see cref="KeepFor"/> go.</summary>
+    private async Task<Error?> KeepAsync(Change change, CancellationToken ct)
     {
-        // Not under the git gate: that one is awaited. A collection under way belongs to a turn, and turns end before a conversation does.
-        _changes.Clear();
+        var start = await git.RunAsync([.. GitCli.AssIdentity, "commit-tree", change.BaseTree, "-m", change.Id + " (start)"], ct);
+        var end = start.Ok ? await git.RunAsync([.. GitCli.AssIdentity, "commit-tree", change.Tree, "-p", start.Stdout.Trim(), "-m", change.Id], ct) : start;
+        var stored = end.Ok ? await git.RunAsync(ct, "update-ref", RefPrefix + change.Id, end.Stdout.Trim()) : end;
+        if (!stored.Ok) return Error.Of("worktree.store_failed", stored.Error);
+
+        var all = await git.RunAsync(ct, "for-each-ref", "--sort=-committerdate", "--format=%(refname)%09%(committerdate:unix)", RefPrefix);
+        if (!all.Ok) return null;
+        var oldest = DateTimeOffset.UtcNow.Subtract(KeepFor).ToUnixTimeSeconds();
+        var others = all.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r').Split('\t'))
+            .Where(f => f.Length == 2 && f[0] != RefPrefix + change.Id).ToList();
+        await ForgetAsync(others.Where((f, i) => i >= Capacity - 1 || (long.TryParse(f[1], out var at) && at < oldest)).Select(f => f[0][RefPrefix.Length..]));
+        return null;
+    }
+
+    private async Task<Change?> FindAsync(string id, CancellationToken ct)
+    {
+        if (!IdPattern().IsMatch(id)) return null;   // it becomes part of a ref name
+        var trees = await git.RunAsync(ct, "rev-parse", "--verify", "--quiet", RefPrefix + id + "^{tree}");
+        var start = trees.Ok ? await git.RunAsync(ct, "rev-parse", "--verify", "--quiet", RefPrefix + id + "^1^{tree}") : trees;
+        return start.Ok ? new Change(id, start.Stdout.Trim(), trees.Stdout.Trim()) : null;
+    }
+
+    /// <summary>Best effort: a change that stays behind is forgotten when it is too old.</summary>
+    private async Task ForgetAsync(IEnumerable<string> ids)
+    {
+        foreach (var id in ids) await git.RunAsync(CancellationToken.None, "update-ref", "-d", RefPrefix + id);
     }
 
     private GitCli At(string directory) => new(new GitOptions { WorkingDirectory = directory, CommandTimeout = options.CommandTimeout, MaxOutputChars = options.MaxOutputChars });
@@ -126,8 +180,8 @@ internal sealed class WorktreeService(GitCli git, GitGate gate, GitOptions optio
         var changes = new List<Change>();
         foreach (var id in ids.Distinct(StringComparer.Ordinal))
         {
-            if (_changes.Find(c => c.Id == id) is not { } change)
-                return Fail("worktree.unknown_change", $"there is no change '{id}'; it was already applied, or belongs to another conversation.");
+            if (await FindAsync(id, ct) is not { } change)
+                return Fail("worktree.unknown_change", $"there is no change '{id}'; it was already applied or replaced, or is too old.");
             changes.Add(change);
         }
         var current = await _files.SnapshotAsync(ct);

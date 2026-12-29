@@ -183,7 +183,7 @@ public sealed class SubAgentProgress
 
 /// <summary>What the main agent hands over; the sub-agent knows nothing else.</summary>
 internal sealed record SubAgentTask(string Task, string? Context = null, string? Profile = null, string? ExpectedOutput = null,
-    string? Instructions = null, IReadOnlyList<string>? Tools = null, string? Effort = null)
+    string? Instructions = null, IReadOnlyList<string>? Tools = null, string? Effort = null, string? ContinueChange = null)
 {
     internal string ToPrompt()
     {
@@ -237,7 +237,8 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
     {
         if (tasks.Count == 0) return Fail("tasks must not be empty.");
         if (tasks.Count > MaxRunsPerTurn) return Fail($"{tasks.Count} tasks given; at most {MaxRunsPerTurn} are allowed per turn.");
-        var answers = await Bounded.MapAsync(tasks, MaxParallelRuns, t => RunAsync(t, ct), ct).ConfigureAwait(false);
+        var shared = host.Client is { } client ? new SharedRequestLimit().Wrap(client) : null;
+        var answers = await Bounded.MapAsync(tasks, MaxParallelRuns, t => RunAsync(t, shared, ct), ct).ConfigureAwait(false);
         // An error alone must look like one: the runner, the renderer and the evals recognise a failed call by its first characters.
         var failed = answers.All(a => a.StartsWith(FailPrefix, StringComparison.Ordinal)) ? Fail("no task was completed.") + "\n" : "";
         return failed + string.Join("\n\n", answers.Select((a, i) => $"=== {i + 1}. {Title(tasks[i].Task)} ===\n{a}"));
@@ -250,14 +251,15 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
         return line.Length == 0 ? "(no task)" : line.Length <= MaxTaskTitleChars ? line : line[..(MaxTaskTitleChars - 1)] + "…";
     }
 
-    public async Task<string> RunAsync(SubAgentTask task, CancellationToken ct)
+    public Task<string> RunAsync(SubAgentTask task, CancellationToken ct) => RunAsync(task, host.Client, ct);
+
+    private async Task<string> RunAsync(SubAgentTask task, IChatClient? client, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(task.Task)) return Fail("task must not be empty.");
         var all = host.Tools ?? services.GetServices<AITool>().ToList();
         var shaped = SubAgentProfile.For(task, SelectTools(all, SubAgentProfile.Permitted).Select(t => t.Name));
         if (shaped.IsFailure) return ToolOutput.Error(shaped.Error!);
         var profile = shaped.Value;
-        var client = host.Client;
         if (client is null) return Fail("no chat client available.");
         // Stamped once, before the first model call: a call that completes after the turn was closed must not be booked on a later turn.
         var usage = host.Usage.Begin();

@@ -9,9 +9,10 @@ namespace Ass.Application.Abstractions;
 /// </summary>
 public interface IWorktreeService
 {
-    /// <summary>A copy of the workspace as it is now, uncommitted and untracked files included, ignored files not.</summary>
-    Task<Result<Worktree>> CreateAsync(CancellationToken ct);
-    /// <summary>What was changed in the copy. The change is kept (without the copy) until it is applied; one without files is not kept.</summary>
+    /// <summary>A copy of the workspace as it is now, uncommitted and untracked files included, ignored files not. With <paramref name="continueChange"/> that
+    /// change is merged into it; what is collected then contains the earlier work too and replaces it.</summary>
+    Task<Result<Worktree>> CreateAsync(string? continueChange, CancellationToken ct);
+    /// <summary>What was changed in the copy. The change is kept (without the copy, also when the program ends) until it is applied or two weeks old; one without files is not kept.</summary>
     Task<Result<WorktreeChange>> CollectAsync(Worktree worktree, CancellationToken ct);
     /// <summary>Deletes the copy. Best effort, never throws.</summary>
     Task RemoveAsync(Worktree worktree);
@@ -22,6 +23,4 @@ public interface IWorktreeService
     /// conflicts. The user's index and branch are not touched. Applied changes are forgotten.
     /// </summary>
     Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> changeIds, CancellationToken ct);
-    /// <summary>Forgets every change that was not applied (a new conversation).</summary>
-    void Clear();
 }

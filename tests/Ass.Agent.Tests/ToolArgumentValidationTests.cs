@@ -151,6 +151,7 @@ public class ToolArgumentValidationTests
         { "delegate_tasks", """{"tasks":[]}""" },
         { "delegate_edits", """{"tasks":[]}""" },
         { "delegate_edits", """{"tasks":[{"task":"q"}]}""" },   // this host has no edit workspaces
+        { "delegate_edits", """{"tasks":[{"task":"q","continue_change":"edit-1"},{"task":"r","continue_change":"edit-1"}]}""" },
         { "apply_delegated_edits", """{"change_ids":[]}""" },
         { "apply_delegated_edits", """{"change_ids":[" "]}""" },
         { "delegate_tasks", """{"tasks":[null,{"task":" "},{"task":"q","profile":"edit"}]}""" },
