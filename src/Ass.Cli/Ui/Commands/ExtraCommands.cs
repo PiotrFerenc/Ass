@@ -21,6 +21,9 @@ public sealed class SlashServices
     public ILessonHealth? LessonHealth { get; init; }
     public ISharedLessons? SharedLessons { get; init; }
     public Ass.Cli.Hosting.SecretRegistry? Secrets { get; init; }
+    public ISettingsProvider? Settings { get; init; }
+    /// <summary>Environment variables (replaced in tests).</summary>
+    public Func<string, string?> ReadEnvironment { get; init; } = Environment.GetEnvironmentVariable;
 }
 
 public sealed record DiffStatEntry(string Path, int Added, int Removed);
@@ -71,6 +74,7 @@ internal static class ExtraCommands
     private sealed class UsageCommand : ISlashCommand
     {
         public string Name => "usage";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Show session token usage and cost";
         public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
@@ -93,6 +97,7 @@ internal static class ExtraCommands
     private sealed class BudgetCommand : ISlashCommand
     {
         public string Name => "budget";
+        public CommandGroup Group => CommandGroup.Session;
         public string Description => "Show the session token budget or reset it";
         public string Usage => "/budget [reset]";
         public Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
@@ -115,6 +120,7 @@ internal static class ExtraCommands
     private sealed class DiffCommand : ISlashCommand
     {
         public string Name => "diff";
+        public CommandGroup Group => CommandGroup.Changes;
         public string Description => "Show the working tree diff";
         public string Usage => "/diff [staged|full]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
@@ -132,6 +138,7 @@ internal static class ExtraCommands
     private sealed class CommitCommand : ISlashCommand
     {
         public string Name => "commit";
+        public CommandGroup Group => CommandGroup.Changes;
         public string Description => "Show the diff and commit all changes (suggests a Conventional Commits message)";
         public string Usage => "/commit [message]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
@@ -230,6 +237,7 @@ internal static class ExtraCommands
     private sealed class MemoryCommand : ISlashCommand
     {
         public string Name => "memory";
+        public CommandGroup Group => CommandGroup.Knowledge;
         public string Description => "Show, edit or extend project memory";
         public string Usage => "/memory [edit|add <text>]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)

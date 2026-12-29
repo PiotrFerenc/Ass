@@ -92,6 +92,7 @@ internal sealed class RunnerProxy(IAgentRunner inner) : IAgentRunner
         return SetModeAnswer is { } answer ? Task.FromResult(answer) : inner.SetModeAsync(session, mode, ct);
     }
     public string? GetTranscript(AgentSessionHandle session, int maxChars) => HideTranscript ? null : inner.GetTranscript(session, maxChars);
+    public IReadOnlyList<ConversationExchange> GetRecentExchanges(AgentSessionHandle session, int count) => inner.GetRecentExchanges(session, count);
 }
 
 internal sealed class RunnerFactoryProxy(IAgentRunnerFactory inner) : IAgentRunnerFactory
