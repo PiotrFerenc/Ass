@@ -26,6 +26,7 @@
     <EmbeddedResource Include="Prompt\ResearchAgent.md" />
     <EmbeddedResource Include="Prompt\ReviewAgent.md" />
     <EmbeddedResource Include="Prompt\CustomAgent.md" />
+    <EmbeddedResource Include="Prompt\EditAgent.md" />
     <InternalsVisibleTo Include="Ass.Agent.Tests" />
   </ItemGroup>
 

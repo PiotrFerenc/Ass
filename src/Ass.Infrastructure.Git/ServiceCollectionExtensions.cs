@@ -18,6 +18,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<GitGate>();
         services.TryAddSingleton<IGitService, GitService>();
         services.TryAddSingleton<ICheckpointService, CheckpointService>();
+        services.TryAddSingleton<IWorktreeService, WorktreeService>();
         return services;
     }
 }

@@ -226,6 +226,7 @@ public class TestingHandlerTests
         s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<IGitService>(git);
         s.AddSingleton<ICheckpointService>(new FakeCheckpoints());
+        s.AddSingleton<IWorktreeService, NoWorktrees>();
         s.AddSingleton<ICodeNavigation>(new FakeNav());
         s.AddSingleton<IDiagnosticsService>(new FakeDiagnostics());
         s.AddSingleton<IRefactoringService>(new FakeRefactoring());

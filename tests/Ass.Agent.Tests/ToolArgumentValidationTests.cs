@@ -149,6 +149,10 @@ public class ToolArgumentValidationTests
         { "delegate", """{"task":"q","effort":"endless"}""" },
         { "delegate", """{"task":"q","tools":["grep","write_file"]}""" },
         { "delegate_tasks", """{"tasks":[]}""" },
+        { "delegate_edits", """{"tasks":[]}""" },
+        { "delegate_edits", """{"tasks":[{"task":"q"}]}""" },   // this host has no edit workspaces
+        { "apply_delegated_edits", """{"change_ids":[]}""" },
+        { "apply_delegated_edits", """{"change_ids":[" "]}""" },
         { "delegate_tasks", """{"tasks":[null,{"task":" "},{"task":"q","profile":"edit"}]}""" },
         { "delegate_tasks", $$"""{"tasks":[{{string.Join(",", Enumerable.Repeat("{\"task\":\"q\"}", 9))}}]}""" },
     };

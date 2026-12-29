@@ -44,6 +44,8 @@ internal sealed class AgentRunnerFactory(
         {
             subAgents.Client = client.Value; // sub-agents run on the same model
             subAgents.Tools = selected;      // and choose from the same tool set
+            subAgents.Guard = s.HistoryPruning ? new ContextGuardOptions(s.MaxContextWindowTokens, s.MaxOutputTokens) : null;
+            subAgents.MaxOutputTokens = s.MaxOutputTokens;
         }
         // The main conversation only: a sub-agent has its own short one and its own limits.
         var guard = s.HistoryPruning ? new ContextGuard(client.Value, new ContextGuardOptions(s.MaxContextWindowTokens, s.MaxOutputTokens)) : null;

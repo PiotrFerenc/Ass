@@ -21,6 +21,8 @@ public static class AgentToolsServiceCollectionExtensions
         services.TryAddSingleton<IPlanModeGuard>(sp => new PlanModeGuard(sp.GetRequiredService<Ass.Application.Abstractions.IWorkspaceRoot>()));
         services.TryAddSingleton<SubAgentHost>();
         services.TryAddSingleton(sp => new SubAgent(sp, sp.GetRequiredService<SubAgentHost>()));
+        services.TryAddSingleton(sp => new EditAgents(sp.GetRequiredService<SubAgent>(), sp.GetRequiredService<SubAgentHost>(),
+            sp.GetRequiredService<Ass.Application.Abstractions.IWorktreeService>(), sp.GetRequiredService<Ass.Application.Abstractions.IProjectMemory>(), sp.GetService<IEditWorkspaceFactory>()));
         services.TryAddSingleton<ToolCatalog>();
         foreach (var name in ToolNames.All)
         {

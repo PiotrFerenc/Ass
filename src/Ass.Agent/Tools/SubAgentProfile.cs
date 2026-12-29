@@ -30,6 +30,21 @@ internal sealed record SubAgentProfile(string Name, string Instructions, IReadOn
 
     public static IReadOnlyList<SubAgentProfile> All { get; } = [Research, Review];
 
+    /// <summary>
+    /// Changes files, in a worktree of its own only (see <see cref="EditAgents"/>). Deliberately not in <see cref="All"/>: no name given to
+    /// delegate can lead to it. No shell, git, packages or further delegation.
+    /// </summary>
+    public static SubAgentProfile Edit { get; } = new("edit", "", Set(
+        [..ReadOnly, ToolNames.GetDiagnostics, ToolNames.WriteFile, ToolNames.EditFile, ToolNames.EditFiles,
+         ToolNames.CopyPaths, ToolNames.MovePaths, ToolNames.DeletePaths, ToolNames.CreateDirectory,
+         ToolNames.PreviewRename, ToolNames.PreviewChangeSignature, ToolNames.PreviewOrganizeUsings, ToolNames.PreviewMoveFiles, ToolNames.ApplyRefactoring,
+         ToolNames.PreviewEditMembers, ToolNames.ApplySyntaxEdit, ToolNames.PreviewEditProjectFiles, ToolNames.ApplyProjectEdit,
+         ToolNames.BuildProject, ToolNames.RunTests]),
+        TimeSpan.FromMinutes(10), MaxIterations: 40, MaxOutputTokens: 16_000, MaxAnswerChars: 3000, MaxToolResultChars: 12_000);
+
+    /// <summary>Tools after which a loaded solution may be out of date; building restores packages.</summary>
+    internal static IReadOnlySet<string> ChangesFiles { get; } = Set(Edit.AllowedTools.Where(ToolNames.AlwaysApproval.Contains).Concat([ToolNames.BuildProject, ToolNames.RunTests]));
+
     /// <summary>The profile of that name (no name: research), or null.</summary>
     public static SubAgentProfile? Find(string? name) =>
         name is null ? Research : All.FirstOrDefault(p => string.Equals(p.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
@@ -57,14 +72,17 @@ internal sealed record SubAgentProfile(string Name, string Instructions, IReadOn
             if (refused.Count > 0) return Fail($"a sub-agent cannot have: {string.Join(", ", refused.Select(t => $"'{t}'"))}; use some of: {string.Join(", ", usable)}.");
             profile = profile with { AllowedTools = Set(asked) };
         }
-        switch (task.Effort?.Trim().ToLowerInvariant())
-        {
-            case null or "normal": return Result<SubAgentProfile>.Ok(profile);
-            case "short": return Result<SubAgentProfile>.Ok(profile with { Timeout = profile.Timeout / 2, MaxIterations = profile.MaxIterations / 2 });
-            case "long": return Result<SubAgentProfile>.Ok(profile with { Timeout = profile.Timeout * 2, MaxIterations = profile.MaxIterations * 2 });
-            default: return Fail($"unknown effort '{task.Effort}'; use one of: {string.Join(", ", Efforts)}.");
-        }
+        return profile.WithEffort(task.Effort);
     }
+
+    /// <summary>Half or twice the time and iterations of the profile; no effort given: the profile as it is.</summary>
+    public Result<SubAgentProfile> WithEffort(string? effort) => effort?.Trim().ToLowerInvariant() switch
+    {
+        null or "normal" => Result<SubAgentProfile>.Ok(this),
+        "short" => Result<SubAgentProfile>.Ok(this with { Timeout = Timeout / 2, MaxIterations = MaxIterations / 2 }),
+        "long" => Result<SubAgentProfile>.Ok(this with { Timeout = Timeout * 2, MaxIterations = MaxIterations * 2 }),
+        _ => Result<SubAgentProfile>.Fail(Error.Of("delegate.failed", $"unknown effort '{effort}'; use one of: {string.Join(", ", Efforts)}.")),
+    };
 
     private static HashSet<string> Set(IEnumerable<string> names) => new(names, StringComparer.Ordinal);
 }

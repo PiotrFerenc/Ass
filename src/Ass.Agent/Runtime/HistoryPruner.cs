@@ -176,7 +176,7 @@ public static class HistoryPruner
             case ToolNames.CopyPaths when r.Text.StartsWith("Copied ", StringComparison.Ordinal):
                 return (PathBatch.FromArguments(call.Name, call.Arguments?.ToDictionary()) ?? [])
                     .SelectMany(o => new[] { o.Kind == PathOperationKind.Copy ? null : Normalize(o.Source), Normalize(o.Destination) }).OfType<string>();
-            case ToolNames.ApplyRefactoring or ToolNames.ApplySyntaxEdit or ToolNames.ApplyProjectEdit:
+            case ToolNames.ApplyRefactoring or ToolNames.ApplySyntaxEdit or ToolNames.ApplyProjectEdit or ToolNames.ApplyDelegatedEdits:
                 return ListedPaths(r.Text, ToolOutput.AppliedPrefix);
             // apply_format_code lists the files dotnet format ran on. One of them may have needed no change; treating it as changed
             // only costs a repeated read, while missing a reformatted file would keep line numbers that are no longer true.

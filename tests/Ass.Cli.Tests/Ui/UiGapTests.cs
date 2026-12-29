@@ -209,6 +209,7 @@ public class UiGapTests
     [InlineData(ToolNames.NuGetAdd)]
     [InlineData(ToolNames.ApplyProjectEdit)]
     [InlineData(ToolNames.ApplyFormatCode)]
+    [InlineData(ToolNames.ApplyDelegatedEdits)]
     public void Tools_that_change_what_the_solution_compiles_reload_the_workspace_and_say_so(string tool)
     {
         var ws = new FakeWorkspace();

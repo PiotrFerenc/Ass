@@ -64,6 +64,16 @@ internal sealed class FakeGit : IGitService
     public Task<Result> CreateBranchAsync(string n, CancellationToken ct) => Task.FromResult(Fail is null ? Result.Ok() : Result.Fail(Fail));
 }
 
+internal sealed class NoWorktrees : IWorktreeService
+{
+    public Task<Result<Worktree>> CreateAsync(CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<WorktreeChange>> CollectAsync(Worktree worktree, CancellationToken ct) => throw new NotSupportedException();
+    public Task RemoveAsync(Worktree worktree) => throw new NotSupportedException();
+    public Task<Result<string>> PreviewAsync(IReadOnlyList<string> changeIds, CancellationToken ct) => throw new NotSupportedException();
+    public Task<Result<AppliedRefactoring>> ApplyAsync(IReadOnlyList<string> changeIds, CancellationToken ct) => throw new NotSupportedException();
+    public void Clear() { }
+}
+
 internal sealed class FakeCheckpoints : ICheckpointService
 {
     public int Created { get; private set; }

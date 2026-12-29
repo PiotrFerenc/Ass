@@ -230,6 +230,7 @@ public class BuildHandlerTests
         s.AddSingleton<IPathOperations, NoPathOperations>();
         s.AddSingleton<IGitService>(new FakeGit());
         s.AddSingleton<ICheckpointService>(new FakeCheckpoints());
+        s.AddSingleton<IWorktreeService, NoWorktrees>();
         s.AddSingleton<ICodeNavigation>(new FakeNav());
         s.AddSingleton<IDiagnosticsService>(new FakeDiagnostics());
         s.AddSingleton<IRefactoringService>(new FakeRefactoring());

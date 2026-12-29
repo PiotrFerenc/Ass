@@ -55,14 +55,14 @@ public static partial class ToolNames
     public static IReadOnlySet<string> AlwaysApproval => _approval ??= new HashSet<string>(StringComparer.Ordinal)
         { WriteFile, EditFile, EditFiles, GitCommit, GitCreateBranch, ApplyRefactoring, ApplySyntaxEdit }
         .Concat(NavigationApproval).Concat(TestingApproval).Concat(ProjectApproval).Concat(NuGetApproval)
-        .Concat(GeneratorsApproval).Concat(OpenSpecApproval).Concat(PlanVerifyApproval).Concat(PathsApproval).Concat(BackgroundApproval).ToHashSet(StringComparer.Ordinal);
+        .Concat(GeneratorsApproval).Concat(OpenSpecApproval).Concat(PlanVerifyApproval).Concat(PathsApproval).Concat(BackgroundApproval).Concat(DelegateApproval).ToHashSet(StringComparer.Ordinal);
 }
 
 /// <summary>
 /// Thin adapters (AR-1): every tool sends one Mediator request and turns the <c>Result&lt;T&gt;</c> into bounded plain text.
 /// Failures are returned as "ERROR [code]: message" text (never thrown) so the model can react to them.
 /// </summary>
-internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews, SubAgent? subAgent = null, FormatPreviewStore? formatPreviews = null)
+internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previews, SubAgent? subAgent = null, FormatPreviewStore? formatPreviews = null, EditAgents? editAgents = null)
 {
     // One wording for the symbol address shared by every symbol-based tool (the schema repeats it per tool, so it is kept short).
     private const string SymPath = "File of the symbol (with line and column).";
@@ -106,12 +106,16 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tool is not null && Limits.TryGetValue(tool, out var limits) ? $"{ToolOutput.Error(error)}\nLimits of {tool}: {limits}" : ToolOutput.Error(error);
 
     private IReadOnlyList<AITool>? _tools;
+    private IReadOnlyList<AIFunction>? _functions;
 
-    public IReadOnlyList<AITool> Tools => _tools ??= Build();
+    public IReadOnlyList<AITool> Tools => _tools ??= Functions.Select(Wrap).ToList();
+
+    /// <summary>The same tools without the approval gate, for agents that work in a copy of the workspace. Never hand these to an agent in the user's workspace.</summary>
+    internal IReadOnlyList<AIFunction> Functions => _functions ??= Build();
 
     public AITool Get(string name) => Tools.First(t => t.Name == name);
 
-    private IReadOnlyList<AITool> Build()
+    private IReadOnlyList<AIFunction> Build()
     {
         var tools = new List<AIFunction>
         {
@@ -163,7 +167,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
         tools.AddRange(ReadingTools());
         tools.AddRange(SearchTools());
         tools.AddRange(BackgroundTools());
-        return tools.Select(Wrap).ToList();
+        return tools;
     }
 
     private static AITool Wrap(AIFunction f) => ToolNames.AlwaysApproval.Contains(f.Name) || f.Name == ToolNames.RunShell

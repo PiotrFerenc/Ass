@@ -226,6 +226,7 @@ internal sealed class ToolHost : IDisposable
         s.AddSingleton<ILessonStore>(Lessons);
         s.AddSingleton(FakeGit.Create());
         s.AddSingleton(Checkpoints.Create());
+        s.AddSingleton(PortProxy.Create<IWorktreeService>((name, _) => throw new NotSupportedException(name)));
         s.AddSingleton<ICodeNavigation>(Nav);
         s.AddSingleton<IRepoMapSource>(RepoMapSource);
         s.AddSingleton<ICodeSearch>(CodeSearch);

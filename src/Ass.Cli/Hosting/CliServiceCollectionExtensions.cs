@@ -64,6 +64,7 @@ public static class CliServiceCollectionExtensions
         services.AddAgent();
         services.AddAgentTools();
         services.AddAgentTurnHook<WorkspaceTurnHooks>();
+        services.AddSingleton<IEditWorkspaceFactory, EditWorkspaceFactory>();
 
         // CLI composition.
         services.AddSingleton<WorkspaceInvalidator>();
@@ -74,6 +75,7 @@ public static class CliServiceCollectionExtensions
             sp.GetService<Ass.Application.Features.Build.FormatPreviewStore>()?.Clear();
             sp.GetService<Ass.Infrastructure.Refactoring.IRefactoringTurnReset>()?.Clear();
             sp.GetService<Ass.Application.Abstractions.IProjectService>()?.ClearPreviews();
+            sp.GetService<Ass.Application.Abstractions.IWorktreeService>()?.Clear();
         })));
         services.AddSingleton<ISessionControl>(sp => sp.GetRequiredService<SessionHost>());
         services.AddSingleton<ISessionCatalog>(sp => sp.GetRequiredService<SessionHost>());

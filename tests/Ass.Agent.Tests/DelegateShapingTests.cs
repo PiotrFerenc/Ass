@@ -34,7 +34,7 @@ public class DelegateShapingTests
     }
 
     [Theory]
-    [InlineData("write_file")] [InlineData("run_shell")] [InlineData("delegate")] [InlineData("delegate_tasks")] [InlineData("build_project")] [InlineData("apply_refactoring")] [InlineData("nope")]
+    [InlineData("write_file")] [InlineData("run_shell")] [InlineData("delegate")] [InlineData("delegate_tasks")] [InlineData("delegate_edits")] [InlineData("build_project")] [InlineData("apply_refactoring")] [InlineData("nope")]
     public async Task A_tool_that_is_not_read_only_or_unknown_is_refused_and_nothing_starts(string name)
     {
         using var host = new ToolHost();

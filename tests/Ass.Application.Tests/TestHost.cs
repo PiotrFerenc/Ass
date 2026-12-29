@@ -40,6 +40,7 @@ internal sealed class TestHost
         s.AddSingleton<ICodeSearch, RecordingCodeSearch>();
         s.AddSingleton<IGitService>(Git);
         s.AddSingleton<ICheckpointService>(Checkpoints);
+        s.AddSingleton<IWorktreeService, NoWorktrees>();
         s.AddSingleton<ICodeNavigation>(Nav);
         s.AddSingleton<IDiagnosticsService>(Diagnostics);
         s.AddSingleton<IRefactoringService>(Refactoring);
