@@ -287,6 +287,8 @@ public static class BuiltInCommands
             ("Ctrl+Left / Ctrl+Right", "Move by word"),
             ("Ctrl+W / Ctrl+K / Ctrl+U", "Delete the word / to the end / the line"),
             ("Shift+Enter or trailing \\", "Start a new line"),
+            ("Esc", "Cancel the turn"),
+            ("Enter during a turn", "Queue the typed text as the next message"),
             ("Ctrl+C", "Cancel the turn; twice to exit"),
             ("Ctrl+D", "Exit"),
         ];

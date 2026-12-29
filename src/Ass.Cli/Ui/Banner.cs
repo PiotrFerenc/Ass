@@ -28,7 +28,7 @@ public static class Banner
         console.WriteLine();
         console.Write(new Text(workspaceRoot, theme.Dim));
         console.WriteLine();
-        console.Write(new Text($"/help for commands {theme.Bullet} /mode plan|execute or Shift+Tab {theme.Bullet} Ctrl+C cancels the turn", theme.Dim));
+        console.Write(new Text($"/help for commands {theme.Bullet} /mode plan|execute or Shift+Tab {theme.Bullet} Esc or Ctrl+C cancels the turn", theme.Dim));
         console.WriteLine();
         console.WriteLine();
     }

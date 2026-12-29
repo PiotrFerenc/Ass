@@ -145,6 +145,9 @@ public sealed class LineEditor
     /// </summary>
     public bool BracketedPaste { get; set; }
 
+    /// <summary>Text the next entry starts with, as if it had been typed; used once.</summary>
+    public string? InitialText { get; set; }
+
     /// <summary>
     /// Reads one (possibly multi-line) entry. Returns null on Ctrl+D at an empty line (EOF). Throws
     /// <see cref="OperationCanceledException"/> when the token is cancelled while waiting for a key.
@@ -237,6 +240,11 @@ public sealed class LineEditor
             _col = VisibleLength(prompt);
             if (_col >= Known(editor._width, 2)) Redraw();
             else { _out.Write(prompt); _out.Flush(); }
+            if (editor.InitialText is { Length: > 0 } initial)
+            {
+                editor.InitialText = null;
+                Insert(initial);
+            }
 
             ConsoleKeyInfo? replay = null;
             while (true)

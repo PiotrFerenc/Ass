@@ -51,21 +51,36 @@ public sealed class ConsoleGate
     /// <summary>Called with the gate held before a prompt writes, so that the owner of an unfinished line can end or erase it.</summary>
     public Action? BeforePrompt { get; set; }
 
+    /// <summary>Completes when the user is not typing; awaited before a prompt takes the gate, so that typing is still shown meanwhile.</summary>
+    public Func<CancellationToken, Task>? WhenQuiet { get; set; }
+
+    /// <summary>Hands the keyboard to a prompt until the result is disposed.</summary>
+    public Func<IDisposable>? TakeKeys { get; set; }
+
     /// <summary>
     /// Entry for a prompt shown during a turn. The prompt can get here before the consumer has seen the event that announces it,
     /// so an animated line or an open line of text may still be under the cursor.
     /// </summary>
     public async Task<IDisposable> EnterPromptAsync(CancellationToken ct)
     {
+        if (WhenQuiet is { } quiet) await quiet(ct).ConfigureAwait(false);
         var entered = await EnterAsync(ct).ConfigureAwait(false);
-        try { BeforePrompt?.Invoke(); }
+        try
+        {
+            BeforePrompt?.Invoke();
+            return new Releaser(_gate, TakeKeys?.Invoke());
+        }
         catch { entered.Dispose(); throw; }
-        return entered;
     }
 
-    private sealed class Releaser(SemaphoreSlim gate) : IDisposable
+    private sealed class Releaser(SemaphoreSlim gate, IDisposable? keys = null) : IDisposable
     {
         private int _done;
-        public void Dispose() { if (Interlocked.Exchange(ref _done, 1) == 0) gate.Release(); }
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) != 0) return;
+            keys?.Dispose();
+            gate.Release();
+        }
     }
 }

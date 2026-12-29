@@ -45,6 +45,9 @@ public sealed class AgentEventRenderer(
     private bool _cancelled;
     private bool _inTurn;
 
+    /// <summary>Start of the result Microsoft.Extensions.AI gives a call whose approval was refused (by the user or by plan mode).</summary>
+    private const string RejectedResult = "Tool call invocation rejected";
+
     /// <summary>Last error seen in the stream (null when the turn ended cleanly).</summary>
     public string? LastError { get; private set; }
 
@@ -194,6 +197,13 @@ public sealed class AgentEventRenderer(
                 _running.RemoveAll(r => r.CallId == c.CallId);
                 if (_activity?.ParentCallId == c.CallId) _activity = null;
                 TimeSpan? dur = _calls.Remove(c.CallId, out var call) ? _time.GetUtcNow() - call.Start : null;
+                if (c.Result?.StartsWith(RejectedResult, StringComparison.Ordinal) == true)
+                {
+                    // Nothing ran, and ApprovalResolved has its line already: no check mark, no change to count.
+                    _group = null;
+                    invalidator.OnToolCompleted(c.CallId, c.ToolName);
+                    break;
+                }
                 var text = Safe(TerminalText.Output(c.Result ?? ""));
                 var outcome = ToolOutcome.Of(c.ToolName, text, c.IsError);
                 var status = (call.Status ?? Describe(c.ToolName, null)) with

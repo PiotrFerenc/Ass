@@ -9,7 +9,7 @@ namespace Ass.Cli.Adapters;
 /// size with what is on screen, which covers every change without an event: a resize (a poll works on Windows too, where there is no
 /// SIGWINCH), a branch switched in another terminal, tokens of a sub-agent reported late.
 /// </summary>
-public sealed class StatusLine(StatusBar bar, ISessionControl session, ConsoleGate gate, string workspaceRoot, SessionUsage? usage = null) : IDisposable
+public sealed class StatusLine(StatusBar bar, ISessionControl session, ConsoleGate gate, string workspaceRoot, SessionUsage? usage = null, TypeAhead? typeAhead = null) : IDisposable
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(250);
     /// <summary>The branch is read on every eighth tick (two seconds).</summary>
@@ -56,7 +56,7 @@ public sealed class StatusLine(StatusBar bar, ISessionControl session, ConsoleGa
     {
         var todos = session.Todos;
         return new StatusBarContent(session.Model, session.Mode, workspaceRoot, usage?.FormatCompact(), usage?.ContextPercent, usage?.ContextNearLimit ?? false,
-            _branch, todos.Count(t => t.Status == TodoStatus.Done), todos.Count);
+            _branch, todos.Count(t => t.Status == TodoStatus.Done), todos.Count, typeAhead?.Typed);
     }
 
     /// <summary>

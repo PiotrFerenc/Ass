@@ -30,6 +30,12 @@ public sealed class TurnCancellation : IDisposable
         }
     }
 
+    /// <summary>Esc: cancels the running turn, if any. Unlike Ctrl+C it never leads to an exit, however often it is pressed.</summary>
+    public void CancelTurn()
+    {
+        lock (_gate) _turn?.Cancel();
+    }
+
     public CancelOutcome OnCancelPressed()
     {
         lock (_gate)

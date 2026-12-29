@@ -10,6 +10,10 @@ public interface ILineReader
 {
     Task<string?> ReadAsync(string prompt, CancellationToken ct);
     void SaveHistory();
+    /// <summary>Text the next read starts with, as if it had been typed; used once. Readers without key-level input ignore it.</summary>
+    string? InitialText { get => null; set { } }
+    /// <summary>Adds an entry that did not come from a read to the history.</summary>
+    void Remember(string entry) { }
     /// <summary>Callback for Shift+Tab (plan/execute toggle). Readers without key-level input ignore it.</summary>
     Action? OnToggleMode { get => null; set { } }
 }
@@ -32,9 +36,10 @@ public sealed class ConsoleLineReader : ILineReader
     private Task<string?>? _pendingLine;   // redirected input: a ReadLine left behind by a cancelled read
 
     /// <param name="files">Offered for "@path" completion; null switches it off.</param>
+    /// <param name="keys">The key source shared with the prompts; null creates one.</param>
     /// <param name="ansi">The terminal understands ANSI sequences, so it can be asked to mark pasted text.</param>
-    public ConsoleLineReader(string? historyFile, SlashCommandRegistry? registry = null, IWorkspaceFiles? files = null, bool ansi = false)
-        : this(historyFile, registry, Console.IsInputRedirected ? null : new HandoffKeySource(), Console.Out, () => Console.In.ReadLine(),
+    public ConsoleLineReader(string? historyFile, SlashCommandRegistry? registry = null, IWorkspaceFiles? files = null, bool ansi = false, IKeySource? keys = null)
+        : this(historyFile, registry, Console.IsInputRedirected ? null : keys ?? new HandoffKeySource(), Console.Out, () => Console.In.ReadLine(),
             () => ConsoleSize(() => Console.WindowWidth), () => ConsoleSize(() => Console.WindowHeight),
             files is null ? null : new PathCompletion(files.Enumerate), ansi && !Console.IsOutputRedirected)
     {
@@ -73,6 +78,18 @@ public sealed class ConsoleLineReader : ILineReader
     {
         get => _editor?.OnToggleMode;
         set { if (_editor is not null) _editor.OnToggleMode = value; }
+    }
+
+    public string? InitialText
+    {
+        get => _editor?.InitialText;
+        set { if (_editor is not null) _editor.InitialText = value; }
+    }
+
+    public void Remember(string entry)
+    {
+        _history.Add(entry);
+        SaveHistory();
     }
 
     public async Task<string?> ReadAsync(string prompt, CancellationToken ct)

@@ -77,6 +77,9 @@ Keys of the `Ass` section (the file may contain comments and trailing commas):
 | `CompactionThresholdPercent` | `75` | Context fill (input tokens of the last model call against `MaxContextWindowTokens`) at which Ass offers `y/n` to compact the conversation; `0` disables the offer (`/compact` still works). |
 | `WorkspaceIdleUnloadMinutes` | `30` | Minutes without use after which the loaded solution (Roslyn workspace) is dropped to free memory; the next use loads it again. `0` (or a negative value) keeps it for the whole session; at most 43200 (30 days). Read once at start, a restart is needed to change it. |
 | `HistoryPruning` | `true` | Replaces superseded and old tool results by one-line markers (see below); `false` keeps every result. |
+| `Banner` | `compact` | Start screen: `compact` (version, model, mode, path and a hint), `full` (the same with the big logo) or `none`. |
+| `Theme` | `auto` | Colour theme: `light`, `dark` or `auto` (taken from `COLORFGBG`, dark when unknown). Written by `/theme`. The environment variable `ASS_THEME` wins over it. |
+| `Notifications` | `true` | Rings the terminal bell when an approval waits for you or a turn of 10 seconds or more ends; in iTerm2, WezTerm, Ghostty and kitty also a desktop notification (fixed text, nothing from the conversation). Interactive terminals only. |
 | `KnowledgeBasePath` | none | Optional; directory with your documents, see *Knowledge base*. |
 | `SharedLessonsPath` | none | Optional; directory of lessons shared between repositories, absolute or `~`, read once at start, see *Lessons*. |
 | `TrustedSkillSets` | empty | Written by Ass: trusted project skill sets as `<directory>#<content hash>`. |
@@ -321,16 +324,56 @@ in front of it.
   - **Counters stay local.** `hits`, `helped` and `misled` are not recorded for shared lessons at all, ratings of them are refused, and `/learn prune` ignores them, so shared
     files are never modified by using, rating or pruning. Symlinked lesson files and ids that are not plain slugs are ignored; a symlinked shared directory is resolved once.
 
+## Terminal interface
+
+**Input line.** Enter sends the message. For a new line use Alt+Enter, Shift+Enter (where the terminal reports it) or a trailing `\` and Enter. Text
+pasted with line breaks stays one message; a long paste (more than 5 lines or 1000 characters) is shown as `[pasted 120 lines]` and sent in full;
+Backspace removes it as a whole. This needs a terminal with bracketed paste, which practically all current ones have.
+
+Type `@` at the start of a word to complete a workspace path (files ignored by `.gitignore` are left out): keep typing to narrow the list, Up/Down to
+choose, Tab or Enter to insert, Esc to close the list.
+
+| Key | Action |
+|---|---|
+| Up / Down | Line above / below, then older / newer history entry |
+| Ctrl+R | Search the history; again for an older match, Enter takes the entry into the line, Esc cancels |
+| Ctrl+A / Ctrl+E, Home / End | Start / end of the line |
+| Ctrl+Left / Ctrl+Right, Alt+B / Alt+F | Previous / next word |
+| Ctrl+W, Alt+Backspace | Delete the word before the cursor (up to white space / up to punctuation) |
+| Ctrl+K / Ctrl+U | Delete to the end of the line / clear the line |
+| Tab | Complete a `/command` or `@path` |
+| Shift+Tab | Switch between plan and execute mode |
+| Ctrl+D | Exit (on an empty line) |
+
+The input history is saved after every message and is shared by all running instances (each reads it at start). Entries over 100,000 characters are not
+written to the file.
+
+**While a turn runs.** Esc cancels it. You can type on: the text is shown above the status bar, Enter queues it as the next message, Up takes the last
+queued message back, and text you have not sent is in the input line when the turn ends. A queued `/command` is put into the input line and waits for
+Enter. After a cancelled or failed turn nothing queued is sent; it returns to the input line. An approval appears only after a short pause in your
+typing, so a letter of a sentence does not answer it.
+
+**Status bar.** Mode, model, context fill (highlighted when compaction is near), todo progress, token usage, directory and git branch. On a narrow
+terminal the `/help` hint goes first, then branch, directory, todos and usage; the context fill stays longest. It is updated at the end of each turn.
+Below 8 rows the bar is hidden.
+
+**Results.** When a build, test or shell call fails, the lines that explain it are shown under it. A turn that changed files or took 10 seconds or more
+ends with a line such as `4 files +82 -13 · tests OK · 1m20s`. It counts only changes made by the agent's file tools, not by shell commands; line counts
+appear only when they are exact, and `tests OK` only when a test tool passed after the last change. Tables wrap long cells to the terminal width; on a
+terminal too narrow for the columns each row is shown as a list.
+
 ## Slash commands
 
 | Command | What it does |
 |---|---|
-| `/help` | Lists the commands. |
+| `/help` | Lists the commands in groups, and the keyboard shortcuts. |
+| `/theme [light\|dark\|auto]` | Shows the colour theme, or switches it at once and saves the choice to `appsettings.json`. When `ASS_THEME` is set, the switch lasts for this session only and Ass says so. |
+| `/output [n]` | Shows the full result of the last (or n-th last) tool call. The last 50 results are kept in memory, up to about 1 million characters. |
 | `/exit` | Exits. |
 | `/clear` | Clears the screen and starts a fresh conversation (pending previews are dropped). |
 | `/todos` | Shows the current plan / todo list. |
 | `/mode [plan\|execute]` | Shows or switches the mode. |
-| `/resume [id]` | Resumes a saved session: picks from a list, or takes an id. When the model, the tools or the instructions have changed since, it offers to continue the conversation in a new session (plan mode, empty todo list, no standing approvals); the stored session is not changed. |
+| `/resume [id]` | Resumes a saved session: picks from a list (type to search, Esc cancels), or takes an id, and shows the last two exchanges. When the model, the tools or the instructions have changed since, it offers to continue the conversation in a new session (plan mode, empty todo list, no standing approvals); the stored session is not changed. |
 | `/model [name]` | Shows or changes the model and saves the choice to `appsettings.json`. After the first turn it asks before starting a new session (the old one stays saved). Refused when the model is pinned by `ASS_Ass__Model`. |
 | `/compact` | Summarises the conversation with the configured model, secrets stripped, saves it to `.ass/sessions/<id>.summary.md` and continues in a fresh session whose first message carries the summary, mode and todo list; the old session stays saved for `/resume`; if the summary fails nothing changes. |
 | `/undo` | Restores the latest checkpoint after a confirmation (see *Security model*). |
@@ -372,7 +415,7 @@ The set of skills directories and the trust decision are fixed when the agent is
 skills directory created later, or a project set you declined, needs a restart. Inside a directory that is loaded, skills are read
 again on every turn and by `/skills`, so a new or edited user skill is available at once; the completion menu shows the list as of
 the last `/skills`, `/skill` or `/<name>`.
-Ctrl+C cancels the running turn; pressing it twice within two seconds exits. After a cancelled or failed turn the conversation goes on
+Esc or Ctrl+C cancels the running turn; pressing Ctrl+C twice within two seconds exits. After a cancelled or failed turn the conversation goes on
 where it stopped: finished tool calls keep their results, calls waiting for approval are recorded as not run.
 
 ### Shell commands and background processes
@@ -388,7 +431,10 @@ approval, whatever the allow list says), `shell_output` (new output, optionally 
 
 - All file and shell access is confined to the solution directory (paths canonicalised, symlinks and `..` resolved).
 - Writing tools (edit, write, copy/move/delete, git commit/branch, refactoring apply, shell commands outside the allow list) need approval for
-  every call, with a coloured diff. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
+  every call, with a coloured diff. The diff marks the changed words, colours code by file type and starts with a list of the files when there are several;
+  long ones are folded (`d` shows everything). Shell commands are always shown in full, with control and invisible characters spelled out (`<U+001B>`).
+  Keys: `y` accept, `a` always allow, `n` or Esc reject, `c` reject with a comment: type one line saying what to do instead, Enter sends it to the agent
+  as the result of the call, Esc goes back. "Always allow" adds a session-only rule: by tool name for file/refactoring tools, by exact
   arguments for shell, git, `delete_path` and `delete_paths`. Denied shell commands are rejected without asking. Shell runs have a timeout and an output cap.
 - `copy_path`, `move_path` (also renames) and `delete_path` work on files and whole directories. The approval prompt lists what is
   affected and warns about files ignored by git, which `/undo` cannot restore. An existing file is replaced only with `overwrite`,

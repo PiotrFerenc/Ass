@@ -8,7 +8,11 @@ namespace Ass.Cli.Ui;
 /// <param name="ContextHigh">The fill is close to the point where compaction is offered.</param>
 /// <param name="Branch">Git branch, or "@commit" with a detached HEAD; null outside a repository.</param>
 public sealed record StatusBarContent(string Model, AgentMode Mode, string Workspace, string? Usage = null, int? Context = null, bool ContextHigh = false,
-    string? Branch = null, int TodosDone = 0, int TodosTotal = 0);
+    string? Branch = null, int TodosDone = 0, int TodosTotal = 0,
+    TypedText? Typed = null);
+
+/// <summary>What the user typed while a turn runs: the unsent text and the number of messages waiting.</summary>
+public sealed record TypedText(string Draft, int Queued);
 
 /// <summary>
 /// nvim-style statusline pinned to the last terminal row: a coloured mode chip (PLAN / EXECUTE), the model on the left, the state of
@@ -29,6 +33,7 @@ public sealed class StatusBar
     private bool _wanted;            // between Enable and Disable, also while the terminal is too small
     private bool _enabled;           // the scroll region is set and the bar can be drawn
     private bool _exitHooked;
+    private bool _typedShown;        // the row above the bar is in use
     private (int Height, int Width) _applied;   // the size the screen was last laid out for
 
     public StatusBar(TextWriter output, Theme theme, bool active, Func<int> height, Func<int> width)
@@ -98,7 +103,10 @@ public sealed class StatusBar
 
     private void Draw(StringBuilder sb, StatusBarContent content, int h, int width)
     {
-        sb.Append($"{Esc}7{Esc}[1;{h - 2}r{Esc}[{h};1H{Esc}[2K");
+        sb.Append($"{Esc}7{Esc}[1;{h - 2}r");
+        if (content.Typed is not null || _typedShown) sb.Append($"{Esc}[{h - 1};1H{Esc}[2K{Typed(content.Typed, width)}");
+        _typedShown = content.Typed is not null;
+        sb.Append($"{Esc}[{h};1H{Esc}[2K");
         var plan = content.Mode == AgentMode.Plan;
         var chip = plan ? " PLAN " : " EXECUTE ";
         var (left, right, gap) = Layout(chip, content, width);
@@ -118,6 +126,24 @@ public sealed class StatusBar
         sb.Append(fg).Append(left).Append(' ', gap);
         foreach (var (text, warn) in right) sb.Append(warn ? warnOn + text + warnOff : text);
         sb.Append($"{Esc}[0m{Esc}8");
+    }
+
+    /// <summary>One row: how many messages wait and the end of the unsent text, where the user is typing.</summary>
+    private string Typed(TypedText? typed, int width)
+    {
+        if (typed is null) return "";
+        var queued = typed.Queued > 0 ? $"{typed.Queued} queued  " : "";
+        var room = width - 1 - queued.Length - _theme.Prompt.Length;
+        var text = TerminalText.OneLine(typed.Draft);
+        if (Band.Cells(text) > room)
+        {
+            var runes = text.EnumerateRunes().ToList();
+            var used = Band.Cells(_theme.Ellipsis);
+            var from = runes.Count;
+            while (from > 0 && used + Band.Cells(runes[from - 1].ToString()) <= room) used += Band.Cells(runes[--from].ToString());
+            text = _theme.Ellipsis + string.Concat(runes.Skip(from));
+        }
+        return $"{Esc}[2m{queued}{Esc}[22m{(typed.Draft.Length > 0 ? _theme.Prompt + text : "")}";
     }
 
     private static string Foreground(Color c) => $"{Esc}[38;2;{c.R};{c.G};{c.B}m";

@@ -25,7 +25,8 @@ public sealed class ChatLoop(
     SlashServices? services = null,
     ISettingsProvider? settings = null,
     SessionJournal? journal = null,
-    TerminalNotifier? notifier = null)
+    TerminalNotifier? notifier = null,
+    TypeAhead? typeAhead = null)
 {
     private bool _gapWritten;
 
@@ -53,6 +54,7 @@ public sealed class ChatLoop(
     public async Task RunAsync(CancellationToken ct)
     {
         input.OnToggleMode = ToggleMode;
+        if (typeAhead is not null) typeAhead.Changed = () => statusBar?.Refresh();
         using (gate.Enter()) statusBar?.Enable();
         using (gate.Enter()) Banner.Render(console, theme, session.Model, session.Mode, workspaceRoot, settings is null ? default : (await settings.LoadAsync(CancellationToken.None).ConfigureAwait(false)).Banner);
         try
@@ -67,7 +69,7 @@ public sealed class ChatLoop(
                     if (notifier is not null) notifier.Enabled = current.Notifications;
                 }
                 using (gate.Enter()) { WriteRule(); statusBar?.Paint(); }
-                var line = await input.ReadAsync(theme.Prompt, linked.Token).ConfigureAwait(false);
+                var line = NextQueued() ?? await input.ReadAsync(theme.Prompt, linked.Token).ConfigureAwait(false);
                 if (line is null) break;                       // EOF (Ctrl+D) or exit requested
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
@@ -91,10 +93,16 @@ public sealed class ChatLoop(
                     KeyPrompt.Band(console, theme, "Token budget exceeded: turn refused. Use /budget reset, /clear or /resume to continue.");
                     continue;
                 }
-                await RunTurnAsync(prompt, ct).ConfigureAwait(false);
-                await CheckBudgetAsync(ct).ConfigureAwait(false);
-                await WarnContextAsync(ct).ConfigureAwait(false);
-                HintLearn();
+                typeAhead?.Begin();
+                try
+                {
+                    var finished = await RunTurnAsync(prompt, ct).ConfigureAwait(false);
+                    await CheckBudgetAsync(ct).ConfigureAwait(false);
+                    await WarnContextAsync(ct).ConfigureAwait(false);
+                    HintLearn();
+                    if (!finished || usage is { Blocked: true }) typeAhead?.Unqueue();
+                }
+                finally { if (typeAhead is not null) await typeAhead.EndAsync().ConfigureAwait(false); }
             }
         }
         finally
@@ -102,6 +110,27 @@ public sealed class ChatLoop(
             input.SaveHistory();
             statusBar?.Disable();
         }
+    }
+
+    /// <summary>
+    /// The next message queued during a turn, written as if it had been typed at the prompt; null when the user is to be asked. Unsent
+    /// text goes into the line editor, and so does a queued command: it may start a program that reads the keyboard (an editor), which
+    /// must not happen while a key read of the last turn is still in flight.
+    /// </summary>
+    private string? NextQueued()
+    {
+        if (typeAhead is null) return null;
+        var next = typeAhead.TakeNext();
+        if (next is null || next.StartsWith('/'))
+        {
+            input.InitialText = next ?? typeAhead.TakeDraft();
+            return null;
+        }
+        input.Remember(next);
+        using var _ = gate.Enter();
+        console.Write(new Text(theme.Prompt + string.Join("\n... ", next.Split('\n').Select(l => VisibleText.Line(l)))));
+        console.WriteLine();
+        return next;
     }
 
     /// <summary>After a turn with several failed or rejected steps: suggest /learn (once per batch of signals).</summary>
@@ -119,7 +148,7 @@ public sealed class ChatLoop(
     private async Task WarnContextAsync(CancellationToken ct)
     {
         if (usage?.TakeContextWarning() is not { } pct) return;
-        using var _ = await gate.EnterAsync(ct).ConfigureAwait(false);
+        using var _ = await gate.EnterPromptAsync(ct).ConfigureAwait(false);
         if (!usage.CompactionEnabled)
         {
             KeyPrompt.Band(console, theme, $"{theme.Bullet} context  about {pct}% of the context window is used; consider /compact or /clear to start a new session");
@@ -143,7 +172,7 @@ public sealed class ChatLoop(
     private async Task CheckBudgetAsync(CancellationToken ct)
     {
         if (usage is not { OverBudget: true, Budget: { } budget }) return;
-        using var _ = await gate.EnterAsync(ct).ConfigureAwait(false);
+        using var _ = await gate.EnterPromptAsync(ct).ConfigureAwait(false);
         KeyPrompt.Band(console, theme, $"{theme.Bullet} budget  {SessionUsage.Compact(usage.BudgetUsed)} of {SessionUsage.Compact(budget)} tokens used");
         if (await KeyPrompt.ConfirmAsync(console, theme, "Token budget exceeded. Continue?", ct).ConfigureAwait(false))
         {
@@ -158,11 +187,13 @@ public sealed class ChatLoop(
         console.WriteLine();
     }
 
-    private async Task RunTurnAsync(string prompt, CancellationToken ct)
+    /// <summary>False when the turn was cancelled or failed.</summary>
+    private async Task<bool> RunTurnAsync(string prompt, CancellationToken ct)
     {
         using var scope = cancellation.BeginTurn(ct);
         journal?.RecordUser(prompt);
         using (gate.Enter()) console.WriteLine();   // gap between the user's input and the response
+        var failed = false;
         events.BeginTurn();                          // also starts the "Thinking…" animation
         try
         {
@@ -184,11 +215,13 @@ public sealed class ChatLoop(
         }
         catch (Exception ex)
         {
+            failed = true;
             using var _ = gate.Enter();
             console.Write(new Text($"{theme.Cross} Turn failed: {ex.Message}", theme.Error));
             console.WriteLine();
         }
         using (gate.Enter()) console.WriteLine();   // gap below the response
         _gapWritten = true;
+        return !failed && events.LastError is null && !scope.Token.IsCancellationRequested;
     }
 }

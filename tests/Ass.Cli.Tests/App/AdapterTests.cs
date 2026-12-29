@@ -364,6 +364,17 @@ public class AdapterTests
     }
 
     [Fact]
+    public void A_rejected_call_is_reported_once_and_never_as_done()
+    {
+        var c = T.Console();
+        var sut = new AgentEventRenderer(c, T.Theme(c), new ConsoleGate(), new Sink(), new WorkspaceInvalidator(new FakeWorkspace()));
+        sut.Render(new ApprovalResolved("r", "run_shell", Ass.Agent.Runtime.ApprovalDecision.Reject));
+        sut.Render(new ToolCallCompleted("c", "run_shell", "Tool call invocation rejected. Rejected by the user.", false));
+        Assert.Contains("rejected", c.Output);
+        Assert.DoesNotContain(T.Theme(c).Check, c.Output);
+    }
+
+    [Fact]
     public void History_pruning_is_shown_as_one_dim_line()
     {
         var c = T.Console();
