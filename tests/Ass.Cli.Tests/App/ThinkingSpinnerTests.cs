@@ -129,4 +129,34 @@ public class ThinkingSpinnerTests
         Assert.Contains("Thinking", c.Output);
         Assert.Contains("1m15s", c.Output);
     }
+
+    private sealed class Presenter(Spectre.Console.IAnsiConsole console) : IApprovalPresenter
+    {
+        public Task<Ass.Cli.Ui.ApprovalDecision> RequestApprovalAsync(ApprovalRequest request, CancellationToken cancellationToken = default)
+        {
+            console.Profile.Out.Writer.Write("PROMPT\n");
+            return Task.FromResult(new Ass.Cli.Ui.ApprovalDecision(ApprovalChoice.Accept));
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Let me check")]
+    public async Task Prompt_that_overtakes_its_event_starts_on_a_line_of_its_own(string? text)
+    {
+        var c = T.Console();
+        var gate = new ConsoleGate();
+        var sut = new AgentEventRenderer(c, T.Theme(c), gate, new Sink(), new WorkspaceInvalidator(new FakeWorkspace()), animate: true);
+        sut.BeginTurn();
+        if (text is not null) sut.Render(new TextDelta(text));
+        var request = new ToolApprovalRequest("r", "run_shell", null, null);
+
+        await new ApprovalHandlerAdapter(new Presenter(c), gate).DecideAsync(request, default);   // ApprovalRequested is not rendered yet
+
+        Assert.EndsWith((text is null ? Clear : text + "\n") + "PROMPT\n", c.Output);
+        var mark = c.Output.Length;
+        sut.Render(new ApprovalRequested(request));
+        Assert.Equal(mark, c.Output.Length);   // and the late event leaves the prompt alone
+        sut.EndTurn();
+    }
 }

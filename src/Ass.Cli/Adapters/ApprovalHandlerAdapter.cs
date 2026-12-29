@@ -13,7 +13,7 @@ public sealed class ApprovalHandlerAdapter(IApprovalPresenter presenter, Console
         var label = narrow ? "Always allow this exact call (this session)"
             : $"Always allow {request.ToolName} (this session)";
         var ui = new ApprovalRequest(request.ToolName, ToolArguments.Summarize(request.Arguments, 120), request.DiffText, label);
-        using var _ = await gate.EnterAsync(ct).ConfigureAwait(false);
+        using var _ = await gate.EnterPromptAsync(ct).ConfigureAwait(false);
         var decision = await presenter.RequestApprovalAsync(ui, ct).ConfigureAwait(false);
         return Map(decision.Choice, narrow);
     }

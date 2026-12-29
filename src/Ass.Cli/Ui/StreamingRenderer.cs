@@ -494,34 +494,42 @@ public sealed partial class StreamingRenderer
 
     // ---- tool status ----
 
+    /// <summary>Left margin of everything about tool calls; the user's and the agent's text starts at column 0.</summary>
+    public const int ToolIndent = 2;
+
+    /// <summary>Writes a tool line behind the margin; the rows of a line that wraps keep the margin too.</summary>
+    private void WriteToolLine(Paragraph line) => _console.Write(new Padder(line, new Padding(ToolIndent, 0, 0, 0)));
+
     public void RenderToolCall(ToolCallStatus s)
     {
         var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
         var dur = s.Duration is { } d ? $" {FormatDuration(d)}" : "";
+        var line = new Paragraph();
         switch (s.State)
         {
             case ToolCallState.Started:
-                _console.Write(new Text($"{_theme.Bullet} {s.ToolName}{args} {_theme.Ellipsis}", _theme.Dim));
+                line.Append($"{_theme.Bullet} {s.ToolName}{args} {_theme.Ellipsis}", _theme.Dim);
                 break;
             case ToolCallState.Completed:
-                _console.Write(new Text($"{_theme.Check} ", _theme.Success));
-                _console.Write(new Text($"{s.ToolName}{args}{dur}", _theme.Dim));
+                line.Append($"{_theme.Check} ", _theme.Success);
+                line.Append($"{s.ToolName}{args}{dur}", _theme.Dim);
                 break;
             default:
-                _console.Write(new Text($"{_theme.Cross} {s.ToolName}{args} failed", _theme.Error));
-                if (!string.IsNullOrWhiteSpace(s.Error)) _console.Write(new Text($": {Truncate(s.Error!, 160)}", _theme.Error));
-                _console.Write(new Text(dur, _theme.Dim));
+                line.Append($"{_theme.Cross} {s.ToolName}{args} failed", _theme.Error);
+                if (!string.IsNullOrWhiteSpace(s.Error)) line.Append($": {Truncate(s.Error!, 160)}", _theme.Error);
+                line.Append(dur, _theme.Dim);
                 break;
         }
-        _console.WriteLine();
+        WriteToolLine(line);
     }
 
     /// <summary>Collapsed line for a run of successful calls of the same tool, e.g. "✓ read_file ×5".</summary>
     public void RenderToolGroup(string toolName, int count)
     {
-        _console.Write(new Text($"{_theme.Check} ", _theme.Success));
-        _console.Write(new Text($"{toolName} {(_theme.Unicode ? "×" : "x")}{count}", _theme.Dim));
-        _console.WriteLine();
+        var line = new Paragraph();
+        line.Append($"{_theme.Check} ", _theme.Success);
+        line.Append($"{toolName} {(_theme.Unicode ? "×" : "x")}{count}", _theme.Dim);
+        WriteToolLine(line);
     }
 
     /// <summary>Moves the cursor to the start of the line <c>rows</c> above and erases from there down.</summary>
@@ -532,7 +540,7 @@ public sealed partial class StreamingRenderer
     {
         var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
         var dur = s.Duration is { } d ? $" {FormatDuration(d)}" : "";
-        return 2 + s.ToolName.Length + args.Length + dur.Length;
+        return ToolIndent + 2 + s.ToolName.Length + args.Length + dur.Length;
     }
 
     /// <summary>Redraws a running tool as a single in-place line (no newline) with a spinner frame; <c>frame</c> null = static bullet.</summary>
@@ -540,7 +548,7 @@ public sealed partial class StreamingRenderer
     {
         var glyph = frame is { } f ? SpinnerGlyph(f) : _theme.Bullet;
         var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
-        RenderInPlace(glyph, $" {s.ToolName}{args} {_theme.Ellipsis}");
+        RenderInPlace(glyph, $" {s.ToolName}{args} {_theme.Ellipsis}", ToolIndent);
     }
 
     /// <summary>Redraws the in-place "waiting for the model" line: spinner frame, label and, from one second on, the elapsed time.</summary>
@@ -556,11 +564,12 @@ public sealed partial class StreamingRenderer
         return frames[frame % frames.Length].ToString();
     }
 
-    private void RenderInPlace(string glyph, string body)
+    private void RenderInPlace(string glyph, string body, int indent = 0)
     {
         ClearLine();
+        if (indent > 0) _console.Write(new Text(new string(' ', indent)));
         _console.Write(new Text(glyph, _theme.Accent));
-        _console.Write(new Text(Truncate(body, Math.Max(10, _console.Profile.Width - 3)), _theme.Dim));
+        _console.Write(new Text(Truncate(body, Math.Max(10, _console.Profile.Width - 3 - indent)), _theme.Dim));
     }
 
     /// <summary>Removes the in-place tool line so the final status can take its place.</summary>

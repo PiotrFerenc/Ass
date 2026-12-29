@@ -43,6 +43,7 @@ public sealed class AgentEventRenderer(
     public void BeginTurn()
     {
         using var _ = gate.Enter();
+        gate.BeforePrompt = MakeRoomForPrompt;
         ClearSpinner();
         _stream = new StreamingRenderer(console, theme);
         _calls.Clear();
@@ -58,9 +59,19 @@ public sealed class AgentEventRenderer(
     public void EndTurn()
     {
         using var _ = gate.Enter();
+        gate.BeforePrompt = null;
         ClearSpinner();
         _thinkingSince = null;
         LeaveUnfinished();
+    }
+
+    /// <summary>A prompt is about to write (the gate is held by it): leave the cursor at the start of an empty line.</summary>
+    private void MakeRoomForPrompt()
+    {
+        ClearSpinner();
+        _thinkingSince = null;
+        _group = null;   // the prompt's rows end up below the group: it can no longer be rewound
+        _stream.Complete();
     }
 
     /// <summary>True while the cursor is still on the spinner line, i.e. nobody else wrote since its last frame (+1 = this Enter).</summary>
@@ -174,7 +185,7 @@ public sealed class AgentEventRenderer(
                 RenderCompleted(status, cleanSlot);
                 if (invalidator.OnToolCompleted(c.CallId, c.ToolName))
                 {
-                    Dim("  workspace is being rechecked against the disk");
+                    Dim("    workspace is being rechecked against the disk");
                     _group = null;
                 }
                 break;
@@ -211,7 +222,7 @@ public sealed class AgentEventRenderer(
                     (hp.Characters > 0 ? $": about {SessionUsage.Compact(hp.Characters)} characters freed" : ""));
                 break;
             case ApprovalResolved r when r.Decision == AgentDecision.Reject:
-                { console.Write(new Text($"{theme.Cross} ", theme.Error)); Dim($"{r.ToolName} rejected"); }
+                { console.Write(new Text($"{new string(' ', StreamingRenderer.ToolIndent)}{theme.Cross} ", theme.Error)); Dim($"{r.ToolName} rejected"); }
                 break;
             case VerificationRequested:
                 _stream.Complete();
