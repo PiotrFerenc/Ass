@@ -42,7 +42,10 @@ internal static class ShellProcess
             var bash = File.Exists("/bin/bash") ? "/bin/bash" : File.Exists("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/sh";
             if (OwnGroup) { psi.FileName = SetsidPath; psi.ArgumentList.Add(bash); }
             else psi.FileName = bash;
-            psi.ArgumentList.Add("-c"); psi.ArgumentList.Add(command);
+            // Both streams go to one pipe: read from two, a late error could end up in front of output written before it.
+            // The command is an argument of its own, so nothing in it can change what the wrapper does.
+            psi.ArgumentList.Add("-c"); psi.ArgumentList.Add("exec \"$0\" -c \"$1\" 2>&1");
+            psi.ArgumentList.Add(bash); psi.ArgumentList.Add(command);
         }
         psi.Environment.Clear();
         foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables())
