@@ -19,17 +19,17 @@ public class WorktreeServiceTests
         return r;
     }
 
-    private static async Task<Worktree> CreateAsync(TestRepo r)
+    private static async Task<Worktree> CreateAsync(TestRepo r, string? from = null)
     {
-        var w = await Service(r).CreateAsync(default);
+        var w = await Service(r).CreateAsync(from, default);
         Assert.True(w.IsSuccess, w.Error?.ToString());
         return w.Value;
     }
 
     /// <summary>One sub-agent from start to end: a copy, an edit in it, the change collected, the copy removed.</summary>
-    private static async Task<WorktreeChange> ChangeAsync(TestRepo r, Action<string> edit)
+    private static async Task<WorktreeChange> ChangeAsync(TestRepo r, Action<string> edit, string? from = null)
     {
-        var w = await CreateAsync(r);
+        var w = await CreateAsync(r, from);
         edit(w.RootPath);
         var c = await Service(r).CollectAsync(w, default);
         await Service(r).RemoveAsync(w);
@@ -197,14 +197,95 @@ public class WorktreeServiceTests
     }
 
     [Fact]
-    public async Task Outside_a_repository_creating_fails_and_a_cleared_change_is_unknown()
+    public async Task Outside_a_repository_creating_fails()
     {
         using var none = new TestRepo();
-        Assert.True((await Service(none).CreateAsync(default)).IsFailure);
+        Assert.True((await Service(none).CreateAsync(null, default)).IsFailure);
+    }
 
+    [Fact]
+    public async Task A_change_outlives_the_program_and_is_gone_once_applied()
+    {
         using var r = await NewRepoAsync();
-        var c = await ChangeAsync(r, root => File.WriteAllText(Path.Combine(root, "n.txt"), "n"));
-        Service(r).Clear();
+        var c = await ChangeAsync(r, root => File.WriteAllText(Path.Combine(root, "n.txt"), "n\n"));
+        r.Run("gc", "--prune=now", "--quiet");
+        using var next = r.NewServices();
+        var later = next.GetRequiredService<IWorktreeService>();
+        Assert.Contains("+n\n", (await later.PreviewAsync([c.Id], default)).Value);
+        Assert.True((await later.ApplyAsync([c.Id], default)).IsSuccess);
+        Assert.Equal("n\n", r.Read("n.txt"));
+        Assert.Equal("", r.Run("for-each-ref", WorktreeService.RefPrefix));
         Assert.Equal("worktree.unknown_change", (await Service(r).PreviewAsync([c.Id], default)).Error!.Code);
+    }
+
+    [Theory]
+    [InlineData("edit-../../heads/main")] [InlineData("edit-00000000")] [InlineData("--all")]
+    public async Task An_id_that_is_none_is_unknown(string id)
+    {
+        using var r = await NewRepoAsync();
+        Assert.Equal("worktree.unknown_change", (await Service(r).ApplyAsync([id], default)).Error!.Code);
+        Assert.Equal("worktree.unknown_change", (await Service(r).CreateAsync(id, default)).Error!.Code);
+    }
+
+    [Fact]
+    public async Task Old_changes_and_those_beyond_the_capacity_are_forgotten()
+    {
+        using var r = await NewRepoAsync();
+        var tree = r.Run("rev-parse", "HEAD^{tree}").Trim();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string Aged(long at)
+        {
+            r.Write("obj.tmp", $"tree {tree}\nauthor t <t@example.invalid> {at} +0000\ncommitter t <t@example.invalid> {at} +0000\n\nx\n");
+            var sha = r.Run("hash-object", "-t", "commit", "-w", "obj.tmp").Trim();
+            File.Delete(r.Path_("obj.tmp"));
+            return sha;
+        }
+        r.Run("update-ref", WorktreeService.RefPrefix + "edit-0000dead", Aged(now - (long)WorktreeService.KeepFor.TotalSeconds - 60));
+        for (var i = 1; i <= WorktreeService.Capacity; i++) r.Run("update-ref", WorktreeService.RefPrefix + $"edit-{i:x8}", Aged(now - 1000 + i));
+
+        var c = await ChangeAsync(r, root => File.WriteAllText(Path.Combine(root, "n.txt"), "n"));
+
+        var left = r.Run("for-each-ref", "--format=%(refname:lstrip=3)", WorktreeService.RefPrefix).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(WorktreeService.Capacity, left.Length);
+        Assert.Contains(c.Id, left);
+        Assert.DoesNotContain("edit-0000dead", left);
+        Assert.DoesNotContain("edit-00000001", left);
+        Assert.Contains("edit-00000002", left);
+    }
+
+    [Fact]
+    public async Task Work_can_be_continued_on_the_current_workspace_and_the_new_change_replaces_the_old_one()
+    {
+        using var r = await NewRepoAsync();
+        var half = await ChangeAsync(r, root => { Replace(root, "a.txt", "line 3\n", "ONE\n"); File.WriteAllText(Path.Combine(root, "n.txt"), "half\n"); });
+        r.Write("a.txt", r.Read("a.txt").Replace("line 15\n", "USER\n"));   // the user went on meanwhile
+
+        var whole = await ChangeAsync(r, root =>
+        {
+            var text = File.ReadAllText(Path.Combine(root, "a.txt"));
+            Assert.Contains("ONE\n", text);
+            Assert.Contains("USER\n", text);
+            Assert.Equal(" M a.txt\n?? n.txt\n", r.Run("-C", root, "status", "--porcelain"));   // the earlier work shows as uncommitted, the user's does not
+            File.WriteAllText(Path.Combine(root, "n.txt"), "whole\n");
+        }, half.Id);
+
+        Assert.Equal([new("a.txt", 'M', 1, 1), new WorktreeFile("n.txt", 'A', 1, 0)], whole.Files);
+        Assert.Equal("worktree.unknown_change", (await Service(r).PreviewAsync([half.Id], default)).Error!.Code);
+        Assert.True((await Service(r).ApplyAsync([whole.Id], default)).IsSuccess);
+        Assert.Equal("whole\n", r.Read("n.txt"));
+        Assert.Contains("ONE\n", r.Read("a.txt"));
+        Assert.Contains("USER\n", r.Read("a.txt"));
+    }
+
+    [Fact]
+    public async Task Work_that_conflicts_with_the_workspace_cannot_be_continued_and_is_kept()
+    {
+        using var r = await NewRepoAsync();
+        var half = await ChangeAsync(r, root => Replace(root, "a.txt", "line 3\n", "ONE\n"));
+        var before = r.Read("a.txt");
+        r.Write("a.txt", before.Replace("line 3\n", "USER\n"));
+        Assert.Equal("worktree.conflict", (await Service(r).CreateAsync(half.Id, default)).Error!.Code);
+        r.Write("a.txt", before);
+        Assert.True((await Service(r).ApplyAsync([half.Id], default)).IsSuccess);
     }
 }

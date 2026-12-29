@@ -27,9 +27,10 @@ internal sealed class TestComposition : IAsyncDisposable
     public string UserSkills => Path.Combine(Root, "user-skills");
 
     /// <param name="configure">Last word on the registrations (e.g. another chat client); runs before the container is built.</param>
-    public TestComposition(Action<IServiceCollection>? configure = null)
+    /// <param name="root">Workspace of an earlier composition (see <see cref="Restart"/>); default: a new temporary directory.</param>
+    public TestComposition(Action<IServiceCollection>? configure = null, string? root = null)
     {
-        Root = Path.Combine(Path.GetTempPath(), "ass-cli-tests-" + Guid.NewGuid().ToString("N"));
+        Root = root ?? Path.Combine(Path.GetTempPath(), "ass-cli-tests-" + Guid.NewGuid().ToString("N"));
         var prog = Path.Combine(Root, "prog");
         Directory.CreateDirectory(prog);
         File.WriteAllText(Path.Combine(prog, "appsettings.json"), """{"Ass":{"Provider":"openai","Model":"m1","ApiKey":"keep"}}""");
@@ -42,6 +43,9 @@ internal sealed class TestComposition : IAsyncDisposable
         configure?.Invoke(services);
         Services = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
+
+    /// <summary>What the next start of the program sees: new services over the same directory.</summary>
+    public TestComposition Restart() => new(root: Root);
 
     public T Get<T>() where T : notnull => Services.GetRequiredService<T>();
 
