@@ -104,7 +104,7 @@ public sealed class SessionJournal
                 case ApprovalResolved r when r.Decision == ApprovalDecision.Reject:
                     FlushAssistant();
                     _rejected++;
-                    Add($"USER REJECTED the call to {r.ToolName} (the agent proposed something the user did not want)");
+                    Add($"USER REJECTED the call to {r.ToolName} (the agent proposed something the user did not want){(r.Comment is null ? "" : $"; the user wrote: {OneLine(r.Comment, 300)}")}");
                     return;
                 case LessonsRecalled lr:
                     foreach (var id in lr.Ids ?? []) if (!_recalled.Contains(id)) _recalled.Add(id);

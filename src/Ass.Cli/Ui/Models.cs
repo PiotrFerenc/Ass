@@ -13,9 +13,22 @@ public sealed record ToolCallStatus(string ToolName, string? ArgumentsSummary, T
 
 public enum ApprovalChoice { Accept, Reject, AlwaysAllow }
 
-public sealed record ApprovalRequest(string ToolName, string ArgumentsSummary, string? Diff = null, string? AlwaysAllowLabel = null);
+/// <summary>How the preview of an approval request is shown.</summary>
+public enum PreviewKind
+{
+    /// <summary>Unified diffs, possibly with other lines between them.</summary>
+    Diff,
+    /// <summary>Anything else, shown as it is.</summary>
+    Text,
+    /// <summary>A command: like <see cref="Text"/>, but never folded, so that nothing is run unseen.</summary>
+    Command,
+}
 
-public sealed record ApprovalDecision(ApprovalChoice Choice, string? Message = null)
+public sealed record ApprovalRequest(string ToolName, string ArgumentsSummary, string? Diff = null, string? AlwaysAllowLabel = null, PreviewKind Kind = PreviewKind.Diff);
+
+/// <param name="Message">Why the prompt decided this way.</param>
+/// <param name="Comment">What the user typed for the model when rejecting the call.</param>
+public sealed record ApprovalDecision(ApprovalChoice Choice, string? Message = null, string? Comment = null)
 {
     public bool IsApproved => Choice is ApprovalChoice.Accept or ApprovalChoice.AlwaysAllow;
 }

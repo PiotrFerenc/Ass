@@ -93,6 +93,20 @@ internal static class ToolArgs
     }
 }
 
+/// <summary>
+/// What kind of text <see cref="ToolApprovalRequest.DiffText"/> is. It is decided by the tool, never by looking at the text: a shell command
+/// or a task description may contain anything, also something that looks like a diff.
+/// </summary>
+public static class ApprovalPreview
+{
+    /// <summary>The text contains unified diffs, possibly with other lines between them.</summary>
+    public static bool HasDiff(string toolName) => toolName is ToolNames.WriteFile or ToolNames.EditFile or ToolNames.EditFiles or ToolNames.ApplyRefactoring
+        or ToolNames.ApplySyntaxEdit or ToolNames.ApplyProjectEdit or ToolNames.ApplyDelegatedEdits or ToolNames.GitCommit;
+
+    /// <summary>The text is what will be executed and must never be folded.</summary>
+    public static bool IsCommand(string toolName) => toolName is ToolNames.RunShell or ToolNames.ShellStart;
+}
+
 /// <summary>Shows the user what will happen before they approve (FR-A2): file diffs, stored refactoring diffs, git summary, shell command.</summary>
 internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCache cache) : IApprovalPreviewProvider
 {
@@ -174,7 +188,12 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     return $"Create branch '{ToolArgs.Str(arguments, "name")}' and switch to it.";
                 case ToolNames.RunShell:
                 case ToolNames.ShellStart:
-                    return ToolArgs.Str(arguments, "command");
+                {
+                    // The title is cut, so a directory other than the root is part of the text: the same command does something else there.
+                    var command = ToolArgs.Str(arguments, "command");
+                    return command is not null && ToolArgs.Str(arguments, "working_directory") is { } dir && !string.IsNullOrWhiteSpace(dir)
+                        ? $"In directory {dir.ReplaceLineEndings(" ")}:\n{command}" : command;
+                }
                 default:
                     return null;
             }
@@ -195,13 +214,16 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
         var stagedTask = mediator.Send(new GetGitDiffQuery(null, true), ct).AsTask();
         var workingTask = mediator.Send(new GetGitDiffQuery(null, false), ct).AsTask();
         await Task.WhenAll(statusTask, stagedTask, workingTask).ConfigureAwait(false);
-        var parts = new List<string> { $"Commit message: {message}" };
+        var parts = new List<string> { $"Commit message: {IndentRest(message)}" };
         var status = await statusTask.ConfigureAwait(false);
         if (status.IsSuccess) parts.Add(ToolOutput.Lines(status.Value.Entries.Select(e => $"{e.Status} {e.Path}"), "No changed files."));
         foreach (var diff in new[] { await stagedTask.ConfigureAwait(false), await workingTask.ConfigureAwait(false) })
             if (diff.IsSuccess && !string.IsNullOrWhiteSpace(diff.Value)) parts.Add(ToolOutput.Bound(diff.Value, 10_000));
         return string.Join("\n\n", parts);
     }
+
+    /// <summary>The further lines of the message are indented (as git log does), so that none of them can pass for a line of the diff below it.</summary>
+    private static string? IndentRest(string? message) => message?.ReplaceLineEndings("\n").Replace("\n", "\n    ");
 }
 
 /// <summary>Tools whose approval never becomes a rule for the whole tool.</summary>

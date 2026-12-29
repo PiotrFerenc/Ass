@@ -333,15 +333,17 @@ internal sealed class AgentRunner(
                     var request = new ToolApprovalRequest(req.RequestId, toolName, args, diff);
                     await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
                     // Enforced here, where standing rules are created, not only in the prompt: no approval handler can make a destructive call permanent.
-                    var decision = Tools.StandingApproval.Narrow(await approvals.DecideAsync(request, ct).ConfigureAwait(false), toolName);
-                    await writer.WriteAsync(new ApprovalResolved(req.RequestId, toolName, decision), CancellationToken.None).ConfigureAwait(false);
+                    var answer = await approvals.AnswerAsync(request, ct).ConfigureAwait(false);
+                    var decision = Tools.StandingApproval.Narrow(answer.Decision, toolName);
+                    var comment = RejectionComment(answer);
+                    await writer.WriteAsync(new ApprovalResolved(req.RequestId, toolName, decision, comment), CancellationToken.None).ConfigureAwait(false);
                     if (decision == ApprovalDecision.Reject) rejected.Add(req.ToolCall.CallId);
                     responses.Add(decision switch
                     {
                         ApprovalDecision.Approve => req.CreateResponse(true),
                         ApprovalDecision.AlwaysApproveTool => req.CreateAlwaysApproveToolResponse(),
                         ApprovalDecision.AlwaysApproveToolWithArguments => req.CreateAlwaysApproveToolWithArgumentsResponse(),
-                        _ => req.CreateResponse(false, "Rejected by the user."),
+                        _ => req.CreateResponse(false, RejectionReason(comment)),
                     });
                 }
                 messages = [new ChatMessage(ChatRole.User, responses)];
@@ -484,11 +486,22 @@ internal sealed class AgentRunner(
         if (string.Equals(before, after, StringComparison.OrdinalIgnoreCase) || string.Equals(after, "plan", StringComparison.OrdinalIgnoreCase)) return;
         var request = new ToolApprovalRequest(callId, ModeSetTool, new Dictionary<string, object?> { ["mode"] = after }, $"Switch the agent from '{before}' to '{after}' mode (allows changing files and running commands).");
         await writer.WriteAsync(new ApprovalRequested(request), CancellationToken.None).ConfigureAwait(false);
-        var decision = await approvals.DecideAsync(request, ct).ConfigureAwait(false);
-        await writer.WriteAsync(new ApprovalResolved(callId, ModeSetTool, decision), CancellationToken.None).ConfigureAwait(false);
-        if (decision != ApprovalDecision.Reject) return;
+        var answer = await approvals.AnswerAsync(request, ct).ConfigureAwait(false);
+        var comment = RejectionComment(answer);
+        await writer.WriteAsync(new ApprovalResolved(callId, ModeSetTool, answer.Decision, comment), CancellationToken.None).ConfigureAwait(false);
+        if (answer.Decision != ApprovalDecision.Reject) return;
         await modes.SetModeAsync(handle.Session, before, false, ct).ConfigureAwait(false);
+        // The call has already returned its result, so the comment cannot be its rejection reason: it follows as a message before the next model call.
+        if (comment is not null && agent.GetService<MessageInjectingChatClient>() is { } inject)
+            await inject.EnqueueMessagesAsync(handle.Session, [new ChatMessage(ChatRole.User, $"The switch to '{after}' mode: {RejectionReason(comment)}")], ct).ConfigureAwait(false);
     }
+
+    private static string? RejectionComment(ApprovalAnswer answer) =>
+        answer.Decision == ApprovalDecision.Reject && !string.IsNullOrWhiteSpace(answer.Comment) ? answer.Comment.Trim() : null;
+
+    /// <summary>The rejected call's result. It starts the same with and without a comment: the evals recognise a rejection by it.</summary>
+    internal static string RejectionReason(string? comment) =>
+        comment is null ? "Rejected by the user." : $"Rejected by the user. The user wrote what to do instead: {comment}";
 
     private async Task EmitStateEventsAsync(string toolName, AgentSessionHandle handle, ChannelWriter<AgentEvent> writer, CancellationToken ct)
     {

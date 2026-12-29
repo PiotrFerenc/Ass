@@ -178,7 +178,7 @@ internal static class ExtraCommands
             if (!string.IsNullOrWhiteSpace(combined))
             {
                 ctx.Say("Diff", ctx.Theme.Heading);
-                var hidden = new DiffRenderer(ctx.Console, ctx.Theme).Render(combined, 120);
+                var hidden = new DiffRenderer(ctx.Console, ctx.Theme).Render(combined, 120, fileList: false);   // listed above
                 if (hidden > 0) ctx.Say("  run /diff full to see everything", ctx.Theme.Dim);
             }
 
