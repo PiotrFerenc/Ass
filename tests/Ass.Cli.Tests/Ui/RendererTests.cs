@@ -186,13 +186,13 @@ public class RendererTests
     }
 
     [Fact]
-    public void Table_streamed_char_by_char_and_truncated()
+    public void Table_streamed_char_by_char_and_wrapped()
     {
         var c = T.Console(width: 30);
         var r = new StreamingRenderer(c, T.Theme(c));
         foreach (var ch in "| A | B |\n|--|--|\n| " + new string('x', 80) + " | y |\n") r.Append(ch.ToString());
         r.Complete();
-        Assert.Contains("…", c.Output);
+        Assert.Equal(80, c.Output.Count(ch => ch == 'x'));     // nothing is cut
         Assert.All(c.Output.Split('\n'), l => Assert.True(l.TrimEnd().Length <= 30));
     }
 
@@ -311,4 +311,79 @@ public class RendererTests
         new StreamingRenderer(c, T.Theme(c)).RenderToolGroup("read_file", 5);
         Assert.Contains("v read_file x5", c.Output);
     }
+
+    private static string[] Table(string md, int width = 100)
+    {
+        var c = T.Console(width: width);
+        var r = new StreamingRenderer(c, T.Theme(c));
+        r.Append(md);
+        r.Complete();
+        return c.Output.TrimEnd('\n').Split('\n').Select(l => l.TrimEnd()).ToArray();
+    }
+
+    [Fact]
+    public void Long_cells_wrap_between_words_and_keep_the_columns()
+    {
+        var rows = Table("| Key | Meaning |\n|---|---|\n| a | one two three four five |\n| b | short |\n", width: 21);
+        Assert.Equal(["Key | Meaning", "----+---------------", "a   | one two three", "    | four five", "b   | short"], rows);
+    }
+
+    [Fact]
+    public void Table_columns_are_measured_in_terminal_cells()
+    {
+        var rows = Table("| A | B |\n|---|---|\n| 漢字 | x |\n| ✅ | y |\n| ⚠️ ok | z |\n| 👩‍💻 | w |\n");
+        var bars = rows.Where(r => r.Contains('|')).Select(r => Band.Cells(r[..r.IndexOf('|')])).ToArray();
+        Assert.Equal(5, bars.Length);
+        Assert.Single(bars.Distinct());
+    }
+
+    [Fact]
+    public void Wide_characters_wrap_within_the_column()
+    {
+        var rows = Table("| A | B |\n|---|---|\n| x | " + string.Concat(Enumerable.Repeat("漢⚠️👩‍💻", 20)) + " |\n", width: 24);
+        Assert.All(rows, r => Assert.True(Band.Cells(r) <= 23, r));
+        Assert.Equal(20, rows.Sum(r => r.Split("👩‍💻").Length - 1));   // a joined emoji is never taken apart
+    }
+
+    [Fact]
+    public void Table_respects_the_column_alignment()
+    {
+        var rows = Table("| Name | Count | Mark |\n|:---|---:|:---:|\n| a | 7 | x |\n");
+        Assert.Equal("Name | Count | Mark", rows[0]);
+        Assert.Equal("a    |     7 |  x", rows[2]);
+    }
+
+    [Fact]
+    public void Escaped_pipes_and_pipes_in_inline_code_do_not_split_a_cell()
+    {
+        var rows = Table("| Op | Note |\n|---|---|\n| a \\| b | `x | y` |\n| `c \\| d` | ``e ` | f`` |\n| g ` h | **i** |\n| `**` | k |\n");
+        Assert.Equal("a | b | x | y", rows[2]);
+        Assert.Equal("c | d | e ` | f", rows[3]);
+        Assert.Equal("g ` h | i", rows[4]);
+        Assert.Equal("**    | k", rows[5]);
+    }
+
+    [Fact]
+    public void A_row_of_single_dashes_is_data()
+    {
+        Assert.Equal("-   | -", Table("| Abc | B |\n|---|---|\n| - | - |\n")[2]);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(12)]
+    public void Table_that_cannot_fit_becomes_a_list_of_values(int width)
+    {
+        var rows = Table("| Name | Qty | Where |\n|---|---|---|\n| green apples | 10 | cellar |\n| kiwi | 2 | |\n", width);
+        var text = string.Concat(rows).Replace(" ", "");
+        Assert.Contains("Name:greenapples", text);
+        Assert.Contains("Qty:10", text);
+        Assert.Contains("Name:kiwi", text);
+        if (width == 12) Assert.Equal(["Name: green", "apples", "Qty: 10", "Where:", "cellar", "-----------", "Name: kiwi", "Qty: 2", "Where:"], rows);
+    }
+
+    [Fact]
+    public void Header_without_rows_is_kept_on_a_narrow_terminal() =>
+        Assert.Equal(["Column one", "Column two"], Table("| Column one | Column two |\n|---|---|\n", width: 12));
 }

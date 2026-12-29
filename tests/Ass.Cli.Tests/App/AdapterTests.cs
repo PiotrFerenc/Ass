@@ -15,13 +15,13 @@ namespace Ass.Cli.Tests.App;
 
 public class AdapterTests
 {
-    private sealed class FakePresenter(ApprovalChoice choice) : IApprovalPresenter
+    private sealed class FakePresenter(ApprovalChoice choice, string? comment = null) : IApprovalPresenter
     {
         public ApprovalRequest? Seen { get; private set; }
         public Task<Ass.Cli.Ui.ApprovalDecision> RequestApprovalAsync(ApprovalRequest request, CancellationToken cancellationToken = default)
         {
             Seen = request;
-            return Task.FromResult(new Ass.Cli.Ui.ApprovalDecision(choice));
+            return Task.FromResult(new Ass.Cli.Ui.ApprovalDecision(choice, "why", comment));
         }
     }
 
@@ -41,6 +41,24 @@ public class AdapterTests
         Assert.Equal(tool, presenter.Seen!.ToolName);
         Assert.Equal(req.DiffText, presenter.Seen.Diff);
         Assert.Contains("path=a.cs", presenter.Seen.ArgumentsSummary);
+    }
+
+    [Theory]
+    [InlineData("run_shell", PreviewKind.Command)]
+    [InlineData("shell_start", PreviewKind.Command)]
+    [InlineData("edit_file", PreviewKind.Diff)]
+    [InlineData("git_commit", PreviewKind.Diff)]
+    [InlineData("apply_delegated_edits", PreviewKind.Diff)]
+    [InlineData("delegate_edits", PreviewKind.Text)]
+    [InlineData("delete_paths", PreviewKind.Text)]
+    [InlineData("mode_set", PreviewKind.Text)]
+    public async Task Preview_kind_follows_the_tool_and_only_a_typed_comment_is_passed_on(string tool, PreviewKind kind)
+    {
+        var presenter = new FakePresenter(ApprovalChoice.Reject, "do it differently");
+        var request = new ToolApprovalRequest("r1", tool, null, "text");
+        Assert.Equal(new ApprovalAnswer(AgentDecision.Reject, "do it differently"), await new ApprovalHandlerAdapter(presenter, new ConsoleGate()).AnswerAsync(request, default));
+        Assert.Equal(kind, presenter.Seen!.Kind);
+        Assert.Null((await new ApprovalHandlerAdapter(new FakePresenter(ApprovalChoice.Reject), new ConsoleGate()).AnswerAsync(request, default)).Comment);
     }
 
     [Fact]
@@ -331,10 +349,10 @@ public class AdapterTests
 
         var o = c.Output;
         Assert.Contains("Hello world", o);
-        Assert.Contains("run_shell(command=rm x.cs)", o);
-        Assert.Contains("v run_shell(command=rm x.cs)", o);
+        Assert.Contains("Shell rm x.cs", o);
+        Assert.Contains("v Shell rm x.cs", o);
         Assert.DoesNotContain("completed", o);
-        Assert.Contains("read_file", o);
+        Assert.Contains("Read a.cs failed", o);
         Assert.Contains("failed", o);
         Assert.Contains("write tests", o);
         Assert.Contains("[EXECUTE]", o);
@@ -343,6 +361,17 @@ public class AdapterTests
         Assert.Equal(TodoStatus.Done, sink.Todos[1].Status);
         Assert.Equal(AgentMode.Execute, sink.Mode);
         Assert.Equal(1, ws.Invalidations);
+    }
+
+    [Fact]
+    public void A_rejected_call_is_reported_once_and_never_as_done()
+    {
+        var c = T.Console();
+        var sut = new AgentEventRenderer(c, T.Theme(c), new ConsoleGate(), new Sink(), new WorkspaceInvalidator(new FakeWorkspace()));
+        sut.Render(new ApprovalResolved("r", "run_shell", Ass.Agent.Runtime.ApprovalDecision.Reject));
+        sut.Render(new ToolCallCompleted("c", "run_shell", "Tool call invocation rejected. Rejected by the user.", false));
+        Assert.Contains("rejected", c.Output);
+        Assert.DoesNotContain(T.Theme(c).Check, c.Output);
     }
 
     [Fact]

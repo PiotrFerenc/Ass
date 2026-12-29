@@ -116,7 +116,7 @@ public static class HistoryPruner
             if (call.Name is ToolNames.ReadFile or ToolNames.ReadFiles)
             {
                 // A read_files result goes as a whole, so it stays as long as one of its files is still as it was read.
-                var paths = call.Name == ToolNames.ReadFile ? new[] { Path(call) }.OfType<string>().ToList() : ReadBatch.Paths(call).Select(Normalize).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+                var paths = call.Name == ToolNames.ReadFile ? new[] { Path(call.Arguments?.ToDictionary()) }.OfType<string>().ToList() : ReadBatch.Paths(call).Select(Normalize).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
                 if (paths.Count > 0 && paths.All(p => lastChange.TryGetValue(p, out var changedAt) && changedAt > r.Order))
                     return paths.Count == 1 ? $"'{paths[0]}' was changed after this read" : $"all {paths.Count} files were changed after this read";
                 if (lastSame.TryGetValue(AgentRunner.CallKey(call), out var again) && again > r.Order) return "the same read was repeated later";
@@ -155,33 +155,36 @@ public static class HistoryPruner
     /// text and yields nothing. Writing tools whose result does not list the files (run_shell, nuget_add, openspec_archive) are not
     /// guessed at: a read they made stale is only pruned by age. The old name of a file renamed by a refactoring is not listed either.
     /// </summary>
-    private static IEnumerable<string> ChangedPaths(ResultRef r)
+    private static IEnumerable<string> ChangedPaths(ResultRef r) =>
+        r.Content.Exception is not null || r.Call is not { } call ? [] : ChangedPaths(call.Name, call.Arguments?.ToDictionary(), r.Text);
+
+    /// <summary>The same for a call known by its name, arguments and result text (the CLI counts the files a turn changed with it).</summary>
+    public static IEnumerable<string> ChangedPaths(string toolName, IReadOnlyDictionary<string, object?>? arguments, string result)
     {
-        if (r.Content.Exception is not null || r.Call is not { } call) return [];
-        switch (call.Name)
+        switch (toolName)
         {
-            case ToolNames.EditFile when r.Text.StartsWith("Edited ", StringComparison.Ordinal):
-            case ToolNames.WriteFile when r.Text.StartsWith("Wrote ", StringComparison.Ordinal):
-            case ToolNames.DeletePath when r.Text.StartsWith("Deleted ", StringComparison.Ordinal):
-                return Path(call) is { } path ? [path] : [];
+            case ToolNames.EditFile when result.StartsWith("Edited ", StringComparison.Ordinal):
+            case ToolNames.WriteFile when result.StartsWith("Wrote ", StringComparison.Ordinal):
+            case ToolNames.DeletePath when result.StartsWith("Deleted ", StringComparison.Ordinal):
+                return Path(arguments) is { } path ? [path] : [];
             // Reads of files inside a moved or deleted directory are not matched; they are only pruned by age.
-            case ToolNames.MovePath when r.Text.StartsWith("Moved ", StringComparison.Ordinal):
-                return new[] { Path(call, "source"), Path(call, "destination") }.OfType<string>();
-            case ToolNames.CopyPath when r.Text.StartsWith("Copied ", StringComparison.Ordinal):
-                return Path(call, "destination") is { } copy ? [copy] : [];
-            case ToolNames.EditFiles when r.Text.StartsWith("Edited ", StringComparison.Ordinal):
-                return EditBatch.Paths(call.Arguments?.ToDictionary()).Select(Normalize).OfType<string>();
-            case ToolNames.DeletePaths when r.Text.StartsWith("Deleted ", StringComparison.Ordinal):
-            case ToolNames.MovePaths when r.Text.StartsWith("Moved ", StringComparison.Ordinal):
-            case ToolNames.CopyPaths when r.Text.StartsWith("Copied ", StringComparison.Ordinal):
-                return (PathBatch.FromArguments(call.Name, call.Arguments?.ToDictionary()) ?? [])
+            case ToolNames.MovePath when result.StartsWith("Moved ", StringComparison.Ordinal):
+                return new[] { Path(arguments, "source"), Path(arguments, "destination") }.OfType<string>();
+            case ToolNames.CopyPath when result.StartsWith("Copied ", StringComparison.Ordinal):
+                return Path(arguments, "destination") is { } copy ? [copy] : [];
+            case ToolNames.EditFiles when result.StartsWith("Edited ", StringComparison.Ordinal):
+                return EditBatch.Paths(arguments).Select(Normalize).OfType<string>();
+            case ToolNames.DeletePaths when result.StartsWith("Deleted ", StringComparison.Ordinal):
+            case ToolNames.MovePaths when result.StartsWith("Moved ", StringComparison.Ordinal):
+            case ToolNames.CopyPaths when result.StartsWith("Copied ", StringComparison.Ordinal):
+                return (PathBatch.FromArguments(toolName, arguments) ?? [])
                     .SelectMany(o => new[] { o.Kind == PathOperationKind.Copy ? null : Normalize(o.Source), Normalize(o.Destination) }).OfType<string>();
             case ToolNames.ApplyRefactoring or ToolNames.ApplySyntaxEdit or ToolNames.ApplyProjectEdit or ToolNames.ApplyDelegatedEdits:
-                return ListedPaths(r.Text, ToolOutput.AppliedPrefix);
+                return ListedPaths(result, ToolOutput.AppliedPrefix);
             // apply_format_code lists the files dotnet format ran on. One of them may have needed no change; treating it as changed
             // only costs a repeated read, while missing a reformatted file would keep line numbers that are no longer true.
             case ToolNames.ApplyFormatCode:
-                return ListedPaths(r.Text, TestingToolOutput.FormattedPrefix);
+                return ListedPaths(result, TestingToolOutput.FormattedPrefix);
             default:
                 return [];
         }
@@ -197,10 +200,7 @@ public static class HistoryPruner
             if (Normalize(item) is { } path) yield return path;
     }
 
-    private static string? Path(FunctionCallContent call, string argument = "path") =>
-        call.Arguments is not null && call.Arguments.TryGetValue(argument, out var value)
-            ? Normalize(ToolArgs.Str(new Dictionary<string, object?> { [argument] = value }, argument))
-            : null;
+    private static string? Path(IReadOnlyDictionary<string, object?>? arguments, string argument = "path") => Normalize(ToolArgs.Str(arguments, argument));
 
     /// <summary>One spelling per file, so the path of a read and the path of a later change compare equal ('\\' and a leading "./" are dropped).</summary>
     private static string? Normalize(string? path)

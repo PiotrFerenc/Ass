@@ -47,7 +47,7 @@ public class StatusBarTests
             var (bar, o) = Make(width: width, color: color, unicode: unicode);
             bar.Enable();
             o.GetStringBuilder().Clear();
-            bar.Render("anthropic/claude-sonnet-4-5-20250929-extended-thinking-preview", mode, "/home/u/some-quite-long-project-name", usage);
+            bar.Render(new("anthropic/claude-sonnet-4-5-20250929-extended-thinking-preview", mode, "/home/u/some-quite-long-project-name", usage));
             var vis = Visible(o.ToString());
             Assert.True(vis.Length <= width, $"{vis.Length} > {width}: '{vis}'");
             Assert.Contains(mode == AgentMode.Plan ? " PLAN " : " EXECUTE ", vis);
@@ -60,7 +60,7 @@ public class StatusBarTests
         var (bar, o) = Make(width: 40, unicode: false);
         bar.Enable();
         o.GetStringBuilder().Clear();
-        bar.Render("anthropic/claude-sonnet-4-5-20250929-extended", AgentMode.Plan, "/w/proj");
+        bar.Render(new("anthropic/claude-sonnet-4-5-20250929-extended", AgentMode.Plan, "/w/proj"));
         Assert.Contains("...", Visible(o.ToString()));
     }
 
@@ -70,7 +70,7 @@ public class StatusBarTests
         var (bar, o) = Make(width: 120);
         bar.Enable();
         o.GetStringBuilder().Clear();
-        bar.Render("gpt-x", AgentMode.Plan, "/w/proj", "1k tok");
+        bar.Render(new("gpt-x", AgentMode.Plan, "/w/proj", "1k tok"));
         var vis = Visible(o.ToString());
         Assert.Contains(" gpt-x ", vis);
         Assert.Contains("1k tok", vis);
@@ -101,7 +101,7 @@ public class StatusBarTests
         var (bar, o) = Make(height: 30);
         bar.Enable();
         o.GetStringBuilder().Clear();
-        bar.Render("gpt-x", AgentMode.Plan, "/home/u/Shop/");
+        bar.Render(new("gpt-x", AgentMode.Plan, "/home/u/Shop/"));
         var s = o.ToString();
         Assert.Contains("\u001b[30;1H", s);          // last row
         Assert.Contains(" PLAN ", s);
@@ -110,7 +110,7 @@ public class StatusBarTests
         Assert.StartsWith("\u001b7", s);               // cursor saved ...
         Assert.EndsWith("\u001b8", s);                 // ... and restored
         o.GetStringBuilder().Clear();
-        bar.Render("gpt-x", AgentMode.Execute, "/w");
+        bar.Render(new("gpt-x", AgentMode.Execute, "/w"));
         Assert.Contains(" EXECUTE ", o.ToString());
     }
 
@@ -119,7 +119,7 @@ public class StatusBarTests
     {
         var (bar, o) = Make(color: false);
         bar.Enable();
-        bar.Render("m", AgentMode.Execute, "/w");
+        bar.Render(new("m", AgentMode.Execute, "/w"));
         Assert.Contains("\u001b[7;1m EXECUTE ", o.ToString());
     }
 
@@ -138,10 +138,10 @@ public class StatusBarTests
     public void Inactive_or_tiny_terminals_write_nothing()
     {
         var (bar, o) = Make(active: false);
-        bar.Enable(); bar.Render("m", AgentMode.Plan, "/w"); bar.Disable();
+        bar.Enable(); bar.Render(new("m", AgentMode.Plan, "/w")); bar.Disable();
         Assert.Equal("", o.ToString());
         var (tiny, o2) = Make(height: 5);
-        tiny.Enable(); tiny.Render("m", AgentMode.Plan, "/w");
+        tiny.Enable(); tiny.Render(new("m", AgentMode.Plan, "/w"));
         Assert.Equal("", o2.ToString());
         Assert.False(tiny.IsEnabled);
     }

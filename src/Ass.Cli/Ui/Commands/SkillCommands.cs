@@ -41,6 +41,7 @@ internal static class SkillCommands
     private sealed class SkillsCommand : ISlashCommand
     {
         public string Name => "skills";
+        public CommandGroup Group => CommandGroup.Knowledge;
         public string Description => "List the skills you can run";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)
         {
@@ -69,6 +70,7 @@ internal static class SkillCommands
     private sealed class SkillCommand : ISlashCommand
     {
         public string Name => RunName;
+        public CommandGroup Group => CommandGroup.Knowledge;
         public string Description => "Run a skill: the agent loads it and applies it to your request";
         public string Usage => $"/{RunName} <name> [request]";
         public async Task ExecuteAsync(IReadOnlyList<string> args, SlashContext ctx)

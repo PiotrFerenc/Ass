@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Spectre.Console;
 using Spectre.Console.Rendering;
@@ -25,14 +26,17 @@ internal static class Band
         return room > 0 ? Split(text, room).First() + ellipsis : Split(text, Math.Max(1, width)).First();
     }
 
-    /// <summary>Splits the text into rows of at most <paramref name="width"/> cells; an empty text is one empty row.</summary>
+    /// <summary>
+    /// Splits the text into rows of at most <paramref name="width"/> cells; an empty text is one empty row. Joined emoji and combined
+    /// characters stay whole: their width is not the sum of their parts.
+    /// </summary>
     public static IEnumerable<string> Split(string text, int width)
     {
         var row = new StringBuilder();
         var used = 0;
-        foreach (var rune in text.EnumerateRunes())
+        for (var elements = StringInfo.GetTextElementEnumerator(text); elements.MoveNext();)
         {
-            var s = rune.ToString();
+            var s = elements.GetTextElement();
             var cells = Cells(s);
             if (used + cells > width && row.Length > 0)
             {
@@ -44,5 +48,33 @@ internal static class Band
             used += cells;
         }
         yield return row.ToString();
+    }
+
+    /// <summary>Like <see cref="Split"/>, but breaks between words; only a word longer than a row is cut.</summary>
+    public static List<string> Wrap(string text, int width)
+    {
+        if (Cells(text) <= width) return [text];
+        var rows = new List<string>();
+        var row = new StringBuilder();
+        var used = 0;
+        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var cells = Cells(word);
+            if (row.Length > 0 && used + 1 + cells <= width) { row.Append(' ').Append(word); used += 1 + cells; continue; }
+            if (row.Length > 0) rows.Add(row.ToString());
+            row.Clear();
+            var rest = word;
+            if (cells > width)
+            {
+                var pieces = Split(word, width).ToList();
+                rows.AddRange(pieces[..^1]);
+                rest = pieces[^1];
+                cells = Cells(rest);
+            }
+            row.Append(rest);
+            used = cells;
+        }
+        if (row.Length > 0 || rows.Count == 0) rows.Add(row.ToString());
+        return rows;
     }
 }

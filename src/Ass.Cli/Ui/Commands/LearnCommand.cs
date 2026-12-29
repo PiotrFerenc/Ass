@@ -11,6 +11,7 @@ namespace Ass.Cli.Ui.Commands;
 internal sealed class LearnCommand : ISlashCommand
 {
     public string Name => "learn";
+    public CommandGroup Group => CommandGroup.Knowledge;
     public string Description => "Learn from this session: propose lessons for future planning, or list/forget them";
     public string Usage => "/learn [list|show <id>|forget <id>|prune|share <id>]";
 

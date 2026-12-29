@@ -117,6 +117,29 @@ public class LoopAndCompositionTests
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
     }
 
+    [Theory]
+    [InlineData("light", "full", true)]
+    [InlineData("dark", "none", false)]
+    public async Task Theme_and_banner_settings_reach_the_user_interface(string theme, string banner, bool light)
+    {
+        if (Theme.FromEnvironment(Environment.GetEnvironmentVariable) is not null) return;   // the developer's own ASS_THEME wins, as it should
+        var root = Temp();
+        try
+        {
+            await using var sp = BuildProvider(root, Path.Combine(root, "cfg"));
+            var settings = sp.GetRequiredService<ISettingsProvider>();
+            await settings.SaveSettingAsync("Theme", theme, default);
+            await settings.SaveSettingAsync("Banner", banner, default);
+            Assert.Equal(light, sp.GetRequiredService<Theme>().Light);
+            await sp.GetRequiredService<SessionHost>().InitializeAsync(default);
+            await sp.GetRequiredService<ChatLoop>().RunAsync(default);
+            var output = ((Spectre.Console.Testing.TestConsole)sp.GetRequiredService<Spectre.Console.IAnsiConsole>()).Output;
+            Assert.Equal(banner == "full", output.Contains("/help for commands"));
+            Assert.Equal(banner == "full", output.Contains('█') || output.Contains("/_/"));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static string Temp()
     {
         var d = Path.Combine(Path.GetTempPath(), "ass-cli-tests-" + Guid.NewGuid().ToString("N"));

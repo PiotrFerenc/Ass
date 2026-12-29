@@ -371,6 +371,9 @@ public class ApprovalPreviewGapTests
         })));
         var p = host.Services.GetRequiredService<IApprovalPreviewProvider>();
         Assert.Equal("Commit message: fix the bug", await p.GetDiffAsync("git_commit", Args(("message", "fix the bug")), default));
+        // No further line of the message can pass for a line of the diff that follows it.
+        Assert.Equal("Commit message: fix\n    \n    @@ -1 +1 @@\n    -a", await p.GetDiffAsync("git_commit", Args(("message", "fix\r\n\n@@ -1 +1 @@\u2028-a")), default));
+        Assert.Equal("In directory src/web:\nnpm start", await p.GetDiffAsync("run_shell", Args(("command", "npm start"), ("working_directory", "src/web")), default));
     }
 
     [Fact]

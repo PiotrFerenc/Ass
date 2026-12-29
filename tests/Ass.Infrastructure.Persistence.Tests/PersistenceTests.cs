@@ -58,7 +58,18 @@ public class SettingsTests
         Assert.Equal(new AssSettings().MaxOutputTokens, s.MaxOutputTokens);
         Assert.Null(s.ApiKey);
         Assert.True(s.OfferGitInit);
+        Assert.True(s.Notifications);
         Assert.Empty(s.AllowedCommands);
+    }
+
+    [Fact]
+    public async Task Notifications_can_be_turned_off_in_the_file_and_back_on_by_the_environment()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("""{"Ass":{"Notifications":false}}""");
+        Assert.False((await e.Settings().LoadAsync(default)).Notifications);
+        e.Env["ASS_Ass__Notifications"] = "true";
+        Assert.True((await e.Settings().LoadAsync(default)).Notifications);
     }
 
     [Fact]
@@ -836,5 +847,34 @@ public class SessionSummaryStoreTests
         var s = e.Sessions();
         await Assert.ThrowsAsync<ArgumentException>(() => s.SaveSummaryAsync("../evil", "x", default));
         Assert.Null(await s.LoadSummaryAsync("../evil", default));
+    }
+
+    [Theory]
+    [InlineData(null, "Compact", "Auto")]
+    [InlineData("\"Banner\": \"full\", \"Theme\": \"light\"", "Full", "Light")]
+    [InlineData("\"Banner\": \"NONE\", \"Theme\": \"Dark\"", "None", "Dark")]
+    [InlineData("\"Banner\": \"huge\", \"Theme\": [1]", "Compact", "Auto")]
+    [InlineData("\"Banner\": true, \"Theme\": \"pink\"", "Compact", "Auto")]
+    [InlineData("\"Banner\": null, \"Theme\": \"\"", "Compact", "Auto")]
+    public async Task Banner_and_theme_bind_by_name_and_fall_back_to_their_defaults(string? keys, string banner, string theme)
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\"" + (keys is null ? "" : ", " + keys) + " } }");
+        var s = await e.Settings().LoadAsync(default);
+        Assert.Equal("m", s.Model);
+        Assert.Equal(banner, s.Banner.ToString());
+        Assert.Equal(theme, s.Theme.ToString());
+    }
+
+    [Fact]
+    public async Task Theme_is_saved_beside_the_other_keys()
+    {
+        using var e = new TestEnv();
+        e.WriteProgram("{ \"Ass\": { \"Model\": \"m\", \"theme\": \"dark\" } }");
+        var settings = e.Settings();
+        await settings.SaveSettingAsync("Theme", "light", default);
+        var s = await settings.LoadAsync(default);
+        Assert.Equal(("m", Ass.Application.Models.ThemeSetting.Light), (s.Model, s.Theme));
+        Assert.DoesNotContain("dark", File.ReadAllText(e.ProgramFile));
     }
 }

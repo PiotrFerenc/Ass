@@ -31,6 +31,10 @@ internal static class CliProgram
         if (headless)
             console = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error), Interactive = InteractionSupport.No, Ansi = AnsiSupport.No });
 
+        // One reader for the keyboard: the line editor, the prompts and what is typed during a turn (see KeySourceConsole).
+        IKeySource? keys = headless || Console.IsInputRedirected ? null : new HandoffKeySource();
+        if (keys is not null) console = new KeySourceConsole(console, keys);
+
         var root = Path.GetFullPath(line.Path ?? Directory.GetCurrentDirectory());
         if (!Directory.Exists(root))
         {
@@ -61,7 +65,7 @@ internal static class CliProgram
         // Ctrl+C is owned by TurnCancellation (cancel turn / double press exits), not by the host lifetime.
         builder.Services.AddSingleton<IHostLifetime, DetachedHostLifetime>();
         builder.Services.AddAssTelemetry();
-        builder.Services.AddAss(paths, console);
+        builder.Services.AddAss(paths, console, keys);
         if (headless) builder.Services.AddSingleton<IApprovalHandler>(new HeadlessApprovalHandler(line.Approve));   // the last registration wins
 
         using var host = builder.Build();

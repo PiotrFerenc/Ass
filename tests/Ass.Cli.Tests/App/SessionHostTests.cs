@@ -363,6 +363,7 @@ public class SessionHostTests
         Assert.Equal(continues, sut.Host.CurrentSessionId != session);
         Assert.NotEqual(old, sut.Host.CurrentSessionId);
         Assert.Equal(continues ? AgentMode.Plan : AgentMode.Execute, sut.Host.Mode);
+        Assert.Equal(continues ? [new ConversationExchange("hi", "hello from fake")] : [], sut.Host.RecentExchanges(2));
     }
 
     [Fact]
@@ -392,6 +393,7 @@ public class SessionHostTests
         Assert.True(await sut.Host.ResumeAsync(saved, default));
 
         Assert.Equal(saved, sut.Host.CurrentSessionId);
+        Assert.Equal([new ConversationExchange("hi", "hello from fake")], sut.Host.RecentExchanges(2));
         Assert.Empty(sut.Host.Todos);
         var change = await sut.Host.SetModelAsync("m2", default);   // no terminal to confirm on
         Assert.False(change.Accepted);

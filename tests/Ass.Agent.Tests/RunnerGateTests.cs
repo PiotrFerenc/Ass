@@ -26,6 +26,13 @@ public class RunnerGateTests
     private static (AgentRunner Runner, AIAgent Agent, FakeChatClient Client, ScriptedApprovals Approvals, Harness.Counter Counter, TempDir Dir) Make(
         ScriptedApprovals approvals, Func<string, bool>? builtIn = null, params AITool[] extra)
     {
+        var (runner, agent, client, counter, dir) = Make((IApprovalHandler)approvals, builtIn, extra);
+        return (runner, agent, client, approvals, counter, dir);
+    }
+
+    private static (AgentRunner Runner, AIAgent Agent, FakeChatClient Client, Harness.Counter Counter, TempDir Dir) Make(
+        IApprovalHandler approvals, Func<string, bool>? builtIn, AITool[] extra)
+    {
         var dir = new TempDir();
         var client = new FakeChatClient();
         var counter = new Harness.Counter();
@@ -34,7 +41,7 @@ public class RunnerGateTests
         var runner = new AgentRunner(agent, "fake", "m", "cfg", new MemorySessionStore(), approvals, new RecordingHooks(),
             autoResolver: new ShellApprovalAutoResolver(new Policy(builtIn ?? (_ => false))),
             planGuard: new PlanModeGuard(new Root(Path.GetFullPath(dir.Path))));
-        return (runner, agent, client, approvals, counter, dir);
+        return (runner, agent, client, counter, dir);
     }
 
     [Fact]
@@ -50,6 +57,42 @@ public class RunnerGateTests
         Assert.Equal("mode_set", Assert.Single(approvals.Seen).ToolName);
         Assert.Equal("plan", await agent.GetService<AgentModeProvider>()!.GetModeAsync(session.Session));
         Assert.Contains(events, e => e is ApprovalResolved { Decision: ApprovalDecision.Reject });
+    }
+
+    [Fact]
+    public async Task Comment_on_a_rejected_mode_switch_reaches_the_model_before_its_next_answer()
+    {
+        var (runner, agent, client, _, dir) = Make(new CommentingApprovals(_ => " write the tests first "), null, []);
+        using var _d = dir;
+        client.Call("mode_set", new Dictionary<string, object?> { ["mode"] = "execute" }, "c1").Say("ok");
+        var session = await runner.NewSessionAsync(default);
+
+        var events = await Harness.Collect(runner.RunTurnAsync(session, "go", default));
+
+        Assert.Equal("plan", await agent.GetService<AgentModeProvider>()!.GetModeAsync(session.Session));
+        Assert.Contains(events, e => e is ApprovalResolved { Decision: ApprovalDecision.Reject, Comment: "write the tests first" });
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Contains("Rejected by the user. The user wrote what to do instead: write the tests first", client.Snapshots[^1]);
+    }
+
+    [Fact]
+    public async Task Each_rejected_parallel_call_gets_its_own_comment_as_the_result()
+    {
+        var writes = new Harness.Counter();
+        var (runner, _, client, _, dir) = Make(new CommentingApprovals(r => (string)r.Arguments!["path"]! == "c" ? null : "use " + r.Arguments["path"] + ".new"), null, [Harness.WriteTool(writes)]);
+        using var _d = dir;
+        client.Enqueue(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [.. new[] { "a", "b", "c" }.Select(p => new FunctionCallContent("call-" + p, "write_file", new Dictionary<string, object?> { ["path"] = p }))]))).Say("ok");
+        var session = await runner.NewSessionAsync(default);
+        Assert.True(await runner.SetModeAsync(session, "execute", default));
+
+        await Harness.Collect(runner.RunTurnAsync(session, "go", default));
+
+        var results = client.Requests[^1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToDictionary(r => r.CallId, r => r.Result!.ToString()!);
+        Assert.EndsWith("Rejected by the user. The user wrote what to do instead: use a.new", results["call-a"]);
+        Assert.EndsWith("Rejected by the user. The user wrote what to do instead: use b.new", results["call-b"]);
+        Assert.EndsWith("Rejected by the user.", results["call-c"]);
+        Assert.Equal(0, writes.Writes);
     }
 
     [Fact]

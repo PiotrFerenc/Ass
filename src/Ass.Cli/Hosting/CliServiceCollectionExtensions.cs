@@ -25,7 +25,7 @@ public static class CliServiceCollectionExtensions
     /// Wires all layers. Everything is a singleton: Mediator is a singleton, so every port it reaches must be one too.
     /// Logging must be added by the caller (Serilog in production, any provider in tests).
     /// </summary>
-    public static IServiceCollection AddAss(this IServiceCollection services, AppPaths paths, IAnsiConsole? console = null)
+    public static IServiceCollection AddAss(this IServiceCollection services, AppPaths paths, IAnsiConsole? console = null, IKeySource? keys = null)
     {
         services.AddSingleton(paths);
         services.TryAddSingleton<SecretRegistry>();
@@ -33,10 +33,11 @@ public static class CliServiceCollectionExtensions
         // Infrastructure (ports).
         services.AddEnvironmentInfrastructure(o => o.RootPath = paths.WorkspaceRoot);
         var ansi = console ?? AnsiConsole.Console;
+        Theme? theme = null;   // set when the container creates it; the warning below may come earlier
         services.AddPersistenceInfrastructure(o =>
         {
             o.AppSettingsDirectory = paths.ResolvedProgramDirectory;
-            o.WriteWarning = msg => { ansi.Write(new Text(msg, Theme.For(ansi).Warning)); ansi.WriteLine(); };
+            o.WriteWarning = msg => { ansi.Write(new Text(msg, (theme ?? Theme.For(ansi)).Warning)); ansi.WriteLine(); };
         });
         services.AddGitInfrastructure(paths.WorkspaceRoot);
         // Registered before AddRoslynInfrastructure, whose own default options are added with TryAdd and so give way to this one.
@@ -52,9 +53,14 @@ public static class CliServiceCollectionExtensions
 
         // UI / adapters. Registered before AddAgent so these win over its safe defaults (TryAdd).
         services.AddSingleton(ansi);
-        services.AddSingleton(sp => Theme.For(sp.GetRequiredService<IAnsiConsole>()));
+        services.AddSingleton(sp => theme = Theme.For(sp.GetRequiredService<IAnsiConsole>(),
+            setting: sp.GetRequiredService<ISettingsProvider>().LoadAsync(CancellationToken.None).GetAwaiter().GetResult().Theme));
         services.AddSingleton<ConsoleGate>();
+        services.AddSingleton(sp => new TypeAhead(keys, sp.GetRequiredService<ConsoleGate>(), sp.GetRequiredService<TurnCancellation>()));
         services.AddSingleton(sp => StatusBar.Create(sp.GetRequiredService<IAnsiConsole>(), sp.GetRequiredService<Theme>()));
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<StatusLine>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
+        services.AddSingleton(sp => TerminalNotifier.Create(sp.GetRequiredService<IAnsiConsole>()));
+        services.AddSingleton<ToolOutputLog>();
         services.AddSingleton<IApprovalPresenter, ApprovalPrompt>();
         services.AddSingleton<IApprovalHandler, ApprovalHandlerAdapter>();
         services.AddSingleton<Agent.Skills.ISkillTrustPrompt, SkillTrustPromptAdapter>();
@@ -102,6 +108,8 @@ public static class CliServiceCollectionExtensions
             LessonHealth = sp.GetRequiredService<ILessonHealth>(),
             SharedLessons = sp.GetService<ISharedLessons>(),
             Secrets = sp.GetService<SecretRegistry>(),
+            Settings = sp.GetRequiredService<ISettingsProvider>(),
+            Outputs = sp.GetRequiredService<ToolOutputLog>(),
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();
@@ -112,7 +120,8 @@ public static class CliServiceCollectionExtensions
             return registry;
         });
         services.AddSingleton<TurnCancellation>(_ => new TurnCancellation());
-        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>()));
+        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>(),
+            sp.GetRequiredService<IWorkspaceFiles>(), sp.GetRequiredService<IAnsiConsole>().Profile.Capabilities.Ansi, keys));
         services.AddSingleton<StartupCoordinator>();
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<ChatLoop>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
         return services;
