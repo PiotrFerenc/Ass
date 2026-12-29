@@ -21,6 +21,28 @@ public class ShellRunnerTests
     }
 
     [Fact]
+    public async Task Output_and_errors_keep_the_order_they_were_written_in()
+    {
+        if (!Unix) return;
+        using var d = new TestDir();
+        var r = await Runner(d).RunAsync(new ShellRequest("for i in $(seq 1 300); do echo \"o$i\"; echo \"e$i\" 1>&2; done"), default);
+        Assert.Equal(string.Concat(Enumerable.Range(1, 300).Select(i => $"o{i}\ne{i}\n")), r.Value.Output);
+    }
+
+    [Theory]
+    [InlineData("echo \"it's $((1+1))\" '$1' \"$#\"", "it's 2 $1 0\n", 0)]
+    [InlineData("echo a # comment", "a\n", 0)]
+    [InlineData("echo a\nfalse", "a\n", 1)]
+    [InlineData("echo hidden 2>/dev/null 1>&2; exit 7", "", 7)]
+    public async Task A_command_runs_exactly_as_written(string command, string output, int exitCode)
+    {
+        if (!Unix) return;
+        using var d = new TestDir();
+        var r = await Runner(d).RunAsync(new ShellRequest(command), default);
+        Assert.Equal((output, exitCode), (r.Value.Output, r.Value.ExitCode));
+    }
+
+    [Fact]
     public async Task Working_directory_is_confined()
     {
         if (!Unix) return;
