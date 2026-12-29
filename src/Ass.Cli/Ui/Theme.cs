@@ -25,6 +25,9 @@ public sealed class Theme
     public Style Code { get; }
     public Style AddedLine { get; }
     public Style RemovedLine { get; }
+    /// <summary>The changed words inside an added or removed line: a stronger background of the same hue with its own text colour.</summary>
+    public Style AddedWord { get; }
+    public Style RemovedWord { get; }
     /// <summary>Text and background of a diff outside its changed lines (gutter, context, headers).</summary>
     public Style DiffBlock { get; }
     /// <summary>Text and background of a fenced code block in the model's answer.</summary>
@@ -65,6 +68,8 @@ public sealed class Theme
             Removed = new Style(err);
             AddedLine = new Style(ok, addBg);
             RemovedLine = new Style(err, delBg);
+            AddedWord = light ? new Style(new Color(0x0F, 0x4A, 0x28), new Color(0xB4, 0xDF, 0xC2)) : new Style(new Color(0xE3, 0xF7, 0xE9), new Color(0x2F, 0x5A, 0x40));
+            RemovedWord = light ? new Style(new Color(0x7A, 0x12, 0x0C), new Color(0xF2, 0xBD, 0xB8)) : new Style(new Color(0xFF, 0xE4, 0xE4), new Color(0x6A, 0x2F, 0x36));
             // Every block has its own background: diff neutral grey, code blue; the status bar and the approval band have theirs.
             // The text colour is explicit, because the terminal's default may be unreadable on a background chosen here.
             var text = light ? new Color(0x24, 0x24, 0x2A) : new Color(0xDC, 0xDC, 0xE2);
@@ -98,6 +103,8 @@ public sealed class Theme
             Code = Plain;
             AddedLine = Plain;
             RemovedLine = Plain;
+            AddedWord = Plain;
+            RemovedWord = Plain;
             DiffBlock = Plain;
             CodeBlock = Plain;
             Alert = new Style(decoration: Decoration.Invert | Decoration.Bold);

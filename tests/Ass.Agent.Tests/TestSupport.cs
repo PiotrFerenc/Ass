@@ -65,6 +65,13 @@ internal sealed class ScriptedApprovals(params ApprovalDecision[] decisions) : I
     }
 }
 
+/// <summary>Rejects every call with the comment <paramref name="comment"/> gives for it.</summary>
+internal sealed class CommentingApprovals(Func<ToolApprovalRequest, string?> comment) : IApprovalHandler
+{
+    public ValueTask<ApprovalDecision> DecideAsync(ToolApprovalRequest r, CancellationToken ct) => new(ApprovalDecision.Reject);
+    public ValueTask<ApprovalAnswer> AnswerAsync(ToolApprovalRequest r, CancellationToken ct) => new(new ApprovalAnswer(ApprovalDecision.Reject, comment(r)));
+}
+
 internal sealed class RecordingHooks : IAgentTurnHooks
 {
     public int Begin, End;

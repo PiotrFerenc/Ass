@@ -11,7 +11,7 @@ public class ThemeAndDiffTests
         return 0.2126 * F(c.R) + 0.7152 * F(c.G) + 0.0722 * F(c.B);
     }
 
-    private static double Contrast(Color a, Color b)
+    internal static double Contrast(Color a, Color b)
     {
         var (x, y) = (Lum(a), Lum(b));
         return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);

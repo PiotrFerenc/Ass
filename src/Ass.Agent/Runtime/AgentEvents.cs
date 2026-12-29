@@ -18,7 +18,8 @@ public sealed record LessonsRecalled(IReadOnlyList<string> Titles, IReadOnlyList
 /// <summary>Old tool results were replaced by short markers to save context: at the start of a turn (<see cref="HistoryPruner"/>) or before a model call in the middle of one (<see cref="ContextGuard"/>).</summary>
 public sealed record HistoryPruned(int Results, int Characters) : AgentEvent;
 public sealed record ApprovalRequested(ToolApprovalRequest Request) : AgentEvent;
-public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision) : AgentEvent;
+/// <param name="Comment">What the user typed when rejecting the call, null when nothing was said.</param>
+public sealed record ApprovalResolved(string RequestId, string ToolName, ApprovalDecision Decision, string? Comment = null) : AgentEvent;
 /// <summary>
 /// End of a turn. <paramref name="InputTokens"/> and <paramref name="OutputTokens"/> are everything the turn spent, including the model calls of
 /// sub-agents (<paramref name="SubAgentTokens"/> says how much of the total that was). <paramref name="LastInputTokens"/> is the input size of
@@ -66,13 +67,19 @@ public enum ApprovalDecision
     AlwaysApproveToolWithArguments,
 }
 
+/// <summary>A decision and, for a rejection, what the user wants instead (one line in their own words, for the model).</summary>
+public sealed record ApprovalAnswer(ApprovalDecision Decision, string? Comment = null);
+
 /// <summary>UI abstraction asked once per approval request (FR-A2/A3).</summary>
 public interface IApprovalHandler
 {
     ValueTask<ApprovalDecision> DecideAsync(ToolApprovalRequest request, CancellationToken ct);
+
+    /// <summary>What the runner calls. Only a handler with a person behind it can add a comment; the others just decide.</summary>
+    async ValueTask<ApprovalAnswer> AnswerAsync(ToolApprovalRequest request, CancellationToken ct) => new(await DecideAsync(request, ct).ConfigureAwait(false));
 }
 
-/// <summary>Optional: computes a diff text to show in approval prompts (filled in by the tool layer).</summary>
+/// <summary>Optional: computes the text to show in approval prompts (filled in by the tool layer); <see cref="Tools.ApprovalPreview"/> tells which of them are diffs.</summary>
 public interface IApprovalPreviewProvider
 {
     Task<string?> GetDiffAsync(string toolName, IReadOnlyDictionary<string, object?>? arguments, CancellationToken ct);

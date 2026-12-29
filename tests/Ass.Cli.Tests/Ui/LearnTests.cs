@@ -25,7 +25,7 @@ public class LearnTests
         j.Record(new ToolCallCompleted("1", "build_project", "Build FAILED (exit code 1): 2 error(s)", false));
         j.Record(new ToolCallStarted("2", "edit_file", new Dictionary<string, object?> { ["path"] = "a.cs", ["new_text"] = new string('x', 5000) }));
         j.Record(new ToolCallCompleted("2", "edit_file", "ERROR [edit.no_match]: nope", false));
-        j.Record(new ApprovalResolved("3", "write_file", AgentDecision.Reject));
+        j.Record(new ApprovalResolved("3", "write_file", AgentDecision.Reject, "put it\nin Lib"));
         j.RecordUser("no, use the other project");
         j.RecordUndo(true);
         j.Record(new TextDelta("Done, "));
@@ -40,6 +40,7 @@ public class LearnTests
         Assert.DoesNotContain(new string('x', 100), text);
         Assert.Contains("USER (follow-up, may correct the agent): no, use the other project", text);
         Assert.Contains("USER REJECTED the call to write_file", text);
+        Assert.Contains("; the user wrote: put it in Lib", text);
         Assert.Contains("ASSISTANT: Done, really.", text);
     }
 
