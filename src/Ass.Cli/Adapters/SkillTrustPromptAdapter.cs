@@ -9,7 +9,7 @@ public sealed class SkillTrustPromptAdapter(IAnsiConsole console, Theme theme, C
 {
     public async ValueTask<bool> ConfirmAsync(SkillTrustRequest request, CancellationToken ct)
     {
-        using var _ = await gate.EnterAsync(ct).ConfigureAwait(false);
+        using var _ = await gate.EnterPromptAsync(ct).ConfigureAwait(false);
         console.Write(new Text($"{theme.Bullet} This project contains agent skills ({request.Directory}):", theme.Warning));
         console.WriteLine();
         foreach (var name in request.SkillNames)

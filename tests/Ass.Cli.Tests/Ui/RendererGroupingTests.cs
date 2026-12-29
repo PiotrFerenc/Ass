@@ -172,11 +172,11 @@ public class RendererGroupingTests
 
     [Fact]
     public void Parallel_calls_of_one_tool_collapse_and_leave_no_running_lines() =>
-        Assert.Equal(["v read_file x3"], AboveThinking(ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b"), Done("c"))));
+        Assert.Equal(["  v read_file x3"], AboveThinking(ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b"), Done("c"))));
 
     [Fact]
     public void Parallel_calls_completed_out_of_order_print_one_line_each() =>
-        Assert.Equal(["v grep(path=b.cs)", "v read_file(path=a.cs)"],
+        Assert.Equal(["  v grep(path=b.cs)", "  v read_file(path=a.cs)"],
             AboveThinking(ScreenAfter(Started("a"), Started("b", "grep"), Done("b", "grep"), Done("a"))));
 
     [Fact]
@@ -184,7 +184,7 @@ public class RendererGroupingTests
     {
         var rows = ScreenAfter(Started("a"), Started("b", "grep"), Done("a"));
         Assert.Equal(2, rows.Length);
-        Assert.Equal("v read_file(path=a.cs)", rows[0]);
+        Assert.Equal("  v read_file(path=a.cs)", rows[0]);
         Assert.EndsWith(" grep(path=b.cs) ...", rows[1]);
     }
 
@@ -196,7 +196,7 @@ public class RendererGroupingTests
         Assert.EndsWith(" delegate > grep(pattern=x) ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Step("a", "glob"), Step("a"))));
         Assert.EndsWith(" delegate x2 > grep(pattern=x) ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"))));
         Assert.EndsWith(" delegate(path=a.cs) ...", ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"), Done("b", "delegate"))[^1]);
-        Assert.Equal(["v delegate(path=a.cs)"], AboveThinking(ScreenAfter(Started("a", "delegate"), Step("a"), Done("a", "delegate"), Step("a"))));
+        Assert.Equal(["  v delegate(path=a.cs)"], AboveThinking(ScreenAfter(Started("a", "delegate"), Step("a"), Done("a", "delegate"), Step("a"))));
     }
 
     [Fact]
@@ -211,17 +211,17 @@ public class RendererGroupingTests
 
     [Fact]
     public void Failure_among_parallel_calls_keeps_its_own_line() =>
-        Assert.Equal(["v read_file(path=a.cs)", "x read_file(path=b.cs) failed: ERROR boom", "v read_file(path=c.cs)"],
+        Assert.Equal(["  v read_file(path=a.cs)", "  x read_file(path=b.cs) failed: ERROR boom", "  v read_file(path=c.cs)"],
             AboveThinking(ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b", result: "ERROR boom"), Done("c"))));
 
     [Fact]
     public void State_event_between_parallel_results_does_not_freeze_the_running_line() =>
-        Assert.Equal(["v todos_add(path=a.cs)", "Todos 0/1", "  [ ] alpha", "v read_file(path=b.cs)"],
+        Assert.Equal(["  v todos_add(path=a.cs)", "Todos 0/1", "  [ ] alpha", "  v read_file(path=b.cs)"],
             AboveThinking(ScreenAfter(Started("a", "todos_add"), Started("b"), Done("a", "todos_add"), new TodoUpdated([new TodoItemInfo(1, "alpha", false)]), Done("b"))));
 
     [Fact]
     public void Text_while_calls_run_is_not_mixed_with_the_running_line() =>
-        Assert.Equal(["Hello", "v read_file(path=a.cs)"], AboveThinking(ScreenAfter(Started("a"), new TextDelta("Hel"), new TextDelta("lo"), Done("a"))));
+        Assert.Equal(["Hello", "  v read_file(path=a.cs)"], AboveThinking(ScreenAfter(Started("a"), new TextDelta("Hel"), new TextDelta("lo"), Done("a"))));
 
     [Fact]
     public void Running_line_never_overwrites_an_open_line_of_text()
@@ -234,12 +234,12 @@ public class RendererGroupingTests
 
     [Fact]
     public void Cancelled_turn_leaves_a_static_line_per_unfinished_call() =>
-        Assert.Equal(["- read_file(path=a.cs) ...", "- grep(path=b.cs) ...", "Turn cancelled."],
+        Assert.Equal(["  - read_file(path=a.cs) ...", "  - grep(path=b.cs) ...", "Turn cancelled."],
             ScreenAfter(Started("a"), Started("b", "grep"), new TurnCompleted(true, null, null)));
 
     [Fact]
     public void Blank_text_between_calls_adds_no_lines_and_keeps_the_group() =>
-        Assert.Equal(["v read_file x3"], AboveThinking(ScreenAfter(
+        Assert.Equal(["  v read_file x3"], AboveThinking(ScreenAfter(
             new TextDelta("\n\n"), Started("a"), new TextDelta("\n"), Done("a"),
             new TextDelta("\n\n"), Started("b"), Done("b"), new TextDelta(" \n"), Started("c"), Done("c"))));
 
@@ -253,16 +253,31 @@ public class RendererGroupingTests
         for (var i = 0; i < 100 && c.Output.Length == before; i++) await Task.Delay(50);
         Assert.True(c.Output.Length > before);
         r.Render(Done("a"));
-        Assert.Equal(["v read_file(path=a.cs)"], AboveThinking(Screen(c.Output)));
+        Assert.Equal(["  v read_file(path=a.cs)"], AboveThinking(Screen(c.Output)));
     }
 
     [Fact]
     public void Blank_lines_are_kept_inside_a_message_but_not_around_it() =>
-        Assert.Equal(["one", "", "two", "```", "", "x", "```", "v read_file(path=a.cs)", "end"], ScreenAfter(
+        Assert.Equal(["one", "", "two", "```", "", "x", "```", "  v read_file(path=a.cs)", "end"], ScreenAfter(
             new TextDelta("\n\none\n"), new TextDelta("\n"), new TextDelta("two\n```\n\nx\n```\n\n"), Started("a"), Done("a"),
             new TextDelta("\n\nend\n\n"), new TurnCompleted(false, 0, 0)));
 
     [Fact]
     public void Blank_lines_around_a_table_are_kept() =>
         Assert.Equal(["one", "", "a | b", "", "two"], ScreenAfter(new TextDelta("one\n\n|a|b|\n\ntwo\n")));
+
+    [Fact]
+    public void Tool_lines_are_indented_also_when_they_wrap_and_text_is_not()
+    {
+        var c = T.Console(width: 40);
+        var r = new StreamingRenderer(c, T.Theme(c));
+        r.Append("agent text\n");
+        r.RenderToolCall(new ToolCallStatus("shell", null, ToolCallState.Failed, null, string.Join(' ', Enumerable.Repeat("word", 25))));
+        r.RenderToolRunning(new ToolCallStatus("shell", new string('x', 70), ToolCallState.Started), 0);
+        var rows = Screen(c.Output);
+        Assert.Equal("agent text", rows[0]);
+        Assert.True(rows.Length > 3);
+        Assert.All(rows[1..], row => Assert.Matches(@"^  \S", row));
+        Assert.All(rows, row => Assert.True(row.Length < 40));
+    }
 }

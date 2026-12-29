@@ -35,6 +35,21 @@ public sealed class ConsoleGate
         return new Releaser(_gate);
     }
 
+    /// <summary>Called with the gate held before a prompt writes, so that the owner of an unfinished line can end or erase it.</summary>
+    public Action? BeforePrompt { get; set; }
+
+    /// <summary>
+    /// Entry for a prompt shown during a turn. The prompt can get here before the consumer has seen the event that announces it,
+    /// so an animated line or an open line of text may still be under the cursor.
+    /// </summary>
+    public async Task<IDisposable> EnterPromptAsync(CancellationToken ct)
+    {
+        var entered = await EnterAsync(ct).ConfigureAwait(false);
+        try { BeforePrompt?.Invoke(); }
+        catch { entered.Dispose(); throw; }
+        return entered;
+    }
+
     private sealed class Releaser(SemaphoreSlim gate) : IDisposable
     {
         private int _done;
