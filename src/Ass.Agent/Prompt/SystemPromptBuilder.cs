@@ -29,6 +29,17 @@ internal static partial class SystemPromptBuilder
         .Replace("{{MAX_ANSWER}}", maxAnswerChars.ToString(System.Globalization.CultureInfo.InvariantCulture))
         .Replace("{{ROLE}}", role.Trim());   // last: the role is not a template
 
+    private static readonly Lazy<string> Edit = new(() => Load("EditAgent.md"));
+
+    /// <summary>Instructions of a sub-agent that edits in its own worktree. The conventions of the repository come with it, because it writes code.</summary>
+    public static string EditAgent(string role, string? projectMemory, int maxAnswerChars)
+    {
+        // Split first: neither the role nor the memory is a template.
+        var parts = Edit.Value.Replace("{{MAX_ANSWER}}", maxAnswerChars.ToString(System.Globalization.CultureInfo.InvariantCulture)).Split("{{ROLE}}");
+        return parts[0] + role.Trim() + parts[1].Replace("{{PROJECT_MEMORY}}",
+            string.IsNullOrWhiteSpace(projectMemory) ? "" : $"\n# Project memory (conventions of this repository)\n{projectMemory.Trim()}\n");
+    }
+
     /// <summary>Instructions of the EXECUTE mode, see <see cref="PlanMode"/>.</summary>
     public static string ExecuteMode => ExecuteModeFor(ToolFeatures.All);
 

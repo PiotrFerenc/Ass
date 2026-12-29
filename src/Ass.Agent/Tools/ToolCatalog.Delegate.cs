@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Ass.Application.Features.Git;
 using Microsoft.Extensions.AI;
 
 namespace Ass.Agent.Tools;
@@ -11,7 +12,16 @@ internal sealed partial class ToolCatalog
         Fn(ToolNames.Delegate, "Hands one self-contained task to a new short-lived read-only agent and returns its concise answer with file:line references, so your own context stays small. It starts from zero: it sees only what you pass here, not this conversation. " +
             "Use it for questions spanning many files ('how does feature Y work?') or for an independent review of changes; not for what a few tool calls of your own would answer, or when you need exact text.", Delegate),
         Fn(ToolNames.DelegateTasks, "delegate for several independent tasks, worked on in parallel. No task sees the answer of another. A failed task does not affect the others.", DelegateTasks),
+        Fn(ToolNames.DelegateEdits, "Hands self-contained coding tasks to new agents that edit, build and test on their own, in parallel, each in its own copy of the repository. Returns per task an answer, the changed files and a change_id; the workspace is unchanged until apply_delegated_edits. " +
+            "Use it when you judge a piece of work separable: clear outcome, own files, more than a few edits. Requires user approval.", DelegateEdits),
+        Fn(ToolNames.ApplyDelegatedEdits, "Merges changes of delegate_edits into the workspace, all or none; a conflict is reported and writes nothing. Requires user approval. Build and test afterwards.", ApplyDelegatedEdits),
     ];
+
+    private async Task<string> DelegateEdits([Description("At most 8 tasks that do not depend on each other and touch different code. context: everything the agent must know, it does not see this conversation. instructions: its role. effort: 'short', 'normal' or 'long'.")] EditTaskItem?[] tasks, CancellationToken ct = default) =>
+        editAgents is null ? "ERROR [delegate.failed]: edit agents are not available in this host." : await editAgents.RunAsync(EditTaskItem.ToTasks(tasks), ct).ConfigureAwait(false);
+
+    private async Task<string> ApplyDelegatedEdits([Description("Ids returned by delegate_edits.")] string[] change_ids, CancellationToken ct = default) =>
+        Render(await mediator.Send(new ApplyDelegatedEditsCommand(change_ids), ct).ConfigureAwait(false), ToolOutput.Applied);
 
     private async Task<string> Delegate([Description("The task or question. Be specific about what you want to know.")] string task,
         [Description("What the agent must know: goal, relevant paths, what is already ruled out.")] string? context = null,

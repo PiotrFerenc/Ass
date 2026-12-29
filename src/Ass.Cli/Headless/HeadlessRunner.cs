@@ -21,6 +21,7 @@ public sealed class HeadlessApprovalHandler(HeadlessApproval allowed) : IApprova
     {
         ToolNames.WriteFile, ToolNames.EditFile, ToolNames.EditFiles, ToolNames.CopyPath, ToolNames.CopyPaths, ToolNames.MovePath, ToolNames.MovePaths,
         ToolNames.CreateDirectory, ToolNames.ApplyRefactoring, ToolNames.ApplySyntaxEdit, ToolNames.ApplyProjectEdit, ToolNames.ApplyFormatCode,
+        ToolNames.DelegateEdits, ToolNames.ApplyDelegatedEdits,   // the agents work in copies and can do no more there than the main agent here
     };
 
     public ValueTask<AgentDecision> DecideAsync(ToolApprovalRequest request, CancellationToken ct) => new(Allows(request.ToolName) ? AgentDecision.Approve : AgentDecision.Reject);

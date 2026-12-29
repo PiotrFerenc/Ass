@@ -14,6 +14,10 @@ public sealed class SubAgentHost
     public IChatClient? Client { get; set; }
     /// <summary>Tools of the current agent; null means "every registered tool".</summary>
     public IReadOnlyList<AITool>? Tools { get; set; }
+    /// <summary>Context window limits for sub-agents with long conversations (edit agents); null: requests are sent as they are.</summary>
+    public Runtime.ContextGuardOptions? Guard { get; set; }
+    /// <summary>Most output tokens the model may be asked for; null: no limit known.</summary>
+    public int? MaxOutputTokens { get; set; }
     /// <summary>Tokens spent by sub-agents; the runner takes them at the end of each turn (the tool boundary itself only carries text).</summary>
     public SubAgentUsage Usage { get; } = new();
     /// <summary>What sub-agents are doing right now; the runner turns it into events of the turn.</summary>
@@ -240,7 +244,7 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
     }
 
     /// <summary>The start of the task on one line, so that the main agent can match the answer to it.</summary>
-    private static string Title(string task)
+    internal static string Title(string task)
     {
         var line = task.ReplaceLineEndings(" ").Trim();
         return line.Length == 0 ? "(no task)" : line.Length <= MaxTaskTitleChars ? line : line[..(MaxTaskTitleChars - 1)] + "…";
@@ -258,11 +262,20 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
         // Stamped once, before the first model call: a call that completes after the turn was closed must not be booked on a later turn.
         var usage = host.Usage.Begin();
         if (usage.Number > MaxRunsPerTurn)
-            return Fail($"the limit of {MaxRunsPerTurn} delegations per turn is reached; continue with your own tools.");
+            return LimitReached;
         // The call this run belongs to; read here, because inside the sub-agent the current context is that of its own tool calls.
         var callId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId;
         var tools = SelectTools(all, profile.AllowedTools)
             .Select(t => (AITool)new SubAgentFunction((AIFunction)t, profile.MaxToolResultChars, host.Progress, callId)).ToList();
+        return await ConverseAsync(client, profile, task.ToPrompt(), tools, usage, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The conversation itself: a fresh one on <paramref name="client"/>, with exactly the given tools and the limits of the profile.
+    /// Returns the answer or an error text; throws only for caller cancellation.
+    /// </summary>
+    internal async Task<string> ConverseAsync(IChatClient client, SubAgentProfile profile, string prompt, List<AITool> tools, SubAgentUsage.Run usage, CancellationToken ct)
+    {
         var recorder = new RecordingChatClient(client, usage);
         var limit = Timeout ?? profile.Timeout;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -274,7 +287,7 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
                 .UseFunctionInvocation(configure: f => { f.MaximumIterationsPerRequest = profile.MaxIterations; f.AllowConcurrentInvocation = false; })
                 .Build();
             var response = await sub.GetResponseAsync(
-                [new ChatMessage(ChatRole.System, profile.Instructions), new ChatMessage(ChatRole.User, task.ToPrompt())],
+                [new ChatMessage(ChatRole.System, profile.Instructions), new ChatMessage(ChatRole.User, prompt)],
                 new ChatOptions { Tools = [..tools], MaxOutputTokens = profile.MaxOutputTokens }, timeout.Token).ConfigureAwait(false);
             var text = response.Text?.Trim();
             if (string.IsNullOrEmpty(text))
@@ -326,8 +339,9 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
     }
 
     private const string FailCode = "delegate.failed";
-    private const string FailPrefix = $"ERROR [{FailCode}]";
-    private static string Fail(string message) => ToolOutput.Error(new Error(FailCode, message));
+    internal const string FailPrefix = $"ERROR [{FailCode}]";
+    internal static readonly string LimitReached = Fail($"the limit of {MaxRunsPerTurn} delegations per turn is reached; continue with your own tools.");
+    internal static string Fail(string message) => ToolOutput.Error(new Error(FailCode, message));
 
     /// <summary>
     /// Remembers the messages of the latest request: after a timeout they are the findings so far (a consistent prefix of the conversation).
@@ -348,20 +362,22 @@ internal sealed class SubAgent(IServiceProvider services, SubAgentHost host)
 
         protected override void Dispose(bool disposing) { /* the inner client belongs to the main agent */ }
     }
+}
 
-    /// <summary>A tool as the sub-agent sees it: reports the call as progress and caps the text result (cut on a line boundary, with a note on how to get the rest).</summary>
-    private sealed class SubAgentFunction(AIFunction inner, int max, SubAgentProgress progress, string? callId) : DelegatingAIFunction(inner)
+/// <summary>A tool as the sub-agent sees it: reports the call as progress and caps the text result (cut on a line boundary, with a note on how to get the rest).</summary>
+internal sealed class SubAgentFunction(AIFunction inner, int max, SubAgentProgress progress, string? callId, Action? completed = null) : DelegatingAIFunction(inner)
+{
+    protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
-        protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
-        {
-            if (callId is not null && !cancellationToken.IsCancellationRequested)
-                progress.Report(new Runtime.SubAgentActivity(callId, Name, new Dictionary<string, object?>(arguments)));
-            var result = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
-            var text = result as string ?? (result is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e ? e.GetString() : null);
-            if (text is null || text.Length <= max) return result;
-            var cut = text.LastIndexOf('\n', max);
-            if (cut < max / 2) cut = max;
-            return text[..cut] + $"\n[output truncated for the sub-agent: {text.Length - cut} more characters omitted; narrow the search or read a smaller range (offset_line/max_lines)]";
-        }
+        if (callId is not null && !cancellationToken.IsCancellationRequested)
+            progress.Report(new Runtime.SubAgentActivity(callId, Name, new Dictionary<string, object?>(arguments)));
+        object? result;
+        try { result = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false); }
+        finally { completed?.Invoke(); }
+        var text = result as string ?? (result is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e ? e.GetString() : null);
+        if (text is null || text.Length <= max) return result;
+        var cut = text.LastIndexOf('\n', max);
+        if (cut < max / 2) cut = max;
+        return text[..cut] + $"\n[output truncated for the sub-agent: {text.Length - cut} more characters omitted; narrow the search or read a smaller range (offset_line/max_lines)]";
     }
 }

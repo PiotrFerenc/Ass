@@ -160,6 +160,14 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
                     var command = new NuGetAddCommand(PackageItem.ToAdd(items));
                     return command.Validate() is { } invalid ? ToolOutput.Error(invalid) : string.Join("\n", command.Packages.Select(NuGetCommands.Add));
                 }
+                case ToolNames.DelegateEdits:
+                    return ToolArgs.List<EditTaskItem?>(arguments, "tasks") is { Length: > 0 } tasks ? EditAgents.StartPreview(EditTaskItem.ToTasks(tasks)) : null;
+                case ToolNames.ApplyDelegatedEdits:
+                {
+                    if (ToolArgs.List<string>(arguments, "change_ids") is not { } changes) return null;
+                    var r = await mediator.Send(new PreviewDelegatedEditsQuery(changes), ct).ConfigureAwait(false);
+                    return r.IsSuccess ? r.Value : ToolOutput.Error(r.Error!);   // uncut: nobody has seen this code yet
+                }
                 case ToolNames.GitCommit:
                     return await GitSummaryAsync(ToolArgs.Str(arguments, "message"), ct).ConfigureAwait(false);
                 case ToolNames.GitCreateBranch:

@@ -73,7 +73,7 @@ public sealed class WorkspaceInvalidator : IDisposable
             ToolNames.CopyPath or ToolNames.MovePath or ToolNames.DeletePath
                 or ToolNames.CopyPaths or ToolNames.MovePaths or ToolNames.DeletePaths => ShellEffect.Sources, // files appear and disappear
             // project files, packages and formatting change what the solution compiles
-            ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode => ShellEffect.Sources,
+            ToolNames.NuGetAdd or ToolNames.ApplyProjectEdit or ToolNames.ApplyFormatCode or ToolNames.ApplyDelegatedEdits => ShellEffect.Sources,
             // these run dotnet build/test themselves, with the same implicit restore as the shell commands
             ToolNames.BuildProject or ToolNames.RunTests or ToolNames.RunAffectedTests or ToolNames.ListTests => ShellEffect.BuildOutputs,
             _ => ShellEffect.None,

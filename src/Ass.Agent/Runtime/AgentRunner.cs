@@ -75,7 +75,7 @@ internal sealed class AgentRunner(
         Tools.ToolNames.WriteFile, Tools.ToolNames.EditFile, Tools.ToolNames.EditFiles, Tools.ToolNames.CopyPath, Tools.ToolNames.MovePath, Tools.ToolNames.DeletePath,
         Tools.ToolNames.CopyPaths, Tools.ToolNames.MovePaths, Tools.ToolNames.DeletePaths,
         Tools.ToolNames.ApplyRefactoring, Tools.ToolNames.ApplySyntaxEdit,
-        Tools.ToolNames.ApplyProjectEdit, Tools.ToolNames.ApplyFormatCode, Tools.ToolNames.NuGetAdd,
+        Tools.ToolNames.ApplyProjectEdit, Tools.ToolNames.ApplyFormatCode, Tools.ToolNames.NuGetAdd, Tools.ToolNames.ApplyDelegatedEdits,
     };
     private static readonly HashSet<string> VerifyingTools = new(StringComparer.Ordinal)
     {
