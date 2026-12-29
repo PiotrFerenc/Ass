@@ -423,10 +423,12 @@ public class AdapterGapTests
             var reader = new ConsoleLineReader(file, null, null, output, () => lines.Dequeue());
 
             Assert.Equal("first", await reader.ReadAsync("> ", default));
+            var afterFirst = new InputHistory();
+            afterFirst.Load(file);
+            Assert.Equal(["first"], afterFirst.Items);            // saved at once: a crash loses nothing
             Assert.Equal("second", await reader.ReadAsync("> ", default));
             Assert.Null(await reader.ReadAsync("> ", default));   // end of input
             Assert.Equal("> > > ", output.ToString());
-            Assert.False(File.Exists(file));                      // nothing is written before the loop ends
             reader.SaveHistory();
 
             var restored = new InputHistory();

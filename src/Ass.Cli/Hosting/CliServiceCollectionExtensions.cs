@@ -115,7 +115,8 @@ public static class CliServiceCollectionExtensions
             return registry;
         });
         services.AddSingleton<TurnCancellation>(_ => new TurnCancellation());
-        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>()));
+        services.AddSingleton<ILineReader>(sp => new ConsoleLineReader(sp.GetRequiredService<AppPaths>().HistoryFile, sp.GetRequiredService<SlashCommandRegistry>(),
+            sp.GetRequiredService<IWorkspaceFiles>(), sp.GetRequiredService<IAnsiConsole>().Profile.Capabilities.Ansi));
         services.AddSingleton<StartupCoordinator>();
         services.AddSingleton(sp => ActivatorUtilities.CreateInstance<ChatLoop>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
         return services;

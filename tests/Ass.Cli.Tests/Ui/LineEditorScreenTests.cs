@@ -60,6 +60,7 @@ public class LineEditorScreenTests
                 case 'A': Row = Math.Max(0, Row - n); _pendingWrap = false; break;
                 case 'B': Row += n; Line(Row); _pendingWrap = false; break;
                 case 'C': Col = Math.Min(width - 1, Col + n); _pendingWrap = false; break;
+                case 'K': Array.Fill(Line(Row), ' ', Col, width - Col); break;
                 case 'J':
                     Array.Fill(Line(Row), ' ', Col, width - Col);
                     for (var r = Row + 1; r < _rows.Count; r++) Array.Fill(_rows[r], ' ');
@@ -427,6 +428,87 @@ public class LineEditorScreenTests
         Assert.Equal(text, editor.ReadLine("> "));
         Assert.Equal([.. Wrapped("> " + text, width), "  /one  1", "  /two  2"], withMenu!);
         Assert.Equal(Wrapped("> " + text, width), screen.Lines.Where(l => l.Length > 0));
+    }
+
+    [Fact]
+    public void Lines_are_shown_below_each_other_and_a_removed_line_is_erased()
+    {
+        const int width = 20;
+        var h = new InputHistory();
+        h.Add("x"); h.Add("one\ntwo\n" + new string('w', 20));
+        var screen = new Screen(width);
+        string[]? recalled = null;
+        var cursor = (0, 0);
+        ConsoleKeyInfo up = K(ConsoleKey.UpArrow);
+        var keys = new Keys([up, up, up, up, Enter], i =>
+        {
+            if (i == 1) recalled = screen.Lines;
+            if (i == 2) cursor = (screen.Row, screen.Col);
+        });
+        Assert.Equal("x", new LineEditor(keys, screen, h, () => width).ReadLine("> "));
+        Assert.Equal(["> one", "... two", "... " + new string('w', 16), "wwww"], recalled!);
+        Assert.Equal((1, 7), cursor);
+        Assert.Equal(["> x"], screen.Lines.Where(l => l.Length > 0));
+    }
+
+    [Fact]
+    public void Entry_taller_than_the_terminal_shows_the_part_around_the_cursor()
+    {
+        const int width = 20;
+        var h = new InputHistory();
+        h.Add(string.Join('\n', Enumerable.Range(1, 30)));
+        var screen = new Screen(width);
+        var highest = 0;
+        string[]? bottom = null, top = null;
+        var up = K(ConsoleKey.UpArrow);
+        var keys = new Keys([.. Enumerable.Repeat(up, 30), Enter], i =>
+        {
+            highest = Math.Max(highest, screen.Lines.Length);
+            if (i == 1) bottom = screen.Lines;
+            if (i == 30) top = screen.Lines;
+        });
+        new LineEditor(keys, screen, h, () => width, () => 7).ReadLine("> ");
+        Assert.Equal(["... 26", "... 27", "... 28", "... 29", "... 30"], bottom!);
+        Assert.Equal(["> 1", "... 2", "... 3", "... 4", "... 5"], top!);
+        Assert.Equal(5, highest);
+    }
+
+    [Fact]
+    public void Cursor_is_placed_by_cells_not_characters()
+    {
+        // three wide characters, an emoji of two chars, a combining accent: 2 + 6 + 2 + 1 cells
+        const string text = "\u65e5\u672c\u8a9e\U0001F600e\u0301";
+        var layout = InputLayout.Build("> ", "... ", text, text.Length, 80, _ => null);
+        Assert.Equal(11, layout.CursorCol);
+        // a wide character does not fit in the last column: it starts the next row, and so does the cursor before it
+        layout = InputLayout.Build("> ", "... ", "abc\u65e5", 3, 6, _ => null);
+        Assert.Equal(["> abc ", "\u65e5"], layout.Rows.Select(r => r.Text));
+        Assert.Equal((1, 0), (layout.CursorRow, layout.CursorCol));
+
+        var editor = new LineEditor(new Keys([.. text.Select(Ch), K(ConsoleKey.Backspace), K(ConsoleKey.Backspace), K(ConsoleKey.LeftArrow), Ch('x'), Enter]), new StringWriter());
+        Assert.Equal("\u65e5\u672cx\u8a9e", editor.ReadLine("> "));
+    }
+
+    [Fact]
+    public void Nothing_below_the_entry_is_erased()
+    {
+        // the status bar is on the last row of the terminal: "erase to the end of the screen" would take it away
+        var screen = new Screen(40);
+        var editor = new LineEditor(new Keys([.. "/a".Select(Ch), K(ConsoleKey.Home), Enter]), screen, width: () => 40) { Completer = _ => [new("/aa ", "")] };
+        editor.ReadLine("> ");
+        Assert.DoesNotContain("\u001b[J", screen.Raw.ToString());
+    }
+
+    [Fact]
+    public void Search_shows_the_entry_found_and_restores_the_prompt()
+    {
+        var h = new InputHistory();
+        h.Add("build all");
+        var screen = new Screen(40);
+        var seen = new List<string>();
+        var keys = new Keys([K(ConsoleKey.R, '\u0012', ConsoleModifiers.Control), .. "all".Select(Ch), Enter, Enter], _ => seen.Add(screen.Lines.FirstOrDefault() ?? ""));
+        Assert.Equal("build all", new LineEditor(keys, screen, h, () => 40).ReadLine("> "));
+        Assert.Equal(["> ", "(search) :", "(search) a: build all", "(search) al: build all", "(search) all: build all", "> build all"], seen.Select((s, i) => i == 0 ? "> " : s));
     }
 
     [Fact]
