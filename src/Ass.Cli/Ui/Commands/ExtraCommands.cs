@@ -21,6 +21,7 @@ public sealed class SlashServices
     public ILessonHealth? LessonHealth { get; init; }
     public ISharedLessons? SharedLessons { get; init; }
     public Ass.Cli.Hosting.SecretRegistry? Secrets { get; init; }
+    public ToolOutputLog? Outputs { get; init; }
 }
 
 public sealed record DiffStatEntry(string Path, int Added, int Removed);
@@ -64,7 +65,7 @@ public static class DiffStat
 internal static class ExtraCommands
 {
     public static IEnumerable<ISlashCommand> All() =>
-        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand()];
+        [new UsageCommand(), new BudgetCommand(), new DiffCommand(), new CommitCommand(), new MemoryCommand(), new LearnCommand(), new OutputCommand()];
 
     private static string N(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
 

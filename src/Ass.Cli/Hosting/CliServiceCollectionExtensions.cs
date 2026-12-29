@@ -55,6 +55,9 @@ public static class CliServiceCollectionExtensions
         services.AddSingleton(sp => Theme.For(sp.GetRequiredService<IAnsiConsole>()));
         services.AddSingleton<ConsoleGate>();
         services.AddSingleton(sp => StatusBar.Create(sp.GetRequiredService<IAnsiConsole>(), sp.GetRequiredService<Theme>()));
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<StatusLine>(sp, sp.GetRequiredService<AppPaths>().WorkspaceRoot));
+        services.AddSingleton(sp => TerminalNotifier.Create(sp.GetRequiredService<IAnsiConsole>()));
+        services.AddSingleton<ToolOutputLog>();
         services.AddSingleton<IApprovalPresenter, ApprovalPrompt>();
         services.AddSingleton<IApprovalHandler, ApprovalHandlerAdapter>();
         services.AddSingleton<Agent.Skills.ISkillTrustPrompt, SkillTrustPromptAdapter>();
@@ -102,6 +105,7 @@ public static class CliServiceCollectionExtensions
             LessonHealth = sp.GetRequiredService<ILessonHealth>(),
             SharedLessons = sp.GetService<ISharedLessons>(),
             Secrets = sp.GetService<SecretRegistry>(),
+            Outputs = sp.GetRequiredService<ToolOutputLog>(),
         });
         services.AddSingleton<IUndoAction, UndoAdapter>();
         services.AddSingleton<AgentEventRenderer>();

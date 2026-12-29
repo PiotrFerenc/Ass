@@ -500,22 +500,28 @@ public sealed partial class StreamingRenderer
     /// <summary>Writes a tool line behind the margin; the rows of a line that wraps keep the margin too.</summary>
     private void WriteToolLine(Paragraph line) => _console.Write(new Padder(line, new Padding(ToolIndent, 0, 0, 0)));
 
+    /// <summary>The call as the user reads it: "Read src/a.cs" or, for a tool without wording of its own, "name(key=value)".</summary>
+    internal static string Describe(ToolCallStatus s) =>
+        !string.IsNullOrWhiteSpace(s.Target) ? $"{s.ToolName} {Truncate(s.Target, 80)}"
+        : !string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? $"{s.ToolName}({Truncate(s.ArgumentsSummary, 80)})"
+        : s.ToolName;
+
     public void RenderToolCall(ToolCallStatus s)
     {
-        var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
+        var call = Describe(s);
         var dur = s.Duration is { } d ? $" {FormatDuration(d)}" : "";
         var line = new Paragraph();
         switch (s.State)
         {
             case ToolCallState.Started:
-                line.Append($"{_theme.Bullet} {s.ToolName}{args} {_theme.Ellipsis}", _theme.Dim);
+                line.Append($"{_theme.Bullet} {call} {_theme.Ellipsis}", _theme.Dim);
                 break;
             case ToolCallState.Completed:
                 line.Append($"{_theme.Check} ", _theme.Success);
-                line.Append($"{s.ToolName}{args}{dur}", _theme.Dim);
+                line.Append($"{call}{dur}", _theme.Dim);
                 break;
             default:
-                line.Append($"{_theme.Cross} {s.ToolName}{args} failed", _theme.Error);
+                line.Append($"{_theme.Cross} {call} failed", _theme.Error);
                 if (!string.IsNullOrWhiteSpace(s.Error)) line.Append($": {Truncate(s.Error!, 160)}", _theme.Error);
                 line.Append(dur, _theme.Dim);
                 break;
@@ -523,7 +529,23 @@ public sealed partial class StreamingRenderer
         WriteToolLine(line);
     }
 
-    /// <summary>Collapsed line for a run of successful calls of the same tool, e.g. "✓ read_file ×5".</summary>
+    /// <summary>
+    /// The lines of a failed call's output that explain it, below its line and one step further in; each is cut to one row.
+    /// <paramref name="hidden"/> further lines are announced with the command that shows them.
+    /// </summary>
+    public void RenderToolOutput(IReadOnlyList<string> lines, int hidden)
+    {
+        const int indent = 2 * ToolIndent;
+        var width = Math.Max(10, _console.Profile.Width - indent - 1);
+        var shown = hidden > 0 ? lines.Append($"{_theme.Ellipsis} {hidden} more {(hidden == 1 ? "line" : "lines")}: /output") : lines;
+        foreach (var line in shown)
+        {
+            _console.Write(new Text(new string(' ', indent) + Band.Fit(Band.ExpandTabs(line), width, _theme.Ellipsis), _theme.Dim));
+            _console.WriteLine();
+        }
+    }
+
+    /// <summary>Collapsed line for a run of successful calls of the same tool, e.g. "✓ Read ×5".</summary>
     public void RenderToolGroup(string toolName, int count)
     {
         var line = new Paragraph();
@@ -538,17 +560,15 @@ public sealed partial class StreamingRenderer
     /// <summary>Text width of the completed-call line (used to decide whether it fits in a single terminal row).</summary>
     public int CompletedLineWidth(ToolCallStatus s)
     {
-        var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
         var dur = s.Duration is { } d ? $" {FormatDuration(d)}" : "";
-        return ToolIndent + 2 + s.ToolName.Length + args.Length + dur.Length;
+        return ToolIndent + 2 + Band.Cells(Describe(s)) + dur.Length;
     }
 
     /// <summary>Redraws a running tool as a single in-place line (no newline) with a spinner frame; <c>frame</c> null = static bullet.</summary>
     public void RenderToolRunning(ToolCallStatus s, int? frame)
     {
         var glyph = frame is { } f ? SpinnerGlyph(f) : _theme.Bullet;
-        var args = string.IsNullOrWhiteSpace(s.ArgumentsSummary) ? "" : $"({Truncate(s.ArgumentsSummary!, 80)})";
-        RenderInPlace(glyph, $" {s.ToolName}{args} {_theme.Ellipsis}", ToolIndent);
+        RenderInPlace(glyph, $" {Describe(s)} {_theme.Ellipsis}", ToolIndent);
     }
 
     /// <summary>Redraws the in-place "waiting for the model" line: spinner frame, label and, from one second on, the elapsed time.</summary>

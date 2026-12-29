@@ -16,7 +16,7 @@ public class RendererGroupingTests
     }
 
 
-    private static (AgentEventRenderer R, Spectre.Console.Testing.TestConsole C) Make(bool animate, StatusBar? bar = null, ISessionControl? session = null)
+    private static (AgentEventRenderer R, Spectre.Console.Testing.TestConsole C) Make(bool animate, StatusLine? bar = null, ISessionControl? session = null)
     {
         var c = T.Console();
         var r = new AgentEventRenderer(c, T.Theme(c), new ConsoleGate(), new Sink(), new WorkspaceInvalidator(new FakeWorkspace()), null, null, animate, bar, session);
@@ -35,8 +35,8 @@ public class RendererGroupingTests
     {
         var (r, c) = Make(animate: true);
         for (var i = 0; i < 5; i++) Call(r, "c" + i, "read_file");
-        Assert.Contains("read_file x3", c.Output);
-        Assert.Contains("read_file x5", c.Output);
+        Assert.Contains("Read x3", c.Output);
+        Assert.Contains("Read x5", c.Output);
         Assert.Contains("\u001b[2F\u001b[J", c.Output); // first collapse rewinds the two earlier rows
         Assert.Contains("\u001b[1F\u001b[J", c.Output);
     }
@@ -49,7 +49,7 @@ public class RendererGroupingTests
         Call(r, "c", "read_file", "ERROR boom");
         Call(r, "d", "read_file");
         Assert.DoesNotContain(" x3", c.Output);
-        Assert.Contains("x read_file(path=c.cs) failed", c.Output);
+        Assert.Contains("x Read c.cs failed", c.Output);
     }
 
     [Fact]
@@ -70,7 +70,7 @@ public class RendererGroupingTests
         for (var i = 0; i < 4; i++) Call(r, "c" + i, "read_file");
         Assert.DoesNotContain(" x", c.Output);
         Assert.DoesNotContain("\u001b[", c.Output);
-        for (var i = 0; i < 4; i++) Assert.Contains($"read_file(path=c{i}.cs)", c.Output);
+        for (var i = 0; i < 4; i++) Assert.Contains($"Read c{i}.cs", c.Output);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public class RendererGroupingTests
         r.Render(new TurnCompleted(false, 7, 3));
         Assert.Contains("7 in · 3 out tokens", c.Output);
 
-        var bar = new StatusBar(new StringWriter(), T.Theme(c), active: true, () => 40, () => 100);
+        using var bar = new StatusLine(new StatusBar(new StringWriter(), T.Theme(c), active: true, () => 40, () => 100), new SessionFake(), new ConsoleGate(), "/w");
         bar.Enable();
         var (r2, c2) = Make(animate: false, bar);
         r2.Render(new TurnCompleted(false, 7, 3));
@@ -167,16 +167,16 @@ public class RendererGroupingTests
     public void Parallel_calls_share_one_running_line()
     {
         var rows = ScreenAfter(Started("a"), Started("b"), Started("c", "grep"));
-        Assert.EndsWith(" read_file x2, grep ...", Assert.Single(rows));
+        Assert.EndsWith(" Read x2, grep ...", Assert.Single(rows));
     }
 
     [Fact]
     public void Parallel_calls_of_one_tool_collapse_and_leave_no_running_lines() =>
-        Assert.Equal(["  v read_file x3"], AboveThinking(ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b"), Done("c"))));
+        Assert.Equal(["  v Read x3"], AboveThinking(ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b"), Done("c"))));
 
     [Fact]
     public void Parallel_calls_completed_out_of_order_print_one_line_each() =>
-        Assert.Equal(["  v grep(path=b.cs)", "  v read_file(path=a.cs)"],
+        Assert.Equal(["  v grep(path=b.cs)", "  v Read a.cs"],
             AboveThinking(ScreenAfter(Started("a"), Started("b", "grep"), Done("b", "grep"), Done("a"))));
 
     [Fact]
@@ -184,7 +184,7 @@ public class RendererGroupingTests
     {
         var rows = ScreenAfter(Started("a"), Started("b", "grep"), Done("a"));
         Assert.Equal(2, rows.Length);
-        Assert.Equal("  v read_file(path=a.cs)", rows[0]);
+        Assert.Equal("  v Read a.cs", rows[0]);
         Assert.EndsWith(" grep(path=b.cs) ...", rows[1]);
     }
 
@@ -193,8 +193,8 @@ public class RendererGroupingTests
     [Fact]
     public void Sub_agent_steps_are_shown_in_the_running_line_and_leave_nothing_behind()
     {
-        Assert.EndsWith(" delegate > grep(pattern=x) ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Step("a", "glob"), Step("a"))));
-        Assert.EndsWith(" delegate x2 > grep(pattern=x) ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"))));
+        Assert.EndsWith(" delegate > Search \"x\" ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Step("a", "glob"), Step("a"))));
+        Assert.EndsWith(" delegate x2 > Search \"x\" ...", Assert.Single(ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"))));
         Assert.EndsWith(" delegate(path=a.cs) ...", ScreenAfter(Started("a", "delegate"), Started("b", "delegate"), Step("b"), Done("b", "delegate"))[^1]);
         Assert.Equal(["  v delegate(path=a.cs)"], AboveThinking(ScreenAfter(Started("a", "delegate"), Step("a"), Done("a", "delegate"), Step("a"))));
     }
@@ -211,17 +211,17 @@ public class RendererGroupingTests
 
     [Fact]
     public void Failure_among_parallel_calls_keeps_its_own_line() =>
-        Assert.Equal(["  v read_file(path=a.cs)", "  x read_file(path=b.cs) failed: ERROR boom", "  v read_file(path=c.cs)"],
+        Assert.Equal(["  v Read a.cs", "  x Read b.cs failed: ERROR boom", "  v Read c.cs"],
             AboveThinking(ScreenAfter(Started("a"), Started("b"), Started("c"), Done("a"), Done("b", result: "ERROR boom"), Done("c"))));
 
     [Fact]
     public void State_event_between_parallel_results_does_not_freeze_the_running_line() =>
-        Assert.Equal(["  v todos_add(path=a.cs)", "Todos 0/1", "  [ ] alpha", "  v read_file(path=b.cs)"],
+        Assert.Equal(["  v todos_add(path=a.cs)", "Todos 0/1", "  [ ] alpha", "  v Read b.cs"],
             AboveThinking(ScreenAfter(Started("a", "todos_add"), Started("b"), Done("a", "todos_add"), new TodoUpdated([new TodoItemInfo(1, "alpha", false)]), Done("b"))));
 
     [Fact]
     public void Text_while_calls_run_is_not_mixed_with_the_running_line() =>
-        Assert.Equal(["Hello", "  v read_file(path=a.cs)"], AboveThinking(ScreenAfter(Started("a"), new TextDelta("Hel"), new TextDelta("lo"), Done("a"))));
+        Assert.Equal(["Hello", "  v Read a.cs"], AboveThinking(ScreenAfter(Started("a"), new TextDelta("Hel"), new TextDelta("lo"), Done("a"))));
 
     [Fact]
     public void Running_line_never_overwrites_an_open_line_of_text()
@@ -229,17 +229,17 @@ public class RendererGroupingTests
         var rows = ScreenAfter(Started("a"), new TextDelta("Hello"), new ApprovalResolved("r", "grep", Ass.Agent.Runtime.ApprovalDecision.Approve));
         Assert.Equal(2, rows.Length);
         Assert.Equal("Hello", rows[0]);
-        Assert.EndsWith(" read_file(path=a.cs) ...", rows[1]);
+        Assert.EndsWith(" Read a.cs ...", rows[1]);
     }
 
     [Fact]
     public void Cancelled_turn_leaves_a_static_line_per_unfinished_call() =>
-        Assert.Equal(["  - read_file(path=a.cs) ...", "  - grep(path=b.cs) ...", "Turn cancelled."],
+        Assert.Equal(["  - Read a.cs ...", "  - grep(path=b.cs) ...", "Turn cancelled."],
             ScreenAfter(Started("a"), Started("b", "grep"), new TurnCompleted(true, null, null)));
 
     [Fact]
     public void Blank_text_between_calls_adds_no_lines_and_keeps_the_group() =>
-        Assert.Equal(["  v read_file x3"], AboveThinking(ScreenAfter(
+        Assert.Equal(["  v Read x3"], AboveThinking(ScreenAfter(
             new TextDelta("\n\n"), Started("a"), new TextDelta("\n"), Done("a"),
             new TextDelta("\n\n"), Started("b"), Done("b"), new TextDelta(" \n"), Started("c"), Done("c"))));
 
@@ -253,12 +253,12 @@ public class RendererGroupingTests
         for (var i = 0; i < 100 && c.Output.Length == before; i++) await Task.Delay(50);
         Assert.True(c.Output.Length > before);
         r.Render(Done("a"));
-        Assert.Equal(["  v read_file(path=a.cs)"], AboveThinking(Screen(c.Output)));
+        Assert.Equal(["  v Read a.cs"], AboveThinking(Screen(c.Output)));
     }
 
     [Fact]
     public void Blank_lines_are_kept_inside_a_message_but_not_around_it() =>
-        Assert.Equal(["one", "", "two", "```", "", "x", "```", "  v read_file(path=a.cs)", "end"], ScreenAfter(
+        Assert.Equal(["one", "", "two", "```", "", "x", "```", "  v Read a.cs", "end"], ScreenAfter(
             new TextDelta("\n\none\n"), new TextDelta("\n"), new TextDelta("two\n```\n\nx\n```\n\n"), Started("a"), Done("a"),
             new TextDelta("\n\nend\n\n"), new TurnCompleted(false, 0, 0)));
 
