@@ -15,6 +15,6 @@ public interface ICodeSearch
 /// <summary>Every file of the workspace as glob and grep see it: .gitignore honoured, bin/obj/.git left out, symlinks never followed.</summary>
 public interface IWorkspaceFiles
 {
-    /// <summary>Workspace-relative paths with '/' separators, walked lazily and without the result cap of <see cref="IFileSystem.GlobAsync"/>.</summary>
+    /// <summary>Workspace-relative paths with '/' separators, walked lazily.</summary>
     IEnumerable<string> Enumerate(CancellationToken ct);
 }

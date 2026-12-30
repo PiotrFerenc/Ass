@@ -121,7 +121,7 @@ public class FileSystemEdgeTests
         var beyond = (await fs.ReadAsync("a.txt", 10, 5, Ct)).Value;
         Assert.Equal(("", 3, false), (beyond.Text, beyond.TotalLines, beyond.Truncated));
         var clipped = (await fs.ReadAsync("a.txt", 2, 1, Ct)).Value;
-        Assert.Equal(new string('x', 2000) + "...", clipped.Text);
+        Assert.Equal(new string('x', 2000) + "... [line cut: 500 more characters]", clipped.Text);
         Assert.True(clipped.Truncated);
         // non-positive offset and limit are read as 1
         var first = (await fs.ReadAsync("a.txt", -3, 0, Ct)).Value;

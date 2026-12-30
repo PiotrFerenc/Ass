@@ -37,7 +37,7 @@ internal static partial class EditMismatch
         var from = Math.Max(0, start);
         var to = Math.Min(lines.Length, start + wanted.Length);
         var reason = different is null
-            ? "differs only in whitespace (indentation, spaces at line ends or the final line break; grep and symbol results are trimmed)"
+            ? "differs only in whitespace (indentation, spaces at line ends or the final line break; search results do not show all of it)"
             : $"differs first at line {(start + different.Value + 1).ToString(CultureInfo.InvariantCulture)}";
         // A long block is shown around its first difference.
         if (different is { } d) from = Math.Clamp(start + d - MaxShownLines / 2, from, Math.Max(from, to - MaxShownLines));

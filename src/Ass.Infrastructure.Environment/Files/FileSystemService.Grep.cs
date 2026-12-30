@@ -35,9 +35,9 @@ internal sealed partial class FileSystemService
         IReadOnlyList<string>? prefix = null;
         if (!string.IsNullOrWhiteSpace(options.Glob))
         {
-            if (options.Glob.Contains("..")) return Task.FromResult(Result<GrepResult>.Fail("path.outside_root", "Glob must not contain '..'."));
-            try { (fileFilter, prefix) = CompileFileGlob(options.Glob); }
-            catch (ArgumentException ex) { return Task.FromResult(Result<GrepResult>.Fail("glob.invalid", ex.Message)); }
+            var compiled = CompileFileGlob(options.Glob);
+            if (compiled.IsFailure) return Task.FromResult(Result<GrepResult>.Fail(compiled.Error!));
+            (fileFilter, prefix) = compiled.Value;
         }
         var max = Math.Clamp(options.MaxResults, 1, 5000);
         var keep = options.FilesOnly ? 0 : max;

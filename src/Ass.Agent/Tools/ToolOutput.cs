@@ -81,9 +81,12 @@ internal static partial class ToolOutput
     {
         var start = offsetLine is > 0 ? offsetLine.Value : 1;
         var lines = f.Text.Split('\n');
-        if (lines.Length > 0 && lines[^1].Length == 0) lines = lines[..^1];
+        // An empty last element is a blank line of the file, unless the file ends before it.
+        if (lines[^1].Length == 0 && start + lines.Length - 1 > f.TotalLines) lines = lines[..^1];
         var sb = new StringBuilder();
         sb.Append(header?.Invoke(f) ?? $"{f.Path} ({f.TotalLines} lines total; line numbers are 1-based and not part of the file)");
+        if (lines.Length == 0)
+            return sb.Append(f.TotalLines == 0 ? "\n[the file is empty]" : $"\n[offset_line={start} is past the end of the file]").ToString();
         var budget = max - FileHintReserve;
         var shown = 0;
         var cutLine = false;

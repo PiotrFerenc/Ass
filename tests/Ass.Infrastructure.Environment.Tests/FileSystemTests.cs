@@ -235,7 +235,7 @@ public class FileSystemTests
         Assert.Equal(("", 4, false), await Read("a\nb\nc\nd", 9, 5));
         Assert.Equal(("a", 4, true), await Read("a\nb\nc\nd", 0, 0));       // offset and count are clamped to 1
         var longLine = new string('x', 2500);
-        Assert.Equal((new string('x', 2000) + "...\nshort", 2, false), await Read(longLine + "\nshort\n"));
+        Assert.Equal((new string('x', 2000) + "... [line cut: 500 more characters]\nshort", 2, false), await Read(longLine + "\nshort\n"));
     }
 
     [Fact]

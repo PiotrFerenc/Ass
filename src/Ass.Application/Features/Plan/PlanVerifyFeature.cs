@@ -42,7 +42,7 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
 {
     private const string NewPrefix = "new:";
     private const int MaxConcurrentProbes = 8;
-    /// <summary>A glob that returns this many paths was probably cut off by the file-system port (it stops at 1000 matches).</summary>
+    /// <summary>A glob that returns this many paths may have been cut off, if the file-system port in use limits its results.</summary>
     private const int GlobCap = 1000;
 
     /// <summary>Caches that live for one request only. The handler is a singleton, so nothing may be kept in fields:
@@ -172,14 +172,14 @@ internal sealed class PlanVerifyHandler(IFileSystem fs, ICodeNavigation nav) : I
         var fileName = Path.GetFileName(path);
         if (fileName.Length == 0) return null;
 
-        // 1. Right name, wrong directory (the usual mistake). This glob is narrow, so the 1000-match cap of the port cannot hide the file.
+        // 1. Right name, wrong directory (the usual mistake). This glob is narrow, so no limit of the port can hide the file.
         if (IsLiteral(fileName))
         {
             var sameName = await Glob("**/" + fileName, scope, ct);
             if (sameName.Count > 0) return Closest(sameName, path, fileName);
         }
 
-        // 2. Misspelt name: every file with the same extension. In a large repository this list is cut off at the cap,
+        // 2. Misspelt name: every file with the same extension. In a large repository this list may be cut off,
         //    so files that start with the same character are fetched separately and merged in.
         var files = await Glob(string.IsNullOrEmpty(ext) ? "**/*" : "**/*" + ext, scope, ct);
         if (files.Count >= GlobCap && IsLiteral(fileName[..1]) && IsLiteral(ext))

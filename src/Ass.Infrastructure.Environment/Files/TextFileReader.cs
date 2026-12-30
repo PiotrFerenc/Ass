@@ -21,6 +21,8 @@ internal static class TextFileReader
         byte[]? bytes = null;
         try
         {
+            var info = new FileInfo(path);
+            if (info.Length == 0) return !IsSpecial(info);
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
             var size = fs.Length;
             if (size > maxBytes) return false;
@@ -43,6 +45,23 @@ internal static class TextFileReader
         {
             if (bytes is not null) ArrayPool<byte>.Shared.Return(bytes);
         }
+    }
+
+    /// <summary>
+    /// True for a named pipe, socket or device. Opening a pipe for reading waits for a writer, possibly for ever, so this is asked before a file
+    /// is read. Such entries have the length 0, so only empty files pay for the question.
+    /// </summary>
+    public static bool IsSpecial(FileInfo file)
+    {
+        if (OperatingSystem.IsWindows() || file.Length > 0) return false;
+        try
+        {
+            // Opened for reading and writing a pipe does not wait; only a regular file can seek.
+            using var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
+            return !fs.CanSeek;
+        }
+        catch (UnauthorizedAccessException) { return false; }   // cannot tell; it is reported as an empty file, which needs no reading either
+        catch (IOException) { return true; }                     // a socket cannot be opened
     }
 
     private static int Fill(FileStream fs, byte[] buffer, int offset, int count)

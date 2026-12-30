@@ -226,10 +226,14 @@ internal sealed class KnowledgeBaseService : IKnowledgeBase
 
     private static Regex CompileGlob(string pattern)
     {
-        pattern = pattern.Replace('\\', '/').TrimStart('/');
-        if (pattern.StartsWith("./")) pattern = pattern[2..];
-        if (!pattern.Contains('/')) pattern = "**/" + pattern;
-        return GlobPattern.Compile(pattern, ignoreCase: OperatingSystem.IsWindows());
+        return GlobPattern.Compile(GlobPattern.ExpandBraces(pattern.Replace('\\', '/')).Select(Normalize).ToList(), ignoreCase: OperatingSystem.IsWindows());
+
+        static string Normalize(string p)
+        {
+            p = p.TrimStart('/');
+            if (p.StartsWith("./")) p = p[2..];
+            return p.Contains('/') ? p : "**/" + p;
+        }
     }
 
     private static List<string> Tokenize(string query) =>

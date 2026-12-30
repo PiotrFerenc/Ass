@@ -118,17 +118,18 @@ internal sealed class ToolApprovalPreviewProvider(IMediator mediator, PreviewCac
             {
                 case ToolNames.WriteFile:
                 {
+                    // Diffs are never cut here: nothing may be approved unseen (the prompt folds long ones).
                     var path = ToolArgs.Str(arguments, "path"); var content = ToolArgs.Str(arguments, "content");
                     if (path is null || content is null) return null;
                     var r = await mediator.Send(new PreviewWriteFileQuery(path, content), ct).ConfigureAwait(false);
-                    return r.IsSuccess ? ToolOutput.Bound(r.Value.UnifiedDiff) : ToolOutput.Error(r.Error!);
+                    return r.IsSuccess ? r.Value.UnifiedDiff : ToolOutput.Error(r.Error!);
                 }
                 case ToolNames.EditFile:
                 {
                     var path = ToolArgs.Str(arguments, "path"); var oldText = ToolArgs.Str(arguments, "old_text"); var newText = ToolArgs.Str(arguments, "new_text");
                     if (path is null || oldText is null || newText is null) return null;
                     var r = await mediator.Send(new PreviewEditFileQuery(path, oldText, newText, ToolArgs.Bool(arguments, "replace_all")), ct).ConfigureAwait(false);
-                    return r.IsSuccess ? ToolOutput.Bound(r.Value.UnifiedDiff) : ToolOutput.Error(r.Error!);
+                    return r.IsSuccess ? r.Value.UnifiedDiff : ToolOutput.Error(r.Error!);
                 }
                 case ToolNames.EditFiles:
                 {

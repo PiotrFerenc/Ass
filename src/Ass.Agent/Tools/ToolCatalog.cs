@@ -212,7 +212,7 @@ internal sealed partial class ToolCatalog(IMediator mediator, PreviewCache previ
     }
 
     private async Task<string> Glob([Description("Glob pattern, e.g. 'src/**/*.cs'.")] string pattern, CancellationToken ct = default) =>
-        Render(await mediator.Send(new GlobFilesQuery(pattern), ct), m => ToolOutput.Lines(m.Select(x => x.Path), "No files matched."));
+        Render(await mediator.Send(new GlobFilesQuery(pattern), ct), m => ToolOutput.Glob(m));
 
     private async Task<string> Grep([Description("Regular expression.")] string pattern,
         [Description("Glob restricting the searched files.")] string? glob = null,

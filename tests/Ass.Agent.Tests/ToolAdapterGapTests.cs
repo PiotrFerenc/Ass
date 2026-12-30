@@ -28,10 +28,10 @@ public class CoreToolAdapterTests
     }
 
     [Fact]
-    public async Task Grep_renders_path_line_and_trimmed_text()
+    public async Task Grep_renders_path_line_and_text_with_its_indentation()
     {
         using var host = new ToolHost();
-        Assert.Equal("a.cs:3: hit", await host.Call("grep", ("pattern", "hit"), ("glob", " "), ("ignore_case", true)));
+        Assert.Equal("a.cs:3:   hit", await host.Call("grep", ("pattern", "hit"), ("glob", " "), ("ignore_case", true)));
     }
 
     [Fact]
