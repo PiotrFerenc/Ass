@@ -183,13 +183,13 @@ internal sealed partial class FileSystemService : IFileSystem
         var loaded = await LoadAsync(r.Value, rel, ct);
         if (loaded.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(loaded.Error!);
         var file = loaded.Value.File;
-        var updated = Replace(rel, file.Text, oldText, newText, replaceAll);
+        var updated = Replace(rel, file.Text, oldText, newText, replaceAll, before: file.Text);
         if (updated.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(updated.Error!);
         return (r.Value, rel, file.Text, updated.Value, file);
     }
 
-    /// <summary>The text (with '\n' line ends) after one edit, or why the edit does not apply.</summary>
-    private static Result<string> Replace(string rel, string text, string oldText, string newText, bool replaceAll)
+    /// <summary>The text (with '\n' line ends) after one edit, or why the edit does not apply. <paramref name="before"/> is the text before all edits of the call.</summary>
+    private static Result<string> Replace(string rel, string text, string oldText, string newText, bool replaceAll, string before)
     {
         if (string.IsNullOrEmpty(oldText)) return Result<string>.Fail("edit.invalid", "oldText must not be empty.");
         if (oldText == newText) return Result<string>.Fail("edit.invalid", "oldText and newText are identical.");
@@ -197,7 +197,7 @@ internal sealed partial class FileSystemService : IFileSystem
         var replacement = newText.Replace("\r\n", "\n");
         var count = 0;
         for (var idx = text.IndexOf(needle, StringComparison.Ordinal); idx >= 0; idx = text.IndexOf(needle, idx + needle.Length, StringComparison.Ordinal)) count++;
-        if (count == 0) return Result<string>.Fail("edit.not_found", $"oldText was not found in '{rel}'.");
+        if (count == 0) return Result<string>.Fail("edit.not_found", EditMismatch.Describe(rel, text, needle, before));
         if (count > 1 && !replaceAll)
             return Result<string>.Fail("edit.ambiguous", $"oldText occurs {count} times in '{rel}'; add context to make it unique or set replaceAll.");
 
@@ -241,6 +241,7 @@ internal sealed partial class FileSystemService : IFileSystem
     }
 
     private const int MaxRefusals = 20;
+    private const int MaxRefusalDetailChars = 5_000;
 
     private sealed class PendingEdit(string abs, string rel, TextFile file)
     {
@@ -277,13 +278,16 @@ internal sealed partial class FileSystemService : IFileSystem
             var edited = new PendingEdit(file.Abs, rel, loaded.Value.File);
             foreach (var i in file.Edits)
             {
-                var updated = Replace(rel, edited.Text, edits[i].OldText, edits[i].NewText, edits[i].ReplaceAll);
+                var updated = Replace(rel, edited.Text, edits[i].OldText, edits[i].NewText, edits[i].ReplaceAll, before: edited.File.Text);
                 if (updated.IsFailure) errors[i] = updated.Error; else edited.Text = updated.Value;
             }
             return edited;
         }, ct);
 
-        var refusals = errors.Select((e, i) => e is null ? null : $"\n  edit {i + 1}: [{e.Code}] {e.Message}").OfType<string>().ToList();
+        // The first refusals show the lines of the file, the rest only say what is wrong.
+        var details = 0;
+        string Message(string message) => !message.Contains('\n') || (details += message.Length) <= MaxRefusalDetailChars ? message : message[..message.IndexOf('\n')];
+        var refusals = errors.Select((e, i) => e is null ? null : $"\n  edit {i + 1}: [{e.Code}] {Message(e.Message)}").OfType<string>().ToList();
         if (refusals.Count == 0) return pending.Select(p => p!).ToArray();
         var more = refusals.Count > MaxRefusals ? $"\n  ... and {refusals.Count - MaxRefusals} more" : "";
         return Result<PendingEdit[]>.Fail("edit.batch_refused",
