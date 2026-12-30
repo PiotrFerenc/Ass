@@ -1,4 +1,5 @@
 using SymbolInfo = Ass.Application.Models.SymbolInfo;
+using Ass.Application.Common;
 using Ass.Application.Abstractions;
 using Ass.Application.Models;
 using Ass.Domain.Common;
@@ -30,7 +31,7 @@ internal sealed partial class RoslynCodeNavigation(IWorkspaceService workspace, 
             var resolved = root.Resolve(path);
             if (resolved.IsFailure) { return Result<IReadOnlyList<OutlineNode>>.Fail(resolved.Error!); }
             if (!File.Exists(resolved.Value)) { return Result<IReadOnlyList<OutlineNode>>.Fail("file.not_found", $"File '{path}' does not exist."); }
-            var source = await File.ReadAllTextAsync(resolved.Value, ct).ConfigureAwait(false);
+            var source = TextEncoding.DecodeForReading(await File.ReadAllBytesAsync(resolved.Value, ct).ConfigureAwait(false));
             return Result<IReadOnlyList<OutlineNode>>.Ok(OutlineBuilder.Build(source, ct));
         }
         catch (OperationCanceledException) { throw; }

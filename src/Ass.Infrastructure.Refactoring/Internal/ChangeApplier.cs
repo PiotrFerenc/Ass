@@ -107,7 +107,7 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
         if (resolved.IsFailure) return Result<byte[]>.Fail(resolved.Error!);
         if (file.Kind != FileChangeKind.Modify && (File.Exists(file.AbsolutePath) || Directory.Exists(file.AbsolutePath)) && (file.Kind == FileChangeKind.Create || File.Exists(file.SourceAbsolutePath)))
             return Fail("refactoring.target_exists", $"Target '{file.RelativePath}' already exists; it is never overwritten.");
-        if (file.Kind == FileChangeKind.Create) return TextFormat.Encode(file.NewText, new System.Text.UTF8Encoding(false));
+        if (file.Kind == FileChangeKind.Create) return TextEncoding.Encode(file.RelativePath, file.NewText, new System.Text.UTF8Encoding(false));
 
         var (source, name) = file.Kind == FileChangeKind.Rename ? (file.SourceAbsolutePath ?? "", file.SourceRelativePath) : (file.AbsolutePath, file.RelativePath);
         var src = root.Resolve(source);
@@ -117,6 +117,8 @@ internal sealed class ChangeApplier(IWorkspaceService workspace, IWorkspaceRoot 
         if (PreviewFactory.Fingerprint(source, current).Hash != file.Fingerprint!.Hash)
             return Fail("refactoring.stale", $"File '{name}' changed after the preview; run the preview again.");
         var decoded = TextFormat.Decode(current);
-        return file.Kind == FileChangeKind.Rename && decoded.Text == file.NewText ? Array.Empty<byte>() : TextFormat.Encode(file.NewText, decoded.Encoding);
+        if (file.Kind == FileChangeKind.Rename && decoded.Text == file.NewText) return Array.Empty<byte>();
+        if (TextEncoding.Decode(current) is null) return Fail("file.binary", $"'{name}' has an unknown encoding; rewriting it would damage it.");
+        return TextEncoding.Encode(file.RelativePath, file.NewText, decoded.Encoding);
     }
 }

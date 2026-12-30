@@ -396,7 +396,10 @@ internal sealed partial class ProjectService(IWorkspaceRoot root, TimeProvider? 
             if (!EditableExtensions.Contains(Path.GetExtension(abs).ToLowerInvariant()))
                 return Error.Of("project.unsupported", $"'{rel}' is not an MSBuild file (.csproj, .props, .targets).");
             if (!File.Exists(abs)) return Error.Of("file.not_found", $"'{rel}' does not exist.");
-            drafts[abs] = draft = new Draft(abs, rel, await File.ReadAllBytesAsync(abs, ct));
+            var bytes = await File.ReadAllBytesAsync(abs, ct);
+            // The XML editor writes UTF-8; anything else would lose its letters or contradict its XML declaration.
+            if (!TextEncoding.Utf8Valid(bytes)) return Error.Of("project.unsupported_encoding", $"'{rel}' is not encoded as UTF-8. Use edit_file, which keeps the encoding, or convert the file first.");
+            drafts[abs] = draft = new Draft(abs, rel, bytes);
         }
         var edited = ProjectXmlEditor.Apply(draft.Text, draft.Original.Contains("\r\n"), Path.GetFileName(abs), operations, out var summary);
         if (edited.IsFailure) return edited.Error;

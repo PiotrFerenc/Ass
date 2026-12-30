@@ -84,7 +84,7 @@ internal static partial class ToolOutput
         // An empty last element is a blank line of the file, unless the file ends before it.
         if (lines[^1].Length == 0 && start + lines.Length - 1 > f.TotalLines) lines = lines[..^1];
         var sb = new StringBuilder();
-        sb.Append(header?.Invoke(f) ?? $"{f.Path} ({f.TotalLines} lines total; line numbers are 1-based and not part of the file)");
+        sb.Append(header?.Invoke(f) ?? $"{f.Path} ({f.TotalLines} lines total{EncodingNote(f)}; line numbers are 1-based and not part of the file)");
         if (lines.Length == 0)
             return sb.Append(f.TotalLines == 0 ? "\n[the file is empty]" : $"\n[offset_line={start} is past the end of the file]").ToString();
         var budget = max - FileHintReserve;
@@ -113,6 +113,9 @@ internal static partial class ToolOutput
         if (more && shown > 0) sb.Append($"\n[showing lines {start}-{last} of {f.TotalLines}; continue with offset_line={last + 1}]");
         return sb.ToString();
     }
+
+    /// <summary>Said because it limits the characters an edit may use, and because a code page is a guess.</summary>
+    private static string EncodingNote(FileContent f) => f.Encoding is null ? "" : $"; encoding {f.Encoding}";
 
     private const int FileHintReserve = 200;
 

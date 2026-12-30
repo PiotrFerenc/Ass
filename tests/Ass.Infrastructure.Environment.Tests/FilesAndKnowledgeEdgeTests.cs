@@ -8,21 +8,21 @@ public class FileSystemEdgeTests
     private static bool Root => System.Environment.UserName == "root";
 
     [Fact]
-    public async Task Text_that_is_not_utf8_is_refused_for_reading_editing_and_overwriting_and_is_left_untouched()
+    public async Task Data_that_is_no_text_is_refused_for_reading_editing_and_overwriting_and_is_left_untouched()
     {
         using var d = new TestDir();
-        byte[] latin1 = [(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n'];       // "café" in Latin-1: no NUL, invalid UTF-8
-        File.WriteAllBytes(d.InRoot("latin1.txt"), latin1);
+        byte[] data = [(byte)'c', (byte)'a', (byte)'f', 0xE9, 0x01, (byte)'\n'];       // no NUL and no valid UTF-8, but a control character
+        File.WriteAllBytes(d.InRoot("data.txt"), data);
         var fs = d.Fs();
 
-        var read = await fs.ReadAsync("latin1.txt", null, null, Ct);
+        var read = await fs.ReadAsync("data.txt", null, null, Ct);
         Assert.Equal("file.binary", read.Error?.Code);
-        Assert.Contains("not valid UTF-8", read.Error!.Message);
+        Assert.Contains("unknown encoding", read.Error!.Message);
         // Rewriting it would silently replace the bytes we could not decode.
-        Assert.Equal("file.binary", (await fs.EditAsync("latin1.txt", "caf", "tea", false, Ct)).Error?.Code);
-        Assert.Equal("file.binary", (await fs.WriteAsync("latin1.txt", "new", Ct)).Error?.Code);
-        Assert.Equal("file.binary", (await fs.PreviewWriteAsync("latin1.txt", "new", Ct)).Error?.Code);
-        Assert.Equal(latin1, File.ReadAllBytes(d.InRoot("latin1.txt")));
+        Assert.Equal("file.binary", (await fs.EditAsync("data.txt", "caf", "tea", false, Ct)).Error?.Code);
+        Assert.Equal("file.binary", (await fs.WriteAsync("data.txt", "new", Ct)).Error?.Code);
+        Assert.Equal("file.binary", (await fs.PreviewWriteAsync("data.txt", "new", Ct)).Error?.Code);
+        Assert.Equal(data, File.ReadAllBytes(d.InRoot("data.txt")));
     }
 
     [Fact]

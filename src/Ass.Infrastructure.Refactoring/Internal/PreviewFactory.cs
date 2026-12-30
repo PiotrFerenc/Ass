@@ -134,8 +134,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
             {
                 var wsText = (await originalDoc.GetTextAsync(ct)).ToString();
                 if (TextFormat.NormalizeLineEndings(wsText, "\n") != TextFormat.NormalizeLineEndings(disk.Text, "\n"))
-                    return Result<RefactoringPreview>.Fail("refactoring.stale",
-                        $"File '{root.ToRelative(abs)}' on disk differs from the loaded workspace; retry after the workspace reloads.");
+                    return Differs(abs, root.ToRelative(abs), disk);
             }
 
             var rel = root.ToRelative(abs);
@@ -150,6 +149,16 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
         var id = store.NewId();
         store.Add(new PendingChange(id, description, files, DateTimeOffset.UtcNow));
         return new RefactoringPreview(id, description, diffs);
+    }
+
+    /// <summary>
+    /// The workspace has another text than the disk. Roslyn loads files that are not UTF-8 with a code page of its own choice, and would do so
+    /// again on every load, so it is given the text as it is decoded here; the next attempt then finds both equal.
+    /// </summary>
+    private Result<RefactoringPreview> Differs(string abs, string rel, DecodedFile disk)
+    {
+        if (disk.Encoding is not System.Text.UTF8Encoding) workspace.NotifyFileWritten(abs, disk.Text);
+        return Result<RefactoringPreview>.Fail("refactoring.stale", $"File '{rel}' on disk differs from the loaded workspace; retry after the workspace reloads.");
     }
 
     /// <summary>
@@ -199,8 +208,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
             {
                 var wsText = (await original.GetTextAsync(ct)).ToString();
                 if (TextFormat.NormalizeLineEndings(wsText, "\n") != TextFormat.NormalizeLineEndings(disk.Text, "\n"))
-                    return Result<RefactoringPreview>.Fail("refactoring.stale",
-                        $"File '{root.ToRelative(abs)}' on disk differs from the loaded workspace; retry after the workspace reloads.");
+                    return Differs(abs, root.ToRelative(abs), disk);
             }
             var rel = root.ToRelative(abs);
             var newText = TextFormat.NormalizeLineEndings(edit.NewText, disk.LineEnding);
@@ -250,7 +258,7 @@ internal sealed class PreviewFactory(IWorkspaceService workspace, IWorkspaceRoot
             {
                 if (lease.FindDocument(from.Value) is { } original
                     && TextFormat.NormalizeLineEndings((await original.GetTextAsync(ct)).ToString(), "\n") != TextFormat.NormalizeLineEndings(disk.Text, "\n"))
-                    return Result<RefactoringPreview>.Fail("refactoring.stale", $"File '{fromRel}' on disk differs from the loaded workspace; retry after the workspace reloads.");
+                    return Differs(from.Value, fromRel, disk);
                 newText = TextFormat.NormalizeLineEndings(rename.NewText, disk.LineEnding);
                 var (diff, added, removed) = UnifiedDiff.Create(toRel, disk.Text, newText);
                 diffs.Add(new FileDiff(toRel, header + diff, added, removed));

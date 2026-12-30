@@ -1,16 +1,16 @@
 using System.Buffers;
 using System.Text;
+using Ass.Application.Common;
 
 namespace Ass.Infrastructure.Environment;
 
 /// <summary>Reads text files for scanning (grep, knowledge-base search) into pooled buffers, giving up early on binary files.</summary>
 internal static class TextFileReader
 {
-    /// <summary>A NUL byte within this many leading bytes marks a file as binary.</summary>
-    public const int BinaryProbeBytes = 8000;
+    public const int BinaryProbeBytes = TextEncoding.BinaryProbeBytes;
 
     /// <summary>
-    /// Reads a UTF-8 file (invalid bytes become U+FFFD, a leading BOM is dropped) into a buffer rented from <see cref="ArrayPool{T}.Shared"/>,
+    /// Reads a text file in any encoding <see cref="TextEncoding"/> knows (a leading BOM is dropped; in an unknown one invalid bytes become U+FFFD) into a buffer rented from <see cref="ArrayPool{T}.Shared"/>,
     /// which the caller must return. Only the first <see cref="BinaryProbeBytes"/> bytes are read when the file turns out to be binary.
     /// Returns false for binary, oversized and unreadable files.
     /// </summary>
@@ -28,8 +28,21 @@ internal static class TextFileReader
             if (size > maxBytes) return false;
             bytes = ArrayPool<byte>.Shared.Rent((int)size);
             var total = Fill(fs, bytes, 0, (int)Math.Min(size, BinaryProbeBytes));
-            if (bytes.AsSpan(0, total).Contains((byte)0)) return false;
+            var wide = TextEncoding.HasUtf16Mark(bytes.AsSpan(0, total));
+            if (!wide && bytes.AsSpan(0, total).Contains((byte)0)) return false;
             if (total < size) total += Fill(fs, bytes, total, (int)size - total);
+
+            if (wide || !TextEncoding.Utf8Valid(bytes.AsSpan(0, total)))
+            {
+                if (TextEncoding.Decode(bytes.AsSpan(0, total)) is { } decoded)
+                {
+                    chars = ArrayPool<char>.Shared.Rent(decoded.Text.Length);
+                    decoded.Text.CopyTo(chars);
+                    length = decoded.Text.Length;
+                    return true;
+                }
+                if (wide) return false;
+            }
 
             var start = total >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
             chars = ArrayPool<char>.Shared.Rent(total - start); // UTF-8 never decodes to more chars than bytes

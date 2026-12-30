@@ -32,6 +32,13 @@ public sealed class OutlineTests : IDisposable
         return r.Value;
     }
 
+    [Fact]
+    public async Task FileInAnotherEncoding_ShowsItsLetters()
+    {
+        File.WriteAllBytes(Path.Combine(_dir, "Pl.cs"), System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1250)!.GetBytes("class Żółw { }"));
+        Assert.Equal(["Class Żółw"], Shape((await _nav.GetOutlineAsync("Pl.cs", default)).Value));
+    }
+
     private static string[] Shape(IEnumerable<OutlineNode> nodes) => [.. nodes.Select(n => $"{n.Kind} {n.Name}")];
 
     [Fact]

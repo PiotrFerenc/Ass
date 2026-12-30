@@ -1,6 +1,6 @@
 namespace Ass.Application.Models;
 
-public sealed record FileContent(string Path, string Text, int TotalLines, bool Truncated);
+public sealed record FileContent(string Path, string Text, int TotalLines, bool Truncated, string? Encoding = null);
 /// <summary>What a workspace path points at (see <c>IFileSystem.ExistsAsync</c>).</summary>
 public enum PathKind { Missing, File, Directory }
 public sealed record GlobMatch(string Path);

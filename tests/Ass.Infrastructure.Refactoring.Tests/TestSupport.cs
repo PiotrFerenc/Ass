@@ -29,6 +29,8 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
     public List<(string Path, string Text)> Notified { get; } = [];
     public ImmutableArray<DiagnosticAnalyzer> Analyzers { get; set; } = [];
     public bool MultiProject { get; set; }
+    /// <summary>Like the real workspace: a text that was reported replaces the one loaded from disk.</summary>
+    public bool KeepsReportedTexts { get; set; }
     /// <summary>Parse options of every project (language version); null = the compiler's default.</summary>
     public Microsoft.CodeAnalysis.CSharp.CSharpParseOptions? ParseOptions { get; set; }
     public List<(string From, string To)> References { get; } = [];
@@ -55,7 +57,7 @@ internal sealed class FakeWorkspaceService(string root) : IWorkspaceService
             var docs = list.Select(f =>
             {
                 var bytes = File.ReadAllBytes(f);
-                var decoded = Internal.Decode(bytes);
+                var decoded = KeepsReportedTexts && Notified.FindLast(n => n.Path == f).Text is { } reported ? reported : Internal.Decode(bytes);
                 return DocumentInfo.Create(DocumentId.CreateNewId(pid), Path.GetFileName(f), filePath: f,
                     loader: TextLoader.From(TextAndVersion.Create(SourceText.From(decoded), VersionStamp.Create())));
             }).ToList();

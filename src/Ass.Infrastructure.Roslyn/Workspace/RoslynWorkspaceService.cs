@@ -1,7 +1,9 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.RegularExpressions;
+using Ass.Application.Common;
 using Ass.Application.Abstractions;
 using Ass.Domain.Common;
 using Microsoft.CodeAnalysis;
@@ -569,10 +571,19 @@ internal sealed partial class RoslynWorkspaceService : IWorkspaceService, IDispo
         return null;
     }
 
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     private static SourceText ReadText(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return SourceText.From(stream);
+        try { return SourceText.From(stream, StrictUtf8); }   // recognises byte order marks by itself
+        catch (DecoderFallbackException)
+        {
+            stream.Position = 0;
+            var bytes = new byte[stream.Length];
+            stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+            return TextEncoding.Decode(bytes) is { } decoded ? SourceText.From(decoded.Text, decoded.Encoding) : SourceText.From(new MemoryStream(bytes));
+        }
     }
 
     private enum OwnerKind { None, Certain, Uncertain }
