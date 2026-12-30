@@ -1,4 +1,5 @@
 using System.Text;
+using Ass.Application.Common;
 using Ass.Infrastructure.Refactoring.Internal;
 
 namespace Ass.Infrastructure.Refactoring.Tests;
@@ -12,6 +13,7 @@ public class TextFormatTests
         { new UTF8Encoding(true), [0xEF, 0xBB, 0xBF] },
         { new UnicodeEncoding(bigEndian: false, byteOrderMark: true), [0xFF, 0xFE] },
         { new UnicodeEncoding(bigEndian: true, byteOrderMark: true), [0xFE, 0xFF] },
+        { CodePagesEncodingProvider.Instance.GetEncoding(1250)!, [] },
     };
 
     [Theory]
@@ -25,7 +27,7 @@ public class TextFormatTests
         var decoded = TextFormat.Decode(bytes);
         Assert.Equal(text, decoded.Text);
         Assert.Equal("\r\n", decoded.LineEnding);
-        Assert.Equal(bytes, TextFormat.Encode(decoded.Text, decoded.Encoding));
+        Assert.Equal(bytes, TextEncoding.Encode("a.cs", decoded.Text, decoded.Encoding).Value);
     }
 
     [Theory]

@@ -68,6 +68,25 @@ public sealed class RevalidationEdgeTests(RevalidationEdgeTests.Sample sample) :
     }
 
     [Fact]
+    public async Task FileInAnotherEncoding_IsReadWithItsLetters_AndAReportedTextSurvivesTheCheck()
+    {
+        var windows1250 = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(1250)!;
+        const string first = "namespace Lib; public class Gęś { }", second = "namespace Lib; public class Żółw { string S = \"ąśź\"; }";
+        var path = _sln.Path_("Lib/Shapes.cs");
+        WriteOnDisk(path, first);
+        File.WriteAllBytes(path, windows1250.GetBytes(first));
+        await LoadAsync();
+        _svc.NotifyFileWritten(path, first);   // what a refactoring does when Roslyn chose another code page
+        _svc.BeginTurn();
+        Assert.Equal(first, await TextAsync(await LoadAsync(), path));
+
+        File.WriteAllBytes(path, windows1250.GetBytes(second));
+        _svc.BeginTurn();
+        Assert.Equal(second, await TextAsync(await LoadAsync(), path));
+        Assert.Equal(1, _svc.LoadCount);
+    }
+
+    [Fact]
     public async Task DiskThatCannotBeReadDuringTheCheck_FallsBackToAReload()
     {
         var path = _sln.Path_("Lib/Shapes.cs");

@@ -73,7 +73,7 @@ internal sealed class CodeIndex(IWorkspaceFiles files, IWorkspaceRoot root)
             var length = info.Length;
             if (_entries.TryGetValue(path, out var e) && e.ModifiedTicks == ticks && e.Length == length && ticks < (e.ReadAtUtc - FreshWindow).Ticks) return e.Index;
             var readAt = DateTime.UtcNow;
-            var index = indexer.Index(path, File.ReadAllText(info.FullName), ct);
+            var index = indexer.Index(path, TextEncoding.DecodeForReading(File.ReadAllBytes(info.FullName)), ct);
             Interlocked.Increment(ref ParsedFiles);
             _entries[path] = new Entry(ticks, length, readAt, index);
             return index;

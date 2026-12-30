@@ -119,7 +119,7 @@ internal static partial class ToolOutput
     public static string Files(IReadOnlyList<FileRange?> asked, IReadOnlyList<Result<FileContent>> read, int max = MaxChars)
     {
         string Entry(int i, int limit) => read[i].IsSuccess
-            ? File(read[i].Value, asked[i]?.OffsetLine, limit, f => $"=== {f.Path} ({f.TotalLines} lines total) ===")
+            ? File(read[i].Value, asked[i]?.OffsetLine, limit, f => $"=== {f.Path} ({f.TotalLines} lines total{EncodingNote(f)}) ===")
             : $"=== {Shorten(asked[i]?.Path ?? "(no path)", MaxAreaChars)} ===\n{Shorten(Error(read[i].Error!), 2 * MaxAreaChars)}";
 
         // An error alone must look like one: the runner, the renderer and the evals recognise a failed call by its first characters.

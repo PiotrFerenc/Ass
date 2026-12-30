@@ -309,7 +309,7 @@ public class FileSystemTests
     }
 
     [Fact]
-    public async Task Grep_skips_binary_and_oversized_files_and_tolerates_invalid_utf8()
+    public async Task Grep_skips_binary_and_oversized_files_and_reads_other_encodings()
     {
         using var d = new TestDir();
         var big = new byte[9 * 1024 * 1024];
@@ -322,10 +322,11 @@ public class FileSystemTests
         File.WriteAllBytes(d.InRoot("late.txt"), late);
         using (var huge = File.Create(d.InRoot("huge.txt"))) huge.SetLength(10 * 1024 * 1024 + 1);
         File.WriteAllBytes(d.InRoot("latin1.txt"), [(byte)'n', 0xE9, (byte)'n', (byte)'\n']);
+        File.WriteAllBytes(d.InRoot("odd.txt"), [(byte)'n', 0xE9, 0x01, (byte)'\n']);   // no known encoding: still searched, as well as it can be
 
         var r = (await d.Fs().GrepAsync(new GrepOptions("^n"), Ct)).Value.Matches;
-        Assert.Equal(["late.txt", "latin1.txt"], r.Select(m => m.Path));
-        Assert.Equal("n\uFFFDn", r[1].Text);
+        Assert.Equal(["late.txt", "latin1.txt", "odd.txt"], r.Select(m => m.Path));
+        Assert.Equal("nén", r[1].Text);
     }
 
     [Fact]

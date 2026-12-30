@@ -17,6 +17,15 @@ public class FileToolOutputTests
         Assert.Equal(Header + expected, ToolOutput.File(new FileContent("a", text, 10, truncated), offset));
 
     [Fact]
+    public void Another_encoding_is_named_and_utf8_is_not()
+    {
+        var file = new FileContent("a", "x", 1, false, "windows-1250");
+        Assert.StartsWith("a (1 lines total; encoding windows-1250; line numbers", ToolOutput.File(file, null));
+        Assert.StartsWith("=== a (1 lines total; encoding windows-1250) ===", ToolOutput.Files([new FileRange("a")], [Ass.Domain.Common.Result<FileContent>.Ok(file)]));
+        Assert.DoesNotContain("encoding", ToolOutput.File(file with { Encoding = null }, null));
+    }
+
+    [Fact]
     public void An_empty_file_is_called_empty() => Assert.EndsWith("\n[the file is empty]", ToolOutput.File(new FileContent("a", "", 0, false), null));
 
     [Fact]

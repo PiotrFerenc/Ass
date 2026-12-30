@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Ass.Application.Common;
 
 namespace Ass.Infrastructure.Refactoring.Internal;
 
@@ -10,24 +11,9 @@ internal static partial class TextFormat
 {
     public static DecodedFile Decode(byte[] bytes)
     {
-        Encoding enc;
-        int skip;
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) { enc = new UTF8Encoding(true); skip = 3; }
-        else if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) { enc = new UnicodeEncoding(false, true); skip = 2; }
-        else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) { enc = new UnicodeEncoding(true, true); skip = 2; }
-        else { enc = new UTF8Encoding(false); skip = 0; }
-        var text = enc.GetString(bytes, skip, bytes.Length - skip);
-        return new DecodedFile(text, enc, DetectLineEnding(text));
-    }
-
-    public static byte[] Encode(string text, Encoding encoding)
-    {
-        var preamble = encoding.GetPreamble();
-        var body = encoding.GetBytes(text);
-        var result = new byte[preamble.Length + body.Length];
-        preamble.CopyTo(result, 0);
-        body.CopyTo(result, preamble.Length);
-        return result;
+        // What cannot be decoded can still be shown and moved; ChangeApplier refuses to rewrite it.
+        var decoded = TextEncoding.Decode(bytes) ?? new DecodedText(Encoding.UTF8.GetString(bytes), new UTF8Encoding(false));
+        return new DecodedFile(decoded.Text, decoded.Encoding, DetectLineEnding(decoded.Text));
     }
 
     public static string DetectLineEnding(string text)

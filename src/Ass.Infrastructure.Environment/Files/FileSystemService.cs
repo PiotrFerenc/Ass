@@ -13,8 +13,6 @@ internal sealed partial class FileSystemService : IFileSystem
     private const int DefaultMaxLines = 2000;
     private const int MaxLineChars = 2000;
     private const long MaxCachedDiffChars = 4_000_000;
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
-    private static readonly UTF8Encoding Utf8Strict = new(false, true);
 
     private readonly WorkspaceRoot _root;
 
@@ -24,27 +22,18 @@ internal sealed partial class FileSystemService : IFileSystem
 
     public FileSystemService(WorkspaceRoot root) => _root = root;
 
-    private sealed record TextFile(string Text, bool Bom, bool Crlf, bool EndsWithNewline);
+    private sealed record TextFile(string Text, Encoding Encoding, string? EncodingName, bool Crlf);
 
     // ---- helpers -------------------------------------------------------------------------
 
-    private static bool LooksBinary(ReadOnlySpan<byte> bytes)
-    {
-        var n = Math.Min(bytes.Length, 8000);
-        return bytes[..n].Contains((byte)0);
-    }
-
     private static Result<TextFile> Decode(byte[] bytes, string displayPath)
     {
-        if (LooksBinary(bytes)) return Result<TextFile>.Fail("file.binary", $"'{displayPath}' looks like a binary file.");
-        var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        string text;
-        try { text = Utf8Strict.GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)); }
-        catch (DecoderFallbackException) { return Result<TextFile>.Fail("file.binary", $"'{displayPath}' is not valid UTF-8."); }
+        if (TextEncoding.Decode(bytes) is not { } decoded) return Result<TextFile>.Fail("file.binary", $"'{displayPath}' looks like a binary file or has an unknown encoding.");
+        var text = decoded.Text;
         var lf = text.AsSpan().Count('\n');
         var crlfCount = lf == 0 ? 0 : text.AsSpan().Count("\r\n");
         var crlf = lf > 0 && crlfCount > lf / 2;
-        return new TextFile(crlfCount == 0 ? text : text.Replace("\r\n", "\n"), bom, crlf, text.EndsWith('\n'));
+        return new TextFile(crlfCount == 0 ? text : text.Replace("\r\n", "\n"), decoded.Encoding, decoded.Name, crlf);
     }
 
     private async Task<Result<(string Abs, TextFile File)>> LoadAsync(string abs, string display, CancellationToken ct)
@@ -65,7 +54,11 @@ internal sealed partial class FileSystemService : IFileSystem
         return decoded.IsFailure ? Result<(string, TextFile)>.Fail(decoded.Error!) : (abs, decoded.Value);
     }
 
-    private static string Encode(string normalisedText, bool crlf) => crlf ? normalisedText.Replace("\n", "\r\n") : normalisedText;
+    /// <summary>The bytes to write: the encoding, byte order mark and line ends of the existing file; UTF-8 and '\n' for a new one.</summary>
+    private static Result<byte[]> Encode(string rel, string normalisedText, TextFile? existing) =>
+        TextEncoding.Encode(rel, existing is { Crlf: true } ? normalisedText.Replace("\n", "\r\n") : normalisedText, existing?.Encoding ?? NewFileEncoding);
+
+    private static readonly UTF8Encoding NewFileEncoding = new(false);
 
     // ---- read ----------------------------------------------------------------------------
 
@@ -100,7 +93,7 @@ internal sealed partial class FileSystemService : IFileSystem
             rest = rest[(nl + 1)..];
         }
         var truncated = start + take < count;
-        return new FileContent(rel, sb.ToString(), count, truncated);
+        return new FileContent(rel, sb.ToString(), count, truncated, loaded.Value.File.EncodingName);
     }
 
     public Task<Result<PathKind>> ExistsAsync(string path, CancellationToken ct)
@@ -113,29 +106,28 @@ internal sealed partial class FileSystemService : IFileSystem
 
     // ---- write ---------------------------------------------------------------------------
 
-    private async Task<Result<(string Abs, string Rel, string? Old, TextFile? Existing, string Final)>> PrepareWriteAsync(string path, string newText, CancellationToken ct)
+    private async Task<Result<(string Abs, string Rel, string? Old, byte[] Final)>> PrepareWriteAsync(string path, string newText, CancellationToken ct)
     {
         var r = _root.ResolveForWrite(path);
-        if (r.IsFailure) return Result<(string, string, string?, TextFile?, string)>.Fail(r.Error!);
+        if (r.IsFailure) return Result<(string, string, string?, byte[])>.Fail(r.Error!);
         var rel = _root.ToRelative(r.Value);
-        if (Directory.Exists(r.Value)) return Result<(string, string, string?, TextFile?, string)>.Fail("file.is_directory", $"'{rel}' is a directory.");
+        if (Directory.Exists(r.Value)) return Result<(string, string, string?, byte[])>.Fail("file.is_directory", $"'{rel}' is a directory.");
         TextFile? existing = null;
         if (File.Exists(r.Value))
         {
             var loaded = await LoadAsync(r.Value, rel, ct);
-            if (loaded.IsFailure) return Result<(string, string, string?, TextFile?, string)>.Fail(loaded.Error!);
+            if (loaded.IsFailure) return Result<(string, string, string?, byte[])>.Fail(loaded.Error!);
             existing = loaded.Value.File;
         }
-        var normalised = newText.Replace("\r\n", "\n");
-        var final = Encode(normalised, existing?.Crlf ?? false);
-        return (r.Value, rel, existing?.Text, existing, final);
+        var final = Encode(rel, newText.Replace("\r\n", "\n"), existing);
+        return final.IsFailure ? Result<(string, string, string?, byte[])>.Fail(final.Error!) : (r.Value, rel, existing?.Text, final.Value);
     }
 
     public async Task<Result<FileDiff>> PreviewWriteAsync(string path, string newText, CancellationToken ct)
     {
         var p = await PrepareWriteAsync(path, newText, ct);
         if (p.IsFailure) return Result<FileDiff>.Fail(p.Error!);
-        var (_, rel, old, _, _) = p.Value;
+        var (_, rel, old, _) = p.Value;
         var (diff, add, rem) = UnifiedDiff.Create(rel, old, newText.Replace("\r\n", "\n"));
         return new FileDiff(rel, diff, add, rem);
     }
@@ -144,11 +136,11 @@ internal sealed partial class FileSystemService : IFileSystem
     {
         var p = await PrepareWriteAsync(path, text, ct);
         if (p.IsFailure) return Result.Fail(p.Error!);
-        var (abs, _, _, existing, final) = p.Value;
-        return await WriteAtomicAsync(abs, final, existing?.Bom ?? false, ct);
+        var (abs, _, _, final) = p.Value;
+        return await WriteAtomicAsync(abs, final, ct);
     }
 
-    private static async Task<Result> WriteAtomicAsync(string abs, string text, bool bom, CancellationToken ct)
+    private static async Task<Result> WriteAtomicAsync(string abs, byte[] payload, CancellationToken ct)
     {
         var dir = Path.GetDirectoryName(abs)!;
         string? temp = null;
@@ -156,10 +148,8 @@ internal sealed partial class FileSystemService : IFileSystem
         {
             Directory.CreateDirectory(dir);
             temp = Path.Combine(dir, $".ass-{Guid.NewGuid():N}.tmp");
-            var payload = Utf8NoBom.GetBytes(text);
             await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                if (bom) await fs.WriteAsync(new byte[] { 0xEF, 0xBB, 0xBF }, ct);
                 await fs.WriteAsync(payload, ct);
                 await fs.FlushAsync(ct);
             }
@@ -180,18 +170,19 @@ internal sealed partial class FileSystemService : IFileSystem
 
     // ---- edit ----------------------------------------------------------------------------
 
-    private async Task<Result<(string Abs, string Rel, string Old, string New, TextFile File)>> ComputeEditAsync(
+    private async Task<Result<(string Abs, string Rel, string Old, string New, byte[] Final)>> ComputeEditAsync(
         string path, string oldText, string newText, bool replaceAll, CancellationToken ct)
     {
         var r = _root.ResolveForWrite(path);
-        if (r.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(r.Error!);
+        if (r.IsFailure) return Result<(string, string, string, string, byte[])>.Fail(r.Error!);
         var rel = _root.ToRelative(r.Value);
         var loaded = await LoadAsync(r.Value, rel, ct);
-        if (loaded.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(loaded.Error!);
+        if (loaded.IsFailure) return Result<(string, string, string, string, byte[])>.Fail(loaded.Error!);
         var file = loaded.Value.File;
         var updated = Replace(rel, file.Text, oldText, newText, replaceAll, before: file.Text);
-        if (updated.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(updated.Error!);
-        return (r.Value, rel, file.Text, updated.Value, file);
+        if (updated.IsFailure) return Result<(string, string, string, string, byte[])>.Fail(updated.Error!);
+        var final = Encode(rel, updated.Value, file);
+        return final.IsFailure ? Result<(string, string, string, string, byte[])>.Fail(final.Error!) : (r.Value, rel, file.Text, updated.Value, final.Value);
     }
 
     /// <summary>The text (with '\n' line ends) after one edit, or why the edit does not apply. <paramref name="before"/> is the text before all edits of the call.</summary>
@@ -238,8 +229,8 @@ internal sealed partial class FileSystemService : IFileSystem
     {
         var e = await ComputeEditAsync(path, oldText, newText, replaceAll, ct);
         if (e.IsFailure) return Result<FileDiff>.Fail(e.Error!);
-        var (abs, rel, old, updated, file) = e.Value;
-        var w = await WriteAtomicAsync(abs, Encode(updated, file.Crlf), file.Bom, ct);
+        var (abs, rel, old, updated, final) = e.Value;
+        var w = await WriteAtomicAsync(abs, final, ct);
         if (w.IsFailure) return Result<FileDiff>.Fail(w.Error!);
         var result = DiffOf(rel, old, updated);
         _lastDiff = null; // the file has changed: the same edit cannot be previewed again
@@ -255,6 +246,7 @@ internal sealed partial class FileSystemService : IFileSystem
         public string Rel => rel;
         public TextFile File => file;
         public string Text { get; set; } = file.Text;
+        public byte[] Final { get; set; } = [];
     }
 
     /// <summary>
@@ -285,7 +277,10 @@ internal sealed partial class FileSystemService : IFileSystem
             foreach (var i in file.Edits)
             {
                 var updated = Replace(rel, edited.Text, edits[i].OldText, edits[i].NewText, edits[i].ReplaceAll, before: edited.File.Text);
-                if (updated.IsFailure) errors[i] = updated.Error; else edited.Text = updated.Value;
+                if (updated.IsFailure) { errors[i] = updated.Error; continue; }
+                // Encoded after every edit, so that the error names the one that brings in a character the encoding lacks.
+                var final = Encode(rel, updated.Value, edited.File);
+                if (final.IsFailure) errors[i] = final.Error; else (edited.Text, edited.Final) = (updated.Value, final.Value);
             }
             return edited;
         }, ct);
@@ -321,7 +316,7 @@ internal sealed partial class FileSystemService : IFileSystem
         ct.ThrowIfCancellationRequested();
         var errors = await Bounded.ChangeAsync(files, "file.write_failed", async f =>
         {
-            var w = await WriteAtomicAsync(f.Abs, Encode(f.Text, f.File.Crlf), f.File.Bom, CancellationToken.None);
+            var w = await WriteAtomicAsync(f.Abs, f.Final, CancellationToken.None);
             return w.IsFailure ? w.Error : null;
         });
         if (Bounded.Failure(errors, files.Select(f => f.Rel).ToList()) is { } failure) return Result<IReadOnlyList<FileDiff>>.Fail(failure);

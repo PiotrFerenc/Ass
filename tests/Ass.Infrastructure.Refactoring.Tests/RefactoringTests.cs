@@ -181,6 +181,41 @@ public class RefactoringTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_in_another_encoding_keeps_it_and_the_letters_the_rename_does_not_touch()
+    {
+        var windows1250 = CodePagesEncodingProvider.Instance.GetEncoding(1250)!;
+        const string source = "class Foo { string S = \"Zażółć gęślą jaźń\"; }\n";
+        var path = _f.Write("A.cs", source, windows1250);
+        _f.Workspace.KeepsReportedTexts = true;
+        Task<Ass.Domain.Common.Result<RefactoringPreview>> Rename(string name) => _f.Refactoring.PreviewRenameAsync(new SymbolRef("A.cs", 1, 8, null), name, default);
+
+        // Roslyn read the file with another code page: refused, and the workspace gets the right text for the next attempt.
+        Assert.Equal("refactoring.stale", (await Rename("Bar")).Error?.Code);
+        Assert.Equal((path, source), Assert.Single(_f.Workspace.Notified));
+        var preview = await Rename("Bar");
+        Assert.Contains("Zażółć gęślą jaźń", Assert.Single(preview.Value.Diffs).UnifiedDiff);
+        Assert.True((await _f.Refactoring.ApplyAsync(preview.Value.PreviewId, default)).IsSuccess);
+        Assert.Equal(windows1250.GetBytes(source.Replace("Foo", "Bar")), File.ReadAllBytes(path));
+
+        // A name with a letter the encoding lacks is refused, not written as '?'.
+        var greek = await Rename("Λ");
+        var before = File.ReadAllBytes(path);
+        Assert.Equal("file.not_encodable", (await _f.Refactoring.ApplyAsync(greek.Value.PreviewId, default)).Error?.Code);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public async Task A_file_in_an_unknown_encoding_is_not_rewritten()
+    {
+        var path = _f.Write("A.cs", "class Foo { }\n");
+        byte[] bytes = [.. Encoding.ASCII.GetBytes("class Foo { } // "), 0xE9, 0x01, (byte)'\n'];
+        File.WriteAllBytes(path, bytes);
+        var p = await _f.Refactoring.PreviewRenameAsync(new SymbolRef("A.cs", 1, 8, null), "Bar", default);
+        Assert.Equal("file.binary", (await _f.Refactoring.ApplyAsync(p.Value.PreviewId, default)).Error?.Code);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
+    [Fact]
     public async Task UnknownPreviewId_Fails()
     {
         var r = await _f.Refactoring.ApplyAsync("nope", default);
