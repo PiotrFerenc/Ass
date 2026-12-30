@@ -11,7 +11,6 @@ internal sealed partial class FileSystemService : IFileSystem
 {
     private const long MaxFileBytes = 10 * 1024 * 1024;
     private const int DefaultMaxLines = 2000;
-    private const int MaxGlobResults = 1000;
     private const int MaxLineChars = 2000;
     private const long MaxCachedDiffChars = 4_000_000;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
@@ -52,9 +51,16 @@ internal sealed partial class FileSystemService : IFileSystem
     {
         if (Directory.Exists(abs)) return Result<(string, TextFile)>.Fail("file.is_directory", $"'{display}' is a directory.");
         if (!File.Exists(abs)) return Result<(string, TextFile)>.Fail("file.not_found", $"'{display}' does not exist.");
-        var info = new FileInfo(abs);
-        if (info.Length > MaxFileBytes) return Result<(string, TextFile)>.Fail("file.too_large", $"'{display}' exceeds {MaxFileBytes / 1024 / 1024} MB.");
-        var bytes = await File.ReadAllBytesAsync(abs, ct);
+        byte[] bytes;
+        try
+        {
+            var info = new FileInfo(abs);
+            if (info.Length > MaxFileBytes) return Result<(string, TextFile)>.Fail("file.too_large", $"'{display}' exceeds {MaxFileBytes / 1024 / 1024} MB.");
+            if (TextFileReader.IsSpecial(info)) return Result<(string, TextFile)>.Fail("file.not_regular", $"'{display}' is a pipe, socket or device, not a regular file.");
+            bytes = info.Length == 0 ? [] : await File.ReadAllBytesAsync(abs, ct);
+        }
+        catch (UnauthorizedAccessException) { return Result<(string, TextFile)>.Fail("file.read_failed", $"No permission to read '{display}'."); }
+        catch (IOException ex) { return Result<(string, TextFile)>.Fail("file.read_failed", $"Cannot read '{display}': {ex.Message}"); }
         var decoded = Decode(bytes, display);
         return decoded.IsFailure ? Result<(string, TextFile)>.Fail(decoded.Error!) : (abs, decoded.Value);
     }
@@ -86,7 +92,7 @@ internal sealed partial class FileSystemService : IFileSystem
             if (count >= start && taken < take)
             {
                 if (taken++ > 0) sb.Append('\n');
-                if (line.Length > MaxLineChars) sb.Append(line[..MaxLineChars]).Append("...");
+                if (line.Length > MaxLineChars) sb.Append(line[..MaxLineChars]).Append($"... [line cut: {line.Length - MaxLineChars} more characters]");
                 else sb.Append(line);
             }
             count++;
@@ -183,13 +189,13 @@ internal sealed partial class FileSystemService : IFileSystem
         var loaded = await LoadAsync(r.Value, rel, ct);
         if (loaded.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(loaded.Error!);
         var file = loaded.Value.File;
-        var updated = Replace(rel, file.Text, oldText, newText, replaceAll);
+        var updated = Replace(rel, file.Text, oldText, newText, replaceAll, before: file.Text);
         if (updated.IsFailure) return Result<(string, string, string, string, TextFile)>.Fail(updated.Error!);
         return (r.Value, rel, file.Text, updated.Value, file);
     }
 
-    /// <summary>The text (with '\n' line ends) after one edit, or why the edit does not apply.</summary>
-    private static Result<string> Replace(string rel, string text, string oldText, string newText, bool replaceAll)
+    /// <summary>The text (with '\n' line ends) after one edit, or why the edit does not apply. <paramref name="before"/> is the text before all edits of the call.</summary>
+    private static Result<string> Replace(string rel, string text, string oldText, string newText, bool replaceAll, string before)
     {
         if (string.IsNullOrEmpty(oldText)) return Result<string>.Fail("edit.invalid", "oldText must not be empty.");
         if (oldText == newText) return Result<string>.Fail("edit.invalid", "oldText and newText are identical.");
@@ -197,7 +203,7 @@ internal sealed partial class FileSystemService : IFileSystem
         var replacement = newText.Replace("\r\n", "\n");
         var count = 0;
         for (var idx = text.IndexOf(needle, StringComparison.Ordinal); idx >= 0; idx = text.IndexOf(needle, idx + needle.Length, StringComparison.Ordinal)) count++;
-        if (count == 0) return Result<string>.Fail("edit.not_found", $"oldText was not found in '{rel}'.");
+        if (count == 0) return Result<string>.Fail("edit.not_found", EditMismatch.Describe(rel, text, needle, before));
         if (count > 1 && !replaceAll)
             return Result<string>.Fail("edit.ambiguous", $"oldText occurs {count} times in '{rel}'; add context to make it unique or set replaceAll.");
 
@@ -241,6 +247,7 @@ internal sealed partial class FileSystemService : IFileSystem
     }
 
     private const int MaxRefusals = 20;
+    private const int MaxRefusalDetailChars = 5_000;
 
     private sealed class PendingEdit(string abs, string rel, TextFile file)
     {
@@ -277,13 +284,16 @@ internal sealed partial class FileSystemService : IFileSystem
             var edited = new PendingEdit(file.Abs, rel, loaded.Value.File);
             foreach (var i in file.Edits)
             {
-                var updated = Replace(rel, edited.Text, edits[i].OldText, edits[i].NewText, edits[i].ReplaceAll);
+                var updated = Replace(rel, edited.Text, edits[i].OldText, edits[i].NewText, edits[i].ReplaceAll, before: edited.File.Text);
                 if (updated.IsFailure) errors[i] = updated.Error; else edited.Text = updated.Value;
             }
             return edited;
         }, ct);
 
-        var refusals = errors.Select((e, i) => e is null ? null : $"\n  edit {i + 1}: [{e.Code}] {e.Message}").OfType<string>().ToList();
+        // The first refusals show the lines of the file, the rest only say what is wrong.
+        var details = 0;
+        string Message(string message) => !message.Contains('\n') || (details += message.Length) <= MaxRefusalDetailChars ? message : message[..message.IndexOf('\n')];
+        var refusals = errors.Select((e, i) => e is null ? null : $"\n  edit {i + 1}: [{e.Code}] {Message(e.Message)}").OfType<string>().ToList();
         if (refusals.Count == 0) return pending.Select(p => p!).ToArray();
         var more = refusals.Count > MaxRefusals ? $"\n  ... and {refusals.Count - MaxRefusals} more" : "";
         return Result<PendingEdit[]>.Fail("edit.batch_refused",
@@ -321,38 +331,60 @@ internal sealed partial class FileSystemService : IFileSystem
 
     // ---- glob ----------------------------------------------------------------------------
 
-    private static string NormalizeFileGlob(string pattern)
+    /// <summary>
+    /// Brings one pattern (without brace lists) into the form the regex is made of: relative to the root, a directory standing for everything in it.
+    /// </summary>
+    private string NormalizeFileGlob(string pattern)
     {
-        pattern = pattern.Replace('\\', '/').TrimStart('/');
-        if (pattern.StartsWith("./")) pattern = pattern[2..];
+        pattern = WithoutRoot(pattern).TrimStart('/');
+        while (pattern.StartsWith("./")) pattern = pattern[2..].TrimStart('/');
+        if (pattern is "" or ".") return "**";
+        if (pattern.EndsWith('/')) return pattern + "**";
+        if (GlobPattern.IsLiteral(pattern) && Directory.Exists(Path.Combine(_root.RootPath, pattern))) return pattern + "/**";
         if (!pattern.Contains('/')) pattern = "**/" + pattern; // bare names match at any depth
         return pattern;
+    }
+
+    /// <summary>An absolute path inside the workspace as a path below its root; everything else unchanged.</summary>
+    private string WithoutRoot(string pattern)
+    {
+        var root = _root.RootPath.Replace('\\', '/').TrimEnd('/');
+        return pattern.StartsWith(root, GlobIgnoresCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            && (pattern.Length == root.Length || pattern[root.Length] == '/') ? pattern[root.Length..] : pattern;
     }
 
     private static bool GlobIgnoresCase => OperatingSystem.IsWindows();
 
     /// <summary>Compiles a file glob and returns the literal directories it starts with, so the walk can be limited to that subtree.</summary>
-    private static (Regex Regex, IReadOnlyList<string> Prefix) CompileFileGlob(string pattern)
+    private Result<(Regex Regex, IReadOnlyList<string> Prefix)> CompileFileGlob(string glob)
     {
-        pattern = NormalizeFileGlob(pattern);
-        return (GlobPattern.Compile(pattern, ignoreCase: GlobIgnoresCase), GlobPattern.LiteralDirectoryPrefix(pattern));
+        try
+        {
+            // The root goes first: its own name may contain braces.
+            var patterns = GlobPattern.ExpandBraces(WithoutRoot(glob.Replace('\\', '/')));
+            if (patterns.Any(p => p.Split('/').Contains(".."))) return Result<(Regex, IReadOnlyList<string>)>.Fail("path.outside_root", "Glob patterns must not contain '..' as a directory.");
+            patterns = patterns.Select(NormalizeFileGlob).ToList();
+            // Only the directories that all alternatives share limit the walk.
+            var prefix = patterns.Select(GlobPattern.LiteralDirectoryPrefix)
+                .Aggregate((a, b) => a.Zip(b).TakeWhile(x => x.First == x.Second).Select(x => x.First).ToList());
+            return (GlobPattern.Compile(patterns, ignoreCase: GlobIgnoresCase), prefix);
+        }
+        catch (ArgumentException ex) { return Result<(Regex, IReadOnlyList<string>)>.Fail("glob.invalid", ex.Message); }
     }
 
     public Task<Result<IReadOnlyList<GlobMatch>>> GlobAsync(string pattern, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(pattern)) return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail("glob.invalid", "Pattern is empty."));
-        if (pattern.Contains("..")) return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail("path.outside_root", "Glob patterns must not contain '..'."));
-        Regex rx;
-        IReadOnlyList<string> prefix;
-        try { (rx, prefix) = CompileFileGlob(pattern); }
-        catch (ArgumentException ex) { return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail("glob.invalid", ex.Message)); }
+        var compiled = CompileFileGlob(pattern);
+        if (compiled.IsFailure) return Task.FromResult(Result<IReadOnlyList<GlobMatch>>.Fail(compiled.Error!));
+        var (rx, prefix) = compiled.Value;
 
         return Task.Run(() =>
         {
             var list = new List<GlobMatch>();
             foreach (var rel in WorkspaceWalker.EnumerateFiles(_root.RootPath, ct, directoryPrefix: prefix, prefixIgnoreCase: GlobIgnoresCase))
             {
-                if (rx.IsMatch(rel)) { list.Add(new GlobMatch(rel)); if (list.Count >= MaxGlobResults) break; }
+                if (rx.IsMatch(rel)) list.Add(new GlobMatch(rel));
             }
             return Result<IReadOnlyList<GlobMatch>>.Ok(list);
         }, ct);

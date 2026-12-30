@@ -50,9 +50,13 @@ internal sealed class GitIgnore
             if (line.Length == 0) continue;
             var anchored = line.Contains('/');
             line = line.TrimStart('/');
-            gi._rules.Add(useFastPaths && Classify(line, anchored) is (var kind, var text)
-                ? new Rule(kind, text, null, negated, dirOnly)
-                : new Rule(Kind.Regex, line, GlobPattern.Compile(anchored ? line : "**/" + line), negated, dirOnly));
+            if (useFastPaths && Classify(line, anchored) is (var kind, var text)) gi._rules.Add(new Rule(kind, text, null, negated, dirOnly));
+            else
+            {
+                // An invalid pattern ("[z-a]") matches nothing; it must not take the other rules, or the whole search, down with it.
+                try { gi._rules.Add(new Rule(Kind.Regex, line, GlobPattern.Compile(anchored ? line : "**/" + line), negated, dirOnly)); }
+                catch (ArgumentException) { }
+            }
         }
         return gi;
     }

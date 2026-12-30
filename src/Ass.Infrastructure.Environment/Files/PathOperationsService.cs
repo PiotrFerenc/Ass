@@ -219,13 +219,20 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
                         return Result<Plan>.Fail("path.protected", $"'{fromRel}' contains '{root.ToRelative(entry.FullName)}'; directories with a '{entry.Name}' entry are not copied, moved or deleted.");
                     if (IsRealDirectory(entry)) continue;
                     files.Add(root.ToRelative(entry.FullName));
-                    if (entry is FileInfo file && file.LinkTarget is null) bytes += file.Length;
+                    if (entry is not FileInfo file || file.LinkTarget is not null) continue;
+                    if (o.Kind == PathOperationKind.Copy && TextFileReader.IsSpecial(file)) return NotRegular(file.FullName);
+                    bytes += file.Length;
                 }
                 if (o.Kind == PathOperationKind.Delete && !empty && !o.Recursive)
                     return Result<Plan>.Fail("file.directory_not_empty", $"'{fromRel}' is not empty ({files.Count} files); set recursive to delete it with everything in it.");
                 files.Sort(StringComparer.Ordinal);
             }
-            else if (!isLink) bytes = new FileInfo(from).Length;
+            else if (!isLink)
+            {
+                var file = new FileInfo(from);
+                if (o.Kind == PathOperationKind.Copy && TextFileReader.IsSpecial(file)) return NotRegular(from);
+                bytes = file.Length;
+            }
 
             var atRisk = new List<string>();
             if (o.Kind != PathOperationKind.Copy && !isLink) atRisk.AddRange(isDirectory ? files.Where(f => !IsLink(Path.Combine(root.RootPath, f))) : [fromRel]);
@@ -239,6 +246,9 @@ internal sealed class PathOperationsService(WorkspaceRoot root) : IPathOperation
             return Result<Plan>.Fail("file.access_failed", ex.Message);
         }
     }
+
+    /// <summary>Copying reads the content, which for a pipe would wait for a writer.</summary>
+    private Result<Plan> NotRegular(string path) => Result<Plan>.Fail("file.not_regular", $"'{root.ToRelative(path)}' is a pipe, socket or device and cannot be copied.");
 
     /// <summary>How many of the files the ignore rules exclude (checkpoints hold tracked and untracked files, but not ignored ones).</summary>
     private int CountIgnored(IReadOnlyList<string> files, CancellationToken ct)

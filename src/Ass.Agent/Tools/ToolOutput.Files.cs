@@ -55,6 +55,16 @@ internal static partial class ToolOutput
         return Overview(fits.Count) + string.Join('\n', fits);
     }
 
+    /// <summary>Result of glob: the paths that fit, and how many there are when that is not all of them.</summary>
+    public static string Glob(IReadOnlyList<GlobMatch> files, int max = MaxChars)
+    {
+        if (files.Count == 0) return "No files matched.";
+        var room = max - FileHintReserve;
+        var fits = files.Take(MaxListLines).TakeWhile(f => (room -= f.Path.Length + 1) >= 0).Select(f => f.Path).ToList();
+        var list = string.Join('\n', fits);
+        return fits.Count == files.Count ? list : string.Create(CultureInfo.InvariantCulture, $"{list}\n[{fits.Count} of {files.Count} files shown; use a narrower pattern to see the others]");
+    }
+
     private static string Totals(GrepResult r) =>
         (r.StoppedAt is null ? "" : "At least ") + $"{Count(r.TotalMatches, "match", "matches")} in {Count(r.Files.Count, "file", "files")}"
         + (r.StoppedAt is null ? "" : $" (counting stopped at {Shorten(r.StoppedAt, SampleLineChars)}; files after it in path order are not included)");
@@ -84,7 +94,7 @@ internal static partial class ToolOutput
         var sb = new StringBuilder();
         if (matches.All(m => m.Context is null))
         {
-            foreach (var m in matches) sb.Append(sb.Length > 0 ? "\n" : "").Append($"{m.Path}:{m.Line}: {Shorten(m.Text.Trim(), lineChars)}");
+            foreach (var m in matches) sb.Append(sb.Length > 0 ? "\n" : "").Append($"{m.Path}:{m.Line}: {Shorten(m.Text.TrimEnd(), lineChars)}");
             return sb.ToString();
         }
         foreach (var file in matches.GroupBy(m => m.Path, StringComparer.Ordinal))
